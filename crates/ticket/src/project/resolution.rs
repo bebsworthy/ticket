@@ -90,8 +90,8 @@ pub struct ResolvedProject {
     /// The linked git worktree root the walk-up was redirected from
     /// (TCK-0104) — `None` for every other resolution.
     pub via_worktree: Option<PathBuf>,
-    /// Where writes take their actor from (TCK-0137): the process
-    /// (`TICKET_ACTOR`, else git) for [`resolve`] and the server; a fixed
+    /// Where writes take their actor from (TCK-0137): the process for
+    /// [`resolve`], the same without agents for the server; a fixed
     /// `None` for the injectable [`resolve_with`] cores, so in-process
     /// tests never read the developer's git identity.
     pub actor: crate::actor::ActorSource,
@@ -106,7 +106,7 @@ impl ResolvedProject {
     /// Resolve the actor and hand it to the store, so this command's local
     /// writes record it (TCK-0137). Every mutation core that writes a
     /// status entry or a discussion event calls it first; an invalid
-    /// `TICKET_ACTOR` fails the command here, before any write.
+    /// `TICKET_ACTOR` or `TICKET_AGENT` fails the command here, before any write.
     pub fn stamp_actor(&self) -> Result<Option<String>, TicketError> {
         let actor = self.actor()?;
         self.store.set_actor(actor.clone());

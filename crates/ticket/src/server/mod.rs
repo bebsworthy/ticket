@@ -217,8 +217,9 @@ impl AppState {
         // config backing + Store::open (WAL, busy timeout, migrations).
         let registry = Registry::load_default()?;
         let mut resolved = resolution::resolve_code(code, &registry)?;
-        // TCK-0137: served writes take the process's actor, like the CLI.
-        resolved.actor = crate::actor::ActorSource::Process;
+        // TCK-0137: served writes take the process's actor, agents aside
+        // (TCK-rcvp).
+        resolved.actor = crate::actor::ActorSource::Server;
         let open = OpenProject::new(resolved);
         let mut cache = self
             .projects
@@ -300,7 +301,10 @@ pub fn cmd_serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, T
 /// finds none serves without a boot project instead of failing (TCK-ej25);
 /// then bind loopback, log, open the browser, serve until ctrl_c/SIGTERM.
 async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, TicketError> {
-    let resolved = resolution::resolve_optional(ctx)?;
+    let mut resolved = resolution::resolve_optional(ctx)?;
+    if let Some(project) = &mut resolved {
+        project.actor = crate::actor::ActorSource::Server;
+    }
     let listener = bind_listener(port).await?;
     let addr = listener.local_addr().map_err(|err| {
         TicketError::new(ErrorKind::Io, format!("bound socket has no address: {err}"))
@@ -352,6 +356,10 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         warnln(
             "web UI not built into this binary — serving a placeholder (run `just spa`, then rebuild)",
         );
+    }
+
+    if crate::actor::env_actor_is_agent() {
+        warnln("TICKET_ACTOR names an agent; web UI writes will be recorded as it");
     }
 
     let state = AppState::new(resolved, assets, api::stub_delay_from_env(), shutdown_rx);

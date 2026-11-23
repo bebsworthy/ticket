@@ -783,6 +783,49 @@ fn stale_writes_are_409_ok_false_and_claims_need_an_actor() {
     assert_eq!((code, error_code(&body)), (422, "invalid"), "{body}");
 }
 
+/// TCK-rcvp: the server never detects an agent, in the project it booted
+/// with or in one it opens later — a click is the human. An explicit
+/// `TICKET_ACTOR` is honored, agent or not.
+#[test]
+fn a_server_started_by_an_agent_records_the_human() {
+    if !common::require_git() {
+        return;
+    }
+    let human = |server: &common::api::ApiServer, root: &std::path::Path| {
+        for args in [&["init", "-q"][..], &["config", "user.name", "Ada"][..]] {
+            let out = server
+                .world
+                .command("git")
+                .current_dir(root)
+                .args(args)
+                .output();
+            assert!(out.expect("git runs").status.success(), "git {args:?}");
+        }
+    };
+    let creator = |port: u16, code: &str| {
+        let created = ok(
+            port,
+            "POST",
+            &format!("/api/projects/{code}/tasks"),
+            Some(r#"{"title":"Clicked"}"#),
+        );
+        created["ticket"]["status_history"][0]["actor"].clone()
+    };
+    let server = common::serve::Server::spawn(
+        common::serve::ServeOpts::new("TCK")
+            .project("ALP", "second")
+            .env("CLAUDECODE", "1")
+            .env("TICKET_AGENT", "codex"),
+    );
+    human(&server, &server.root);
+    human(&server, &server.extra_roots[0]);
+    assert_eq!(creator(server.port, "TCK"), json!("Ada"));
+    assert_eq!(creator(server.port, "ALP"), json!("Ada"));
+
+    let server = common::api::api_server_with_env("TCK", &[("TICKET_ACTOR", "agent:codex")]);
+    assert_eq!(creator(server.port, "TCK"), json!("agent:codex"));
+}
+
 #[test]
 fn claim_routes_answer_200_409_and_unclaim() {
     let server = common::api::api_server_with_env("TCK", &[("TICKET_ACTOR", "server-agent")]);

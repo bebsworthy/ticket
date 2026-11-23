@@ -41,6 +41,7 @@
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
+  import ActorLabel from "./ActorLabel.svelte";
   import MarkdownView from "./MarkdownView.svelte";
 
   type PanelView = QuestionView & { ticket: string; ticket_title?: string };
@@ -522,7 +523,8 @@
 
   <p class="asked" data-testid="q-asked">
     <span title={absoluteStamp(current.date)}>
-      {current.asked_by ? `asked by ${current.asked_by} · ` : "asked "}{ageAgo(current.date)}
+      {#if current.asked_by}asked by <ActorLabel actor={current.asked_by} /> ·{:else}asked{/if}
+      {ageAgo(current.date)}
     </span>
     {#if current.blocking}<span class="blk" data-testid="q-blocking">● blocking</span>{/if}
     {#if marked && current.edited}
@@ -543,9 +545,11 @@
       {#if decided.approved.length > 0}<span data-testid="q-decided-choice">{choiceLabel(display, decided.approved)}</span>{/if}
       <span class="muted" data-testid="q-decided-meta">
         {#if current.answered_by || decidedAt}·{/if}
-        {#if current.answered_by}by {current.answered_by}{#if decidedAt},{/if}{/if}
+        {#if current.answered_by}by <ActorLabel actor={current.answered_by} />{#if decidedAt},{/if}{/if}
         {#if decidedAt}<span title={absoluteStamp(decidedAt)}>{ageAgo(decidedAt)}</span>{/if}
-        · {phase === "resolved" ? "resolved" : "waiting for the agent"}
+        · {#if phase === "resolved"}resolved{#if current.resolved_by}{" "}by <ActorLabel
+              actor={current.resolved_by}
+            />{/if}{:else}waiting for the agent{/if}
       </span>
       <span class="grow"></span>
       {#if phase === "decided" && live}
@@ -565,7 +569,8 @@
     <div class="status wait" data-testid="q-status-clarify">
       <b>Asked for more context</b>
       <span class="muted"
-        >· <span title={absoluteStamp(current.clarify.date)}>{ageAgo(current.clarify.date)}</span> · waiting for the agent to revise
+        >· {#if current.clarify.by}by <ActorLabel actor={current.clarify.by} />,{/if}
+        <span title={absoluteStamp(current.clarify.date)}>{ageAgo(current.clarify.date)}</span> · waiting for the agent to revise
         the question</span
       >
       <span class="grow"></span>

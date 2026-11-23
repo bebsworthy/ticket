@@ -15,6 +15,7 @@
   import { untrack } from "svelte";
   import { planGet } from "../api/plan.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
+  import { actorText } from "../lib/actor.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import {
     afterDeps,
@@ -106,7 +107,7 @@
         </span>
       {/if}
       {#if stream.claimed_by}
-        <span data-testid="plan-stream-claim">· claimed by {stream.claimed_by}</span>
+        <span data-testid="plan-stream-claim">· claimed by {actorText(stream.claimed_by)}</span>
       {/if}
     </p>
     {#if full}
@@ -148,7 +149,7 @@
               <span class="title">{ticket.title}</span>
               {#if ticket.assignee || shown.inOrder.length > 0 || shown.outOfOrder.length > 0}
                 <span class="flags">
-                  {#if ticket.assignee}<span data-testid="plan-card-assignee">assignee: {ticket.assignee}</span>{/if}
+                  {#if ticket.assignee}<span data-testid="plan-card-assignee">assignee: {actorText(ticket.assignee)}</span>{/if}
                   {@render blockers(shown)}
                 </span>
               {/if}
@@ -156,7 +157,7 @@
               <span class="dot" style="background: {statusColor(ticket.status)}" aria-hidden="true"></span>
               <span class="id mono">{ticket.id}</span>
               <span class="title" title={ticket.title}>{ticket.title}</span>
-              {#if ticket.assignee}<span class="who" data-testid="plan-card-assignee">assignee: {ticket.assignee}</span>{/if}
+              {#if ticket.assignee}<span class="who" data-testid="plan-card-assignee">assignee: {actorText(ticket.assignee)}</span>{/if}
               {@render blockers(shown)}
             {/if}
           </a>

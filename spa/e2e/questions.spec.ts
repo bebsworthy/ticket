@@ -708,6 +708,40 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     await expect(panel.getByTestId("q-edited-marker")).toContainText("after you saw it");
   });
 
+  test("TCK-rcvp: an agent's question, claim and edit read as the agent's; the web's answer does not", async ({ page }) => {
+    const git = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Ada" };
+    const agent = { env: { TICKET_AGENT: "claude", ...git } };
+    const id = cli(["task", "new", "Agent host"]).split(/\s/)[0]!;
+    cli(["task", id, "question", "add"], {
+      input: '{"question":"Keep the old flag?","suggestions":[{"text":"keep"},{"text":"drop"}]}',
+      ...agent,
+    });
+    cli(["task", id, "claim"], agent);
+    const listed = JSON.parse(cli(["task", id, "question", "list"], { json: true }));
+    expect(listed.data.rows[0].asked_by).toBe("agent:claude for Ada");
+    const qid: string = listed.data.rows[0].id;
+
+    await page.goto(`${p.base}/QST/q/${qid}`);
+    await expect(page.getByTestId("q-asked")).toContainText("asked by agent · claude, on behalf of Ada ·");
+    cli(["task", id, "question", "edit", qid], {
+      input: '{"question":"Keep the old flag for now?","suggestions":[{"text":"keep"},{"text":"drop"}]}',
+      ...agent,
+    });
+    await expect(page.getByText("Edited by agent · claude, on behalf of Ada just now")).toBeVisible({ timeout: 8000 });
+    // The web's own write is the server's actor, which is never an agent.
+    await page.getByTestId("q-option").first().click();
+    await page.getByTestId("q-decide").click();
+    const answered = () =>
+      JSON.parse(cli(["task", id, "question", "list", "--status", "answered"], { json: true })).data.rows;
+    await expect.poll(() => answered().length).toBe(1);
+    expect(answered()[0].answered_by ?? null).toBeNull();
+
+    await page.goto(`${p.base}/QST/t/${id}`);
+    await expect(page.getByTestId("meta-assignee")).toContainText("agent · claude, on behalf of Ada");
+    await page.goto(`${p.base}/QST`);
+    await expect(page.locator(`[data-id="${id}"] [data-testid="card-assignee"]`)).toHaveText("agent · claude");
+  });
+
   test("TCK-y72z: Waiting on agent rows show their outcome, its date and the waiting time", async ({ page }) => {
     const [freeTicket, freeQid] = hostWithQuestion(
       "Outcome free host",

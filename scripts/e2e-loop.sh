@@ -48,6 +48,8 @@ printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n' > "$WORK/gitconfig"
 export GIT_CONFIG_GLOBAL="$WORK/gitconfig"
 export GIT_CONFIG_NOSYSTEM=1
 unset TICKET_PROJECT TICKET_ACTOR TICKET_WORKTREE XDG_CONFIG_HOME || true
+# Set but empty: no agent detection, so a run under an agent reads the same.
+export TICKET_AGENT=
 # A per-call actor (the claim races); never inherited from the caller.
 run_as() {
     a=$1

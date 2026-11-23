@@ -1089,7 +1089,7 @@ async fn task_restore(
 
 /// `POST /api/projects/{code}/tasks/{id}/claim` (TCK-0137) — `task <ID> claim`: the
 /// server's actor (its `TICKET_ACTOR`, else the project's git
-/// `user.name`) takes the ticket; a held ticket is 409 `ok:false`
+/// `user.name`; never a detected agent) takes the ticket; a held ticket is 409 `ok:false`
 /// `conflict`. Empty body.
 async fn task_claim(
     ProjectPath(project): ProjectPath,

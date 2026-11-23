@@ -50,6 +50,8 @@ exports() {
   printf 'export TICKET_EMBED_MODELS_DIR=%q\n' "$world/models"
   printf 'export PATH=%q:"$PATH"\n' "$(dirname "$bin")"  # `ticket` = this build
   printf 'unset TICKET_PROJECT TICKET_WORKTREE\n'
+  # Set but empty: no agent detection, the same world whoever runs it.
+  printf 'export TICKET_AGENT=\n'
   printf 'cd %q\n' "$project"
 }
 
@@ -58,6 +60,7 @@ hermetic() {
   # registry would otherwise resolve the real config / dogfood project.
   export HOME="$world/home" TICKET_REGISTRY="$world/registry" TICKET_EMBED_MODELS_DIR="$world/models"
   unset TICKET_PROJECT TICKET_WORKTREE
+  export TICKET_AGENT=  # no agent detection
   mkdir -p "$HOME"
 }
 

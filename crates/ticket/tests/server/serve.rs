@@ -272,6 +272,45 @@ fn registry_summary_lists_other_known_projects() {
     );
 }
 
+/// TCK-rcvp: a `TICKET_ACTOR` that names an agent makes every click its
+/// own, so `serve` says so once; any other actor is silent.
+#[test]
+fn an_agent_ticket_actor_is_warned_about_at_startup() {
+    for (actor, warned) in [("agent:codex", true), ("Ada", false)] {
+        let world = World::new();
+        let project = world.dir("project");
+        let spa = world.dir("spa");
+        write_spa(&spa);
+        init_project(&world, &project, "TCK");
+        let mut child = world
+            .ticket()
+            .env("TICKET_SPA_DIR", &spa)
+            .env("TICKET_ACTOR", actor)
+            .current_dir(&project)
+            .args(["serve", "--port", "0", "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve");
+        let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
+        let mut startup = String::new();
+        stderr.read_line(&mut startup).expect("startup line");
+        let port: u16 = startup
+            .rsplit(':')
+            .next()
+            .and_then(|tail| tail.trim().parse().ok())
+            .expect("port");
+        // Answering means the startup lines are all out.
+        assert_eq!(http_get(port, "/api/health").status, 200);
+        sigterm(&child);
+        let mut rest = String::new();
+        stderr.read_to_string(&mut rest).expect("stderr");
+        child.wait().expect("wait");
+        let line = "warning: TICKET_ACTOR names an agent; web UI writes will be recorded as it";
+        assert_eq!(rest.lines().any(|got| got == line), warned, "{rest}");
+    }
+}
+
 // --- TCK-ej25: serve outside a project ---------------------------------------
 
 /// `ticket serve` in `cwd`, which holds no project: the startup line must

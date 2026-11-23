@@ -154,9 +154,12 @@ Exit codes:
    `ticket task <ID> claim` (exit 1 = someone already holds it: pick
    another, never take it over), and `ticket task <ID> unclaim` when you
    stop without finishing (then `move todo`). Your identity is
-   `TICKET_ACTOR`, else `git config user.name` — **set `TICKET_ACTOR` to
-   a name of your own** (e.g. `TICKET_ACTOR="agent-auth"`) when several
-   agents share one checkout or git identity. Plain `ticket next` only
+   the detected agent plus your human's git name (`agent:claude for Ada`).
+   **Set `TICKET_AGENT` to a name of your own** (e.g. `TICKET_AGENT=auth`,
+   recorded as `agent:auth for Ada`; lowercase letters, digits and `._-`)
+   on every call when several agents share one checkout, or when you are
+   not detected. `TICKET_ACTOR` overrides all of it and is used verbatim —
+   leave it to humans. Plain `ticket next` only
    names a ticket. `ticket list` shows the whole queue
    and `ticket search <query>` finds tickets by content. Read a ticket with
    `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
@@ -368,7 +371,7 @@ reality. One plan per project.
    back into `ticket plan set`.
 4. **Start one implementer per ready stream**, up to N:
    `ticket plan ready` lists them. Give each implementer its own
-   `TICKET_ACTOR`; it claims its stream once with `ticket plan claim <S>`
+   `TICKET_AGENT`; it claims its stream once with `ticket plan claim <S>`
    (exit 1 = someone holds it: take another), then loops
    `ticket next --stream <S> --claim` — claim the stream's current ticket,
    do it, `move done`, repeat. `next --stream` never skips ahead: when it

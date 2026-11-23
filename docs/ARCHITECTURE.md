@@ -104,9 +104,11 @@ Invariants:
 - **Themes** — a managed registry of slugs; tickets reference them.
 - **Assets** — files attached to a ticket. The bytes live only in the
   mirror (`<dir>/assets/`); the database holds metadata and the sha256.
-- **Actor** — who made a write: `TICKET_ACTOR`, else `git config
-  user.name` (suffixed with the worktree name in a linked worktree)
-  (`actor.rs`). Recorded on status-history entries and discussion events.
+- **Actor** — who made a write (`actor.rs`): `TICKET_ACTOR`, else `git
+  config user.name` (suffixed with the worktree name in a linked worktree).
+  An agent's write reads `agent:<name> for <that human>`: the name comes
+  from `TICKET_AGENT` or a marker its harness sets; the server never looks.
+  Recorded on status-history entries, discussion events and assignees.
 - **Plan** — one per project, database only: named streams of tickets with
   `after` dependencies, for parallel implementers. Advisory: it never
   changes a ticket, link or rank. All states are computed on read

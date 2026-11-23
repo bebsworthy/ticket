@@ -42,6 +42,7 @@
   import { childProgress, isMismatch } from "../lib/parents.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { absoluteStamp, compactAge } from "../lib/questions.ts";
+  import { actorText } from "../lib/actor.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import ThemeChip from "./ThemeChip.svelte";
@@ -355,7 +356,7 @@
       {#if ticket.assignee}
         <!-- TCK-0137: who holds it (read-only). -->
         <span class="badge assignee" data-testid="card-assignee" title="claimed by {ticket.assignee}">
-          {ticket.assignee}
+          {actorText(ticket.assignee, true)}
         </span>
       {/if}
       {#if openQuestions > 0}
@@ -684,7 +685,7 @@
     border-radius: 999px;
     color: var(--tk-text-muted);
     line-height: 1;
-    max-width: 12ch;
+    max-width: 18ch;
     overflow: hidden;
     padding: 2px 7px;
     text-overflow: ellipsis;

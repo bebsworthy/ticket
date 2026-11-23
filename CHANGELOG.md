@@ -5,6 +5,18 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-rcvp — Agents are recorded as agents.** A write made by an agent
+  (a question, an answer, a claim, a status move) is recorded as
+  `agent:claude for Ada` instead of `Ada`, and the web UI shows
+  "agent · claude, on behalf of Ada". Claude Code is detected
+  (`CLAUDECODE=1`); `TICKET_AGENT=<name>` names any other agent, or one of
+  several, and `TICKET_AGENT=` opts out. `TICKET_ACTOR` still wins, verbatim.
+  `ticket serve` never detects an agent: a click in the web UI is the human.
+  **Upgrade:** what is already recorded stays. A ticket or plan stream an
+  agent holds as `Ada` is now somebody else's to that agent, so it cannot
+  `unclaim` or `release` it: do that as `TICKET_ACTOR=Ada`, or yourself.
+  Re-run `ticket skill install` to refresh the skill and the instruction
+  block (v4).
 - **TCK-59dk — A flaky checkout test, fixed.** Git's detached maintenance
   could repack a test's repository while the test cloned it. Every git below
   a test world now runs without it, through the world's git config. Tests

@@ -99,6 +99,7 @@
   import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
   import { requestNewTicket } from "../lib/newTicket.svelte.ts";
   import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
+  import ActorLabel from "../components/ActorLabel.svelte";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/AssetsPanel.svelte";
@@ -1974,7 +1975,7 @@
           <!-- TCK-0137: who holds it (read-only; claim/unclaim are CLI verbs). -->
           <div class="tk-field-label assignee" data-testid="meta-assignee">
             Assignee
-            <span class="assignee-name" title="claimed by {ticket.assignee}">{ticket.assignee}</span>
+            <span class="assignee-name" title="claimed by {ticket.assignee}"><ActorLabel actor={ticket.assignee} /></span>
           </div>
         {/if}
         <dl class="dates">

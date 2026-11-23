@@ -43,6 +43,7 @@
   import type { AssetRow, QuestionInboxData, QuestionInboxRow, QuestionView } from "../api/types.ts";
   import { invalidate, projectKey, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import { actorText } from "../lib/actor.ts";
   import { detailFocusLink, questionPageLink } from "../lib/questions.ts";
   import {
     ADVANCE_MS,
@@ -210,7 +211,7 @@
       baseline = now;
       if (before === null || sameSig(before, now)) return;
       if (now.edited !== null && now.edited !== before.edited) {
-        const by = current.edited_by ?? "the agent";
+        const by = current.edited_by ? actorText(current.edited_by) : "the agent";
         const cleared = before.approvals > 0 && now.approvals === 0 && now.walking;
         banner = {
           text: cleared

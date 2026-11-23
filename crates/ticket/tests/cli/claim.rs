@@ -1,6 +1,8 @@
 //! TCK-0137 end-to-end: actor identity, the stale-write check, the
 //! assignee and the atomic claim — through the real binary.
 //!
+//! - agents (TCK-rcvp): a harness marker or `TICKET_AGENT` composes
+//!   `agent:<agent> for <principal>`; `TICKET_ACTOR` wins verbatim;
 //! - actor resolution order: `TICKET_ACTOR` > git `user.name` (repo-local
 //!   config in a temp repo) > none; an invalid `TICKET_ACTOR` is exit 1;
 //! - claim / unclaim compare-and-set cases (unassigned, held by another,
@@ -181,6 +183,173 @@ fn an_invalid_ticket_actor_fails_the_mutation_and_spaces_are_encoded() {
         log.trim_end().ends_with("@Ada%20Lovelace%20%40%20home"),
         "{log}"
     );
+}
+
+/// The actor `TST` records for a new ticket under `env`.
+fn actor_under(world: &World, env: &[(&str, &str)]) -> Value {
+    let mut cmd = world.cmd(None);
+    cmd.envs(env.iter().copied())
+        .args(["--json", "task", "new", "By"]);
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{env:?}: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    last_actor(&world.show(json["data"]["id"].as_str().unwrap()))
+}
+
+#[test]
+fn an_agent_is_recorded_for_its_principal() {
+    let world = World::new();
+    // No git identity: the agent alone.
+    assert_eq!(actor_under(&world, &[("CLAUDECODE", "1")]), "agent:claude");
+    assert_eq!(
+        actor_under(&world, &[("CLAUDECODE", "0")]),
+        Value::Null,
+        "only the documented value counts"
+    );
+    if !common::require_git() {
+        return;
+    }
+    world.git(&["init", "-q"]);
+    world.git(&["config", "user.name", "Ada"]);
+    let claude = ("CLAUDECODE", "1");
+    for (env, want) in [
+        (&[claude][..], "agent:claude for Ada"),
+        (&[("TICKET_AGENT", "codex")][..], "agent:codex for Ada"),
+        // The explicit name wins over the marker; trimmed.
+        (
+            &[claude, ("TICKET_AGENT", " auth ")][..],
+            "agent:auth for Ada",
+        ),
+        // Set but empty: no agent, no detection.
+        (&[claude, ("TICKET_AGENT", "")][..], "Ada"),
+        (&[claude, ("TICKET_AGENT", " ")][..], "Ada"),
+        // TICKET_ACTOR wins verbatim, and is never composed; an unread
+        // TICKET_AGENT is not validated.
+        (&[claude, ("TICKET_ACTOR", "x")][..], "x"),
+        (
+            &[
+                claude,
+                ("TICKET_AGENT", "Not A Name"),
+                ("TICKET_ACTOR", "agent:me"),
+            ][..],
+            "agent:me",
+        ),
+        // A blank TICKET_ACTOR is unset.
+        (&[claude, ("TICKET_ACTOR", " ")][..], "agent:claude for Ada"),
+    ] {
+        assert_eq!(actor_under(&world, env), want, "{env:?}");
+    }
+    // Over the cap: the principal goes, the agent stays.
+    world.git(&["config", "user.name", &"n".repeat(90)]);
+    assert_eq!(actor_under(&world, &[claude]), "agent:claude");
+}
+
+#[test]
+fn an_invalid_ticket_agent_fails_the_mutation_and_writes_nothing() {
+    let world = World::new();
+    let long = "a".repeat(33);
+    for bad in ["Claude", "a b", "agent:x", "-x", long.as_str()] {
+        let run = |args: &[&str]| {
+            world
+                .cmd(None)
+                .env("TICKET_AGENT", bad)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let out = run(&["--json", "task", "new", "Nope"]);
+        assert_eq!(out.status.code(), Some(1), "{bad:?}");
+        let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(error_code(&err), "invalid", "{err}");
+        assert!(err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("TICKET_AGENT"));
+        // Reads never resolve an actor.
+        assert!(run(&["list"]).status.success());
+    }
+    let list = world.json(None, &["list"], None, 0);
+    assert!(!list.to_string().contains("Nope"), "{list}");
+}
+
+/// Two implementers under one human are two actors, in every place an actor
+/// is recorded: questions, assignees (the mirror round-trips the form) and
+/// the events on disk.
+#[test]
+fn two_agents_of_one_human_are_two_actors() {
+    if !common::require_git() {
+        return;
+    }
+    let world = World::new();
+    world.git(&["init", "-q"]);
+    world.git(&["config", "user.name", "Ada"]);
+    let run = |agent: &str, args: &[&str], stdin: Option<&str>, code: i32| {
+        let mut cmd = world.cmd(None);
+        cmd.env("TICKET_AGENT", agent).args(args);
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut pipe = child.stdin.take().unwrap();
+            pipe.write_all(stdin.unwrap_or_default().as_bytes())
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {text}");
+        text
+    };
+    let id = world.new_ticket(None, "Shared");
+    run("auth", &["task", &id, "claim"], None, 0);
+    assert_eq!(world.show(&id)["assignee"], "agent:auth for Ada");
+    // Held by one, refused to the other.
+    run("ui", &["task", &id, "claim"], None, 1);
+    run("ui", &["task", &id, "unclaim"], None, 1);
+
+    run(
+        "auth",
+        &["task", &id, "question", "add"],
+        Some("# Which?\n\nWhy.\n\n## A\n\nx\n\n## B\n\ny\n"),
+        0,
+    );
+    let list = world.json(None, &["task", &id, "question", "list"], None, 0);
+    let question = &list["data"]["rows"][0];
+    assert_eq!(question["asked_by"], "agent:auth for Ada", "{list}");
+    let qid = question["id"].as_str().unwrap().to_string();
+    let args = [
+        "task",
+        &id,
+        "question",
+        "approve",
+        "--suggestion",
+        "1",
+        &qid,
+    ];
+    let block = run("ui", &args, None, 0);
+    assert!(block.contains(" · by agent:auth for Ada"), "{block}");
+    let args = ["task", &id, "question", "list", "--status", "answered"];
+    let list = world.json(None, &args, None, 0);
+    assert_eq!(
+        list["data"]["rows"][0]["answered_by"], "agent:ui for Ada",
+        "{list}"
+    );
+    let log = std::fs::read_to_string(world.dir(&id).join("discussion.jsonl")).unwrap();
+    assert!(log.contains("\"by\":\"agent:auth for Ada\""), "{log}");
+    assert!(log.contains("\"by\":\"agent:ui for Ada\""), "{log}");
+
+    // The mirror carries it and reads back clean.
+    world.run(None, &["sync"], None, 0);
+    assert_eq!(world.show(&id)["assignee"], "agent:auth for Ada");
+    run("auth", &["task", &id, "unclaim"], None, 0);
+    assert_eq!(world.show(&id)["assignee"], Value::Null);
 }
 
 // --- claim / unclaim -----------------------------------------------------------------
@@ -535,6 +704,21 @@ fn a_linked_worktree_suffixes_the_git_name_with_its_directory() {
     let value: Value = serde_json::from_slice(&out.stdout).unwrap();
     let id = value["data"]["id"].as_str().unwrap();
     assert_eq!(last_actor(&world.show(id)), "Repo User (wt-auth)");
+    // TCK-rcvp: the suffix belongs to an agent's principal.
+    let mut cmd = world.cmd(None);
+    cmd.current_dir(&wt).env("CLAUDECODE", "1").args([
+        "--json",
+        "task",
+        "new",
+        "By the agent in the worktree",
+    ]);
+    let out = cmd.output().unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = value["data"]["id"].as_str().unwrap();
+    assert_eq!(
+        last_actor(&world.show(id)),
+        "agent:claude for Repo User (wt-auth)"
+    );
     // The main checkout is the plain name.
     let main = world.new_ticket(None, "From main");
     assert_eq!(last_actor(&world.show(&main)), "Repo User");

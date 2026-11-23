@@ -291,6 +291,25 @@ describe("DecisionPanel: decided, clarify, read-only", () => {
     expect($(target, "q-change")).toBeNull();
   });
 
+  it("TCK-rcvp: the asked, decided, resolved and clarify lines name an agent as one", () => {
+    const line = (root: HTMLElement, id: string) => $(root, id)?.textContent?.replace(/\s+/g, " ").trim();
+    let target = mount({ view: q({ asked_by: "agent:claude for Ada" }), actions: fakeActions() });
+    expect(line(target, "q-asked")).toMatch(/^asked by agent · claude, on behalf of Ada · /);
+    cleanup.pop()!();
+    target = mount({ view: q(), actions: fakeActions() });
+    expect(line(target, "q-asked")).toMatch(/^asked \S/);
+    cleanup.pop()!();
+    target = mount({
+      view: answered({ status: "resolved", answered_by: "agent:auth for Ada", resolved_by: "agent:ui" }),
+      actions: fakeActions(),
+    });
+    expect(line(target, "q-decided-meta")).toMatch(/^· by agent · auth, on behalf of Ada, .+ · resolved by agent · ui$/);
+    cleanup.pop()!();
+    const clarify = { note: null, by: "agent:claude", date: "2026-08-24T19:00:00Z" };
+    target = mount({ view: q({ clarify }), actions: fakeActions() });
+    expect(line(target, "q-status-clarify")).toContain("· by agent · claude, ");
+  });
+
   it("clarify shows Asked for more context with the note; Withdraw unclarifies", async () => {
     const actions = fakeActions();
     const target = mount({ view: q({ clarify: { note: "what does it cost?", date: "2026-08-24T19:00:00Z" } }), actions });

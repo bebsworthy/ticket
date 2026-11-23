@@ -3,9 +3,9 @@ id: TCK-rcvp
 
 title: Questions asked by an agent are recorded as asked by the human
 
-status: backlog
-closed:
-status_changed: 2026-11-16T20:06:49Z
+status: done
+closed: 2026-11-23T18:46:40Z
+status_changed: 2026-11-23T18:46:40Z
 
 theme: agent-integration
 
@@ -19,7 +19,9 @@ related: [TCK-3q0b]
 
 parent:
 
-rank: 6291456
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

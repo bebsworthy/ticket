@@ -11,6 +11,7 @@
   // <age>" instead — how long the agent has had it.
   import type { QuestionView } from "../api/types.ts";
   import { absoluteStamp, ageAgo, ageOf, decisionDate, localDate, outcomeOf } from "../lib/questions.ts";
+  import ActorLabel from "./ActorLabel.svelte";
   import MarkdownView from "./MarkdownView.svelte";
 
   let {
@@ -59,7 +60,7 @@
         <span title={absoluteStamp(date)} data-testid="q-outcome-date">{localDate(date)}</span>
         <span data-testid="q-outcome-waiting">· waiting {ageOf(date)}</span>
       {:else if date}<span title={absoluteStamp(date)} data-testid="q-outcome-date">{ageAgo(date)}</span>{/if}
-      {#if view.answered_by}<span class="by">· by {view.answered_by}</span>{/if}
+      {#if view.answered_by}<span class="by">· by <ActorLabel actor={view.answered_by} /></span>{/if}
     </p>
   </div>
 {/if}

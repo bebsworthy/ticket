@@ -34,7 +34,7 @@ export const BIN: string = process.env.TICKET_E2E_BIN ?? join(REPO_ROOT, "target
 export const SPA_DIR: string | null = process.env.TICKET_E2E_EMBEDDED === "1" ? null : DIST;
 
 /** The env for a binary child living in `world`: the runner's env with
- * every `TICKET_*` key removed, HOME / registry / models under `world`,
+ * every `TICKET_*` key removed, agent detection off, HOME / registry / models under `world`,
  * the disk SPA when there is one, and git isolated from the user's
  * config (the mirror shells out to git inside a repo). `extra` wins. */
 export function hermeticEnv(world: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -46,6 +46,7 @@ export function hermeticEnv(world: string, extra: Record<string, string> = {}): 
   env.TICKET_REGISTRY = join(world, "registry");
   env.TICKET_EMBED_MODELS_DIR = join(world, "models");
   if (SPA_DIR) env.TICKET_SPA_DIR = SPA_DIR;
+  env.TICKET_AGENT = ""; // set but empty: no agent detection (TCK-rcvp)
   env.GIT_CONFIG_GLOBAL = "/dev/null";
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_AUTHOR_NAME = "ticket e2e";

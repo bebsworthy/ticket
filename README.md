@@ -87,7 +87,8 @@ complete):
 - **Board order is priority:** `ticket order todo set` (ids on stdin),
   `move <status> --top|--bottom`.
 - **Coordination:** `task <ID> claim|unclaim`, `TICKET_ACTOR` (else
-  `git config user.name`) records who did what; `update` takes an
+  `git config user.name`) records who did what, and an agent's writes read
+  `agent:<name> for <you>`; `update` takes an
   `expect_revision` precondition.
 - **Work plan:** `ticket plan set` (markdown streams on stdin), `plan`,
   `plan claim <stream>`, `next --stream <S>` — sequencing for several
