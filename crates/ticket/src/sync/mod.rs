@@ -63,6 +63,7 @@
 //! User files and non-matching directory names under the task dir are
 //! ignored and never touched.
 
+mod asset_conflicts;
 pub mod resolve;
 
 use std::collections::HashMap;
@@ -70,6 +71,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::asset_log::ASSET_LOG;
 use crate::cli::CliContext;
 use crate::consts::FAILED_COMMAND_KEEPS_PENDING_IMPORTS;
 use crate::envelope::Output;
@@ -90,7 +92,7 @@ pub use resolve::{KeptDbNote, Resolution};
 
 /// `ticket sync [--all] [--repair] [--reindex] [--keep-file PATH]
 /// [--keep-db PATH]` (env wrapper). The resolution flags name conflicted
-/// files by exact path or `<ID>:<basename>`/`<ID>:*` glob and compose in
+/// files by exact path or `<ID>:<file>`/`<ID>:*` glob and compose in
 /// one run (each names its side per path); with neither flag given, a
 /// terminal session gets the TTY picker per remaining conflict and a
 /// non-interactive run gets the report listing with the two
@@ -192,24 +194,12 @@ impl Audit {
 }
 
 impl Audit {
-    /// (conflicted tickets, missing tickets, extra dirs, clean tickets).
-    fn counts(&self) -> (usize, usize, usize, usize) {
-        let mut conflicts = self
-            .tickets
-            .iter()
-            .filter(|t| t.state == "conflict")
-            .count();
-        let missing = self.tickets.iter().filter(|t| t.state == "missing").count();
-        let clean = self.tickets.len() - conflicts - missing;
-        // A duplicated id with an in-scope ticket row already counted as
-        // that ticket's conflict; one without (no row, or out of scope)
-        // counts here.
-        conflicts += self
-            .duplicates
-            .iter()
-            .filter(|dup| !self.tickets.iter().any(|t| t.ticket.id == dup.id))
-            .count();
-        (conflicts, missing, self.extra.len(), clean)
+    /// (missing tickets, extra dirs, clean tickets). The rest are in
+    /// conflict; what the report counts as conflicts are its records
+    /// ([`conflict_count`]).
+    fn counts(&self) -> (usize, usize, usize) {
+        let in_state = |state| self.tickets.iter().filter(|t| t.state == state).count();
+        (in_state("missing"), self.extra.len(), in_state("clean"))
     }
 }
 
@@ -235,8 +225,7 @@ pub fn sync_with(
 /// surface (or `ticket sync`) instead of importing.
 pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, TicketError> {
     let audit = run_audit(resolved, all)?;
-    let mut conflicts = preview_conflicts(resolved, &audit)?.records;
-    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    let conflicts = report_conflicts(&audit, preview_conflicts(resolved, &audit)?.records);
     build_report(
         resolved,
         &audit,
@@ -262,10 +251,8 @@ struct Preview {
     /// yet" record per pending import — unsorted, in the mutating pass's
     /// category order (duplicates, themes, tickets, purges).
     records: Vec<ConflictRecord>,
-    /// TCK-5cra: nothing is pending — no import, adoption, purge, theme
-    /// change or live-asset concern — so the mutating pass would report
-    /// exactly `records` (tombstoned assets aside: the audit does not
-    /// read them, see [`precheck_keep_flags`]).
+    /// TCK-5cra: nothing is pending — no import, adoption, purge, theme or
+    /// asset change — so the mutating pass would report exactly `records`.
     settled: bool,
 }
 
@@ -277,14 +264,8 @@ fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Previe
     // TCK-0132: the theme registry mirror previews too.
     let (theme_records, themes_pending) = mirror::themes::preview(resolved)?;
     conflicts.extend(theme_records);
-    let mut settled = !themes_pending
-        && audit.extra.is_empty()
-        && audit.tickets.iter().all(|entry| {
-            entry
-                .assets
-                .iter()
-                .all(|(_, verdict)| *verdict == FileAudit::Clean)
-        });
+    let mut settled = !themes_pending && audit.extra.is_empty();
+    let mut assets_by_ticket = assets_by_ticket(resolved)?;
     for entry in &audit.tickets {
         if entry.duplicate {
             continue; // TCK-0103: reported above, never classified
@@ -358,9 +339,19 @@ fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Previe
             let log_path = format!("{dir}/{name}");
             match log {
                 LogState::Ahead => {
-                    let bytes = std::fs::read(resolved.root.join(&log_path)).unwrap_or_default();
-                    conflicts.push(not_imported_yet(log_path, &bytes, &entry.ticket));
-                    settled = false;
+                    // TCK-8n07: events a shared name keeps out are its
+                    // conflict already.
+                    let shared = match *name == ASSET_LOG {
+                        true => mirror::assets::preview_names(resolved, &entry.ticket, dir)?,
+                        false => Vec::new(),
+                    };
+                    if shared.is_empty() {
+                        let bytes =
+                            std::fs::read(resolved.root.join(&log_path)).unwrap_or_default();
+                        conflicts.push(not_imported_yet(log_path, &bytes, &entry.ticket));
+                        settled = false;
+                    }
+                    conflicts.extend(shared);
                 }
                 LogState::Conflict(reason) => {
                     let bytes = std::fs::read(resolved.root.join(&log_path)).unwrap_or_default();
@@ -375,6 +366,27 @@ fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Previe
                 }
                 _ => {}
             }
+        }
+        // TCK-8n07: the asset files preview as the reconcile would treat
+        // them — read again only when something is off.
+        let rows = assets_by_ticket
+            .remove(&entry.ticket.id)
+            .unwrap_or_default();
+        if entry
+            .assets
+            .iter()
+            .any(|(_, verdict)| *verdict != FileAudit::Clean)
+            || mirror::assets::listing_differs(resolved, dir, &rows)?
+        {
+            let plan = mirror::assets::plan(resolved, &entry.ticket, &mirror, &rows)?;
+            settled &= !plan.changes();
+            for (path, file_hash) in plan.pending() {
+                conflicts.push(ConflictRecord {
+                    file_hash,
+                    ..not_imported_yet(path, &[], &entry.ticket)
+                });
+            }
+            conflicts.extend(plan.conflicts);
         }
         if present_drift(1) {
             let rel_path = format!("{dir}/spec.md");
@@ -435,7 +447,7 @@ fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Previe
 /// refused with the manual fix up front. TCK-0128: the `<ID>:` form
 /// accepts a legacy id (resolved through its alias) in any case. A path
 /// named by both flags is refused (each flag names its side per path —
-/// one path cannot win both).
+/// one path cannot win both), and so is a path that cannot keep its side.
 fn resolve_keep_flags(
     resolved: &ResolvedProject,
     keep_file: Option<&str>,
@@ -477,6 +489,12 @@ fn resolve_keep_flags(
             "paths": keep_file_paths.iter().filter(|p| keep_db_paths.contains(p)).collect::<Vec<_>>(),
         })));
     }
+    for path in &keep_file_paths {
+        resolve::check(resolved, path, Resolution::KeepFile)?;
+    }
+    for path in &keep_db_paths {
+        resolve::check(resolved, path, Resolution::KeepDb)?;
+    }
     Ok((keep_file_paths, keep_db_paths))
 }
 
@@ -500,15 +518,7 @@ fn precheck_keep_flags(
     }
     let audit = run_audit(resolved, true)?;
     let preview = preview_conflicts(resolved, &audit)?;
-    // A tombstoned asset row: the reconcile may finish its removal or
-    // raise a conflict the audit (live rows only) cannot see.
-    let settled = preview.settled
-        && !resolved
-            .store
-            .list_all_assets_including_deleted()?
-            .iter()
-            .any(|asset| asset.deleted_at.is_some());
-    if !FAILED_COMMAND_KEEPS_PENDING_IMPORTS || settled {
+    if !FAILED_COMMAND_KEEPS_PENDING_IMPORTS || preview.settled {
         resolve_keep_flags(resolved, keep_file, keep_db, &audit, &preview.records)?;
     }
     Ok(Some(audit))
@@ -617,7 +627,9 @@ pub fn sync_full(
         resolve_keep_flags(resolved, keep_file, keep_db, &audit, &conflicts)?;
     let mut resolved_any = false;
     for path in &keep_file_paths {
-        imported.push(resolve::apply_keep_file(resolved, path)?);
+        let mut note = resolve::apply_keep_file(resolved, path)?;
+        notes.append(&mut note.notes);
+        imported.push(note);
         kept_file_paths.push(path.clone());
         resolved_any = true;
     }
@@ -658,7 +670,9 @@ pub fn sync_full(
                 }
                 match choice {
                     resolve::Resolution::KeepFile => {
-                        imported.push(resolve::apply_keep_file(resolved, &record.path)?);
+                        let mut note = resolve::apply_keep_file(resolved, &record.path)?;
+                        notes.append(&mut note.notes);
+                        imported.push(note);
                         kept_file_paths.push(record.path.clone());
                     }
                     resolve::Resolution::KeepDb => {
@@ -696,10 +710,11 @@ pub fn sync_full(
     // went through the store helpers directly, so their rows surface as
     // watcher synthetics; this event announces the pass itself.
     let audit = report_scope(&audit, all);
-    let (conflict_count, missing_count, extra_count, _clean) = audit.counts();
+    let conflicts = report_conflicts(&audit, conflicts);
+    let (missing_count, extra_count, _clean) = audit.counts();
     events::emit(
         resolved,
-        events::Change::sync(conflict_count, missing_count, extra_count),
+        events::Change::sync(conflict_count(&conflicts), missing_count, extra_count),
     );
 
     build_report(
@@ -729,7 +744,7 @@ pub fn sync_full(
 fn build_report(
     resolved: &ResolvedProject,
     audit: &Audit,
-    mut conflicts: Vec<ConflictRecord>,
+    conflicts: Vec<ConflictRecord>,
     purged: &[PurgedNote],
     imported: &[ImportNote],
     adopted: &[AdoptionNote],
@@ -743,41 +758,15 @@ fn build_report(
     retired_board: Option<&mirror::BoardRetirement>,
     notes: &[String],
 ) -> Result<Output, TicketError> {
-    let (mut conflict_count, missing, extra, clean) = audit.counts();
-
-    // Every drifted file of an in-scope ticket must carry a conflict
-    // record from the import phase; heal any gap (defensive — e.g. drift
-    // introduced after the phase) so the report never under-reports.
-    for ticket in &audit.tickets {
-        for (path, state) in &ticket.files {
-            if *state != FileAudit::Drifted || conflicts.iter().any(|c| &c.path == path) {
-                continue;
-            }
-            conflicts.push(ConflictRecord {
-                path: path.clone(),
-                file_hash: String::new(),
-                db_rev: ticket.ticket.revision.clone(),
-                reason: "file changed on disk with no matching import attempt in this pass"
-                    .to_string(),
-                duplicate: None,
-                regressed: None,
-            });
-        }
-    }
-    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
-    // TCK-0103: a duplicate directory's record can arrive twice (the
-    // audit's own set plus a regeneration of the same id).
-    conflicts.dedup_by(|a, b| a.duplicate.is_some() && b.duplicate.is_some() && a.path == b.path);
-    // TCK-0132: conflicts no audited ticket accounts for — a theme file, a
-    // purge that met local files, a tombstone outside the report scope —
-    // count once per owner (ticket id, or path for a theme file).
-    conflict_count += uncounted_conflicts(audit, &conflicts);
+    let (missing, extra, clean) = audit.counts();
+    let conflict_count = conflict_count(&conflicts);
 
     // Markdown report — the TCK-0011 block shape, grown by the import,
     // adoption and keep-db lines, the per-conflict resolve commands
     // (TCK-0018's non-TTY listing) and the informational stale count:
     //   sync audit · TCK
     //     imported: 1  docs/tasks/TCK-0042-…/ticket.md · title changed · desc 3→5 lines
+    //     renamed:  1  docs/tasks/TCK-0042-…/assets/a.png → b.png
     //     adopted:  1  docs/tasks/TCK-0009-Hand_Authored/ticket.md
     //     kept db:  1  docs/tasks/TCK-0042-…/ticket.md · hand edit archived to .ticket/lost+found/…
     //     conflict: 1  docs/tasks/TCK-0042-…/ticket.md · both sides changed …
@@ -786,8 +775,13 @@ fn build_report(
     //     missing:  1  docs/tasks/TCK-0005-…
     //     conflicts: 1 · missing: 1 · extra: 1 · clean: 41
     let mut lines = vec![format!("sync audit · {}", resolved.shortcode)];
-    for (index, note) in imported.iter().enumerate() {
+    let (renamed, imports): (Vec<&ImportNote>, Vec<&ImportNote>) =
+        imported.iter().partition(|note| note.renamed.is_some());
+    for (index, note) in imports.iter().enumerate() {
         lines.push(format!("  imported: {}  {}", index + 1, note.line_body()));
+    }
+    for (index, note) in renamed.iter().enumerate() {
+        lines.push(format!("  renamed:  {}  {}", index + 1, note.line_body()));
     }
     for (index, note) in adopted.iter().enumerate() {
         lines.push(format!("  adopted:  {}  {}", index + 1, note.path));
@@ -1044,36 +1038,58 @@ fn report_scope(audit: &Audit, all: bool) -> Audit {
     scoped
 }
 
-/// Conflict records no audited state accounts for (see [`build_report`]).
-fn uncounted_conflicts(audit: &Audit, conflicts: &[ConflictRecord]) -> usize {
-    let mut counted: std::collections::HashSet<String> = audit
-        .tickets
+/// The conflicts the report lists, by path: the import phase's records, and
+/// one for every drifted file of an in-scope ticket that has none (defensive
+/// — e.g. drift introduced after the phase), so the report never
+/// under-reports.
+fn report_conflicts(audit: &Audit, mut conflicts: Vec<ConflictRecord>) -> Vec<ConflictRecord> {
+    for ticket in &audit.tickets {
+        // A log whose events a shared asset name keeps out is that name's
+        // conflict (TCK-8n07); no asset of the ticket is looked at meanwhile.
+        let log_held = ticket.logs[1].needs_import();
+        let log_path = format!("{}/{ASSET_LOG}", ticket.rel_dir);
+        let shared_name = conflicts.iter().any(|record| {
+            log_held
+                && record
+                    .path
+                    .starts_with(&format!("{}/assets/", ticket.rel_dir))
+        });
+        let assets = ticket.assets.iter().filter(|_| !log_held);
+        for (path, state) in ticket.files.iter().chain(assets) {
+            if *state != FileAudit::Drifted
+                || conflicts.iter().any(|record| &record.path == path)
+                || (shared_name && *path == log_path)
+            {
+                continue;
+            }
+            conflicts.push(ConflictRecord {
+                path: path.clone(),
+                file_hash: String::new(),
+                db_rev: ticket.ticket.revision.clone(),
+                reason: "file changed on disk with no matching import attempt in this pass"
+                    .to_string(),
+                duplicate: None,
+                regressed: None,
+            });
+        }
+    }
+    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    // TCK-0103: a duplicate directory's record can arrive twice (the
+    // audit's own set plus a regeneration of the same id).
+    conflicts.dedup_by(|a, b| a.duplicate.is_some() && b.duplicate.is_some() && a.path == b.path);
+    conflicts
+}
+
+/// The conflict count of a report: its records (TCK-8n07). An id two
+/// directories carry is one conflict, listed once per directory (TCK-0103).
+fn conflict_count(conflicts: &[ConflictRecord]) -> usize {
+    let duplicates: std::collections::HashSet<&str> = conflicts
         .iter()
-        .filter(|entry| entry.state == "conflict")
-        .map(|entry| entry.ticket.id.clone())
-        .chain(audit.duplicates.iter().map(|dup| dup.id.clone()))
+        .filter_map(|record| record.duplicate.as_ref())
+        .map(|duplicate| duplicate.id.as_str())
         .collect();
-    for dir in &audit.extra {
-        if let Some(id) = dir.rsplit('/').next().and_then(ticket_dir_id) {
-            counted.insert(id);
-        }
-    }
-    let mut owners: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for record in conflicts {
-        if record.duplicate.is_some() {
-            continue;
-        }
-        match resolve::conflict_ticket_id(&record.path) {
-            Some(id) if counted.contains(&id) => {}
-            Some(id) => {
-                owners.insert(id);
-            }
-            None => {
-                owners.insert(record.path.clone());
-            }
-        }
-    }
-    owners.len()
+    let records = conflicts.iter().filter(|r| r.duplicate.is_none());
+    records.count() + duplicates.len()
 }
 
 /// Purged ids (latest `_purged.log` entry a purge) that still have a row
@@ -1164,6 +1180,17 @@ fn run_purge_pass(
     Ok((handled, changed))
 }
 
+/// Every asset, removed ones included, by ticket: one whole-table read.
+fn assets_by_ticket(
+    resolved: &ResolvedProject,
+) -> Result<HashMap<String, Vec<crate::model::Asset>>, TicketError> {
+    let mut out: HashMap<String, Vec<crate::model::Asset>> = HashMap::new();
+    for asset in resolved.store.list_all_assets_including_deleted()? {
+        out.entry(asset.ticket.clone()).or_default().push(asset);
+    }
+    Ok(out)
+}
+
 /// The TCK-0017 phase: import drifted importable files (through the
 /// guard inside full regeneration — the same path a single mutation
 /// takes), and adopt no-row hand-authored directories. Tickets whose only
@@ -1191,13 +1218,7 @@ fn run_imports_and_adoptions(
     // ticket — the reconcile below consumes its rows from here (the
     // per-ticket query form was the 105s-on-the-10k-fixture regression the
     // perf gate caught; TCK-0031's lesson, re-learned).
-    let mut assets_by_ticket: HashMap<String, Vec<crate::model::Asset>> = HashMap::new();
-    for asset in resolved.store.list_all_assets_including_deleted()? {
-        assets_by_ticket
-            .entry(asset.ticket.clone())
-            .or_default()
-            .push(asset);
-    }
+    let assets_by_ticket = assets_by_ticket(resolved)?;
     for entry in &audit.tickets {
         if entry.duplicate {
             continue; // TCK-0103: neither directory imports or reconciles
@@ -2111,67 +2132,86 @@ mod tests {
     }
 
     #[test]
-    fn uncounted_conflicts_matrix() {
-        let (_tmp, t) = tickets(5);
+    fn every_record_counts_and_a_duplicated_id_once() {
+        let (_tmp, t) = tickets(2);
         let file = |ticket: &Ticket, name: &str| format!("{}/{name}", dir_of(ticket));
-        let audit = Audit {
-            tickets: vec![entry(&t[0], "conflict", &[]), entry(&t[1], "clean", &[])],
-            extra: vec![format!("{}-Stray", t[2].id)],
-            duplicates: vec![DuplicateId {
-                id: t[3].id.clone(),
-                dirs: Vec::new(),
-                registered: None,
-                next_free_id: String::new(),
-            }],
-            ..Audit::default()
+        let duplicate = DuplicateId {
+            id: t[1].id.clone(),
+            dirs: Vec::new(),
+            registered: None,
+            next_free_id: String::new(),
         };
-        let duplicate_record = ConflictRecord {
-            duplicate: audit.duplicates.first().cloned(),
-            ..record(&file(&t[4], "spec.md"))
+        let twin = |dir: &str| ConflictRecord {
+            duplicate: Some(duplicate.clone()),
+            ..record(dir)
         };
         let cases: Vec<(&str, Vec<ConflictRecord>, usize)> = vec![
             ("none", vec![], 0),
             (
-                "a conflict-state ticket is counted",
-                vec![record(&file(&t[0], "spec.md"))],
-                0,
-            ),
-            (
-                "an extra dir is counted",
-                vec![record(&file(&t[2], "ticket.md"))],
-                0,
-            ),
-            (
-                "a duplicated id is counted",
-                vec![record(&file(&t[3], "ticket.md"))],
-                0,
-            ),
-            ("a duplicate record is skipped", vec![duplicate_record], 0),
-            (
-                "a clean ticket's records count once per ticket",
+                "one ticket's records",
                 vec![
-                    record(&file(&t[1], "spec.md")),
-                    record(&file(&t[1], "ticket.md")),
+                    record(&file(&t[0], "spec.md")),
+                    record(&file(&t[0], "assets/a.png")),
+                    record(&file(&t[0], "assets/b.png")),
                 ],
+                3,
+            ),
+            (
+                "an id-less path",
+                vec![record("docs/tasks/_themes/a.md")],
                 1,
             ),
             (
-                "an unknown ticket's record counts",
-                vec![record(&file(&t[4], "spec.md"))],
+                "one duplicated id, two directories",
+                vec![twin("docs/tasks/X-a"), twin("docs/tasks/X-b")],
                 1,
-            ),
-            (
-                "an id-less path counts per path",
-                vec![
-                    record("docs/tasks/notes/a.md"),
-                    record("docs/tasks/notes/b.md"),
-                    record("docs/tasks/notes/a.md"),
-                ],
-                2,
             ),
         ];
         for (name, conflicts, expected) in cases {
-            assert_eq!(uncounted_conflicts(&audit, &conflicts), expected, "{name}");
+            assert_eq!(conflict_count(&conflicts), expected, "{name}");
         }
+    }
+
+    /// A drifted file without a record gets one — but not the asset log
+    /// while the record is the name it shares, nor the files it holds back.
+    #[test]
+    fn every_drifted_file_has_a_record() {
+        let (_tmp, t) = tickets(1);
+        let path = |name: &str| format!("{}/{name}", dir_of(&t[0]));
+        let mut drifted = entry(
+            &t[0],
+            "conflict",
+            &[
+                ("spec.md", FileAudit::Drifted),
+                (ASSET_LOG, FileAudit::Drifted),
+            ],
+        );
+        drifted.assets = vec![(path("assets/a.png"), FileAudit::Drifted)];
+        drifted.logs[1] = LogState::Ahead;
+        let paths = |ticket: &TicketAudit, conflicts: Vec<ConflictRecord>| -> Vec<String> {
+            let audit = Audit {
+                tickets: vec![ticket.clone()],
+                ..Audit::default()
+            };
+            report_conflicts(&audit, conflicts)
+                .into_iter()
+                .map(|record| record.path)
+                .collect()
+        };
+        assert_eq!(
+            paths(&drifted, vec![record(&path("assets/b.png"))]),
+            [path("assets/b.png"), path("spec.md")]
+        );
+        assert_eq!(
+            paths(&drifted, vec![]),
+            [path(ASSET_LOG), path("spec.md")],
+            "nothing else speaks for the log"
+        );
+        drifted.logs[1] = LogState::Clean;
+        drifted.files.pop();
+        assert_eq!(
+            paths(&drifted, vec![]),
+            [path("assets/a.png"), path("spec.md")]
+        );
     }
 }

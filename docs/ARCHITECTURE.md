@@ -143,12 +143,12 @@ Rust, `crates/ticket/src/`:
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
 | `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`, decide import vs conflict |
 | `mirror/eventlog.rs` | `discussion.jsonl` and `assets.jsonl` on disk (one generic over the op type): set comparison, replay, append |
-| `mirror/themes.rs` · `mirror/purged.rs` · `mirror/assets.rs` | `_themes/<slug>.toml` · `_purged.log` · asset reconcile |
+| `mirror/themes.rs` · `mirror/purged.rs` · `mirror/assets.rs` | `_themes/<slug>.toml` · `_purged.log` · asset reconcile (`plan` reads, `reconcile_one` applies; `settle_names`: two live assets on one name) |
 | `mirror/checkout.rs` | branch switches and pulls: the pre-mutation check, the pause |
 | `mirror/merge.rs` | the `ticket.md` git merge driver |
 | `mirror/lock.rs` · `mirror/git.rs` | cross-process mirror lock · the one way to spawn git |
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
-| `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`) |
+| `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `reader.rs` the read-only handle and the change probe of the cross-project routes |
 | `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `inbox.rs` (`GET /api/questions`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
@@ -204,7 +204,9 @@ and `deleted:` import as a three-way merge against the values last
 generated (`mirror_lines`). `discussion.jsonl` and `assets.jsonl` are judged
 by their set of events: events only in the file are replayed, events only in
 the database are appended. They replay in that order after `ticket.md` and
-`spec.md`, and the asset byte reconcile runs last. `questions.md` is generated, never imported and local to
+`spec.md`, and the asset byte reconcile runs last: it pairs `assets/` files
+with rows (a hand rename by version history), never invents bytes, and waits
+while `assets.jsonl` holds events it could not replay. `questions.md` is generated, never imported and local to
 each clone (git-ignored, never committed: absent is normal and regenerated
 quietly; only the logs travel). Theme files
 merge per field; purges propagate through the union-merged `_purged.log`.
@@ -236,7 +238,8 @@ clone's git config and a `merge=ticket` line in `.gitattributes`. git runs
 the hidden `ticket merge-file` with no project and no database: it merges
 `ticket.md` field by field and renders canonical bytes, so the merged file
 is just a hand edit the next import applies. `history.log`,
-`discussion.jsonl`, `assets.jsonl` and `_purged.log` use git's built-in `merge=union`.
+`discussion.jsonl`, `assets.jsonl` and `_purged.log` use git's built-in `merge=union`;
+`assets/**` has `-merge`, so git never writes conflict markers into an asset.
 
 **Serve and live updates.** `ticket serve` binds 127.0.0.1, and
 `server/guard.rs` refuses a foreign `Host` or a foreign `Origin` on a

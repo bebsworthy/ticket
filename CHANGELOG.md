@@ -5,6 +5,19 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-8n07 — Asset files can be moved, and merged.** Renaming a file in
+  a ticket's `assets/` by hand (or an interrupted `asset update --name`) is a
+  rename now: id, caption and references stay, and the report says
+  `renamed:`. Deleting one by hand stays a conflict, and `ticket sync
+  --keep-file` accepts it. Two branches that added one name each are a
+  conflict on that file instead of on the whole log, with both resolutions;
+  keeping both files settles it without one. A git-lfs pointer and a text
+  file with conflict markers are never taken for an asset's bytes. A
+  `--keep-db` that refuses writes nothing, and the conflict count is the
+  number of conflicts listed.
+  **Upgrade:** re-run `ticket init` in each project for the new
+  `.gitattributes` line (`assets/** -merge`), and `ticket skill install` to
+  refresh the skill.
 - **TCK-33rh — Assets can be edited.** `asset replace` puts new bytes under
   the same id and name, `asset update` renames an asset or changes its
   caption, and `asset versions` lists what it was. A reference to an old name

@@ -2632,7 +2632,7 @@ async fn sync_audit(ProjectPath(project): ProjectPath, request: Request) -> Resp
 /// `POST /api/projects/{code}/sync` — the mutating half (LOGGED shape):
 /// `{keep_file?: <spec>|[<specs>], keep_db?: <spec>|[<specs>], repair?,
 /// reindex?, all?}`; an empty body is the plain auto-import/adopt pass.
-/// Spec forms are TCK-0018's (exact path, `<ID>:<basename>`, `<ID>:*`).
+/// Spec forms are TCK-0018's (exact path, `<ID>:<file>`, `<ID>:*`).
 /// Runs execute as sequential `ticket sync` invocations, pairing
 /// keep_file/keep_db index-wise (each run applies at most one of each —
 /// the CLI's one-flag-per-run semantics, including the same-path

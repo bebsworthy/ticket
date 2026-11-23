@@ -28,7 +28,7 @@
 //! | 7 | asset file+state row ↔ metadata row (TCK-0086) | add aborts after the file lands → orphan adopted by the next pass, sync exit 0 (test: `assets.rs::spawned_poison_orphan_is_adopted_by_the_next_pass`) |
 //! | 8 | pre-flight imports ↔ fingerprint record (TCK-0134) | a pulled edit imported, the HEAD move not recorded → the next run re-checks, imports nothing new, sync exit 0 |
 //! | 9 | `asset replace`: file ↔ row (TCK-33rh) | old bytes in lost+found, the new file is importable drift → the next version, sync exit 0 |
-//! | 10 | `asset update --name`: file ↔ row (TCK-33rh) | row, record and log still the old name, the file under the new one with the recorded hash; moving it back → sync exit 0 |
+//! | 10 | `asset update --name`: file ↔ row (TCK-33rh) | row, record and log still the old name, the file under the new one with the recorded hash → sync finds the rename (TCK-8n07), exit 0 |
 //!
 //! Every crash row also asserts the TCK-0136 mirror lock is free afterwards
 //! (the kernel releases a dead holder's flock — never a stale lock).
@@ -803,10 +803,10 @@ fn asset_replace_crash_window_imports_as_a_version() {
 
 /// TCK-33rh — the kill point of `asset update --name`, between the file and
 /// the row: nothing of the rename is recorded, and the missing file's
-/// recorded hash is the new file's — the pair TCK-8n07 detects a rename by.
-/// Moving the file back is a full undo.
+/// recorded hash is the new file's — the pair the next sync finds the rename
+/// by (TCK-8n07): same id, the new name, no conflict.
 #[test]
-fn asset_rename_crash_window_leaves_a_detectable_pair() {
+fn asset_rename_crash_window_heals_as_a_rename() {
     let w = world("KITE");
     let (id, aid, dir) = crash_asset(&w);
     let log = std::fs::read_to_string(dir.with_file_name("assets.jsonl")).unwrap();
@@ -840,15 +840,24 @@ fn asset_rename_crash_window_leaves_a_detectable_pair() {
         log
     );
 
-    std::fs::rename(dir.join("b.txt"), dir.join("a.txt")).unwrap();
-    sync_clean(&w);
+    let out = run(&w, &[], &["sync"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert!(
+        both(&out).contains("assets/a.txt → b.txt"),
+        "{}",
+        both(&out)
+    );
+    assert_eq!(asset_row(&w), ("b.txt".into(), sha256, 1));
+    let text = std::fs::read_to_string(dir.with_file_name("assets.jsonl")).unwrap();
+    assert!(text.starts_with(&log), "{text}");
+    assert!(text.contains("\"op\":\"asset.rename\""), "{text}");
+    // The command again: the name is already this asset's.
     let out = run(
         &w,
         &[],
         &["task", &id, "asset", "update", &aid, "--name", "b.txt"],
     );
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
-    assert_eq!(asset_row(&w), ("b.txt".into(), sha256, 1));
     sync_clean(&w);
     common::assert_fts_consistent_at(&w.root);
 }

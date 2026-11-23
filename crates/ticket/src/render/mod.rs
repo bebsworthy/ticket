@@ -225,7 +225,12 @@ use crate::store::{
 /// the `task` help lists). No existing render changes; MD_FMT_VERSION moves
 /// to `20` with the new goldens (asset-replace.md, asset-update.md,
 /// asset-versions.md).
-pub const MD_FMT_VERSION: u32 = 20;
+/// TCK-8n07 **adds report lines**: `ticket sync` and the writes that import
+/// first print `renamed: <path> → <name>` for an asset file renamed by hand,
+/// `kept db:` names the assets it renamed, asset conflicts have new reasons
+/// and the report's conflict count is the number of its records.
+/// MD_FMT_VERSION moves to `21` with the new golden (sync-assets.md).
+pub const MD_FMT_VERSION: u32 = 21;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

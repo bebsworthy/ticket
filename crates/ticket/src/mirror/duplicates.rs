@@ -335,8 +335,9 @@ fn next_free_id(resolved: &ResolvedProject) -> Result<String, TicketError> {
 }
 
 /// A path as one shell word: bare when it is plainly safe, single-quoted
-/// otherwise (task dirs are configurable and may hold spaces).
-fn shell_word(path: &str) -> String {
+/// otherwise (task dirs are configurable and may hold spaces, asset names
+/// too).
+pub(crate) fn shell_word(path: &str) -> String {
     if !path.is_empty()
         && path
             .bytes()

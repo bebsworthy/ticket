@@ -178,6 +178,12 @@ discover a new gotcha, add it here under its area.
   the file moved puts the file back. Renaming onto an existing path needs
   `refuse_taken_path`: `rename(2)` overwrites, and on macOS `a.png` exists
   when only `a.PNG` does.
+- Two live assets on one name is a state no rows can hold (a partial UNIQUE
+  index): what settles it is appended to the log *file* (`eventlog::append`)
+  and replayed with it, never written to the rows first (TCK-8n07).
+- A conflict record is one counted conflict: a pass reports a file once
+  (`sync::conflict_count`). Take a conflict path apart with
+  `sync::resolve::conflict_place`; an asset's file is one directory deeper.
 - An asset's bytes are served by one core (`serve_asset` in `server/api.rs`);
   a new route to them goes through it, or its headers drift.
 - A ticket's first comment can trip git's `CONFLICT (file location)` when
@@ -229,7 +235,8 @@ discover a new gotcha, add it here under its area.
   `require_git`): a missing tool panics, `TICKET_TEST_SKIP_<TOOL>=1` skips
   with a `skipping:` line. Never a silent early return.
 - `.gitattributes`: only the `# >>> ticket` … `# <<< ticket` block is
-  ours. A new union-merged file adds its line in `managed_lines`; re-running
+  ours. A new mirror file that git merges its own way adds its line in
+  `managed_lines`; re-running
   `ticket init` installs it.
 - The merge driver registers only from the real binary
   (`project::git_driver::declare_binary` in `main()`); in-process

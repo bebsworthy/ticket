@@ -398,8 +398,10 @@ auto-imports the edit into the database and reports `imported: <path>`.
 When both sides changed — or the file will not parse — it becomes a
 conflict: `ticket sync` exits 2 and prints the two resolution commands,
 `ticket sync --keep-file <path>` (the file wins) or
-`ticket sync --keep-db <ID>:<basename>` (the database wins; the hand edit
-is archived to `.ticket/lost+found/`). Agents: never hand-edit mirror
+`ticket sync --keep-db <ID>:<file>` (the database wins; the hand edit
+is archived to `.ticket/lost+found/`). An asset file is named
+`<ID>:assets/<name>`; a hand-renamed one keeps its asset, and a deleted one
+is a conflict (`--keep-file` accepts the deletion). Agents: never hand-edit mirror
 files, and surface any sync exit 2 for a human decision. Comments and
 questions travel between clones as each ticket's append-only
 `discussion.jsonl` event log (never hand-edit it — read comments with

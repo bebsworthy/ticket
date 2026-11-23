@@ -2048,8 +2048,8 @@ fn import_log<O: eventlog::MirrorLog>(
 ) -> Result<bool, TicketError> {
     match eventlog::import::<O>(resolved, ticket, rel_dir)? {
         eventlog::LogImport::Nothing => Ok(false),
-        eventlog::LogImport::Imported(note, notes) => {
-            report.imported.push(note);
+        eventlog::LogImport::Imported(imported, notes) => {
+            report.imported.extend(imported);
             report.notes.extend(notes);
             *ticket = resolved
                 .store
@@ -2057,8 +2057,8 @@ fn import_log<O: eventlog::MirrorLog>(
                 .ok_or_else(|| not_found(resolved, &ticket.id))?;
             Ok(false)
         }
-        eventlog::LogImport::Conflict(record) => {
-            report.conflicts.push(record);
+        eventlog::LogImport::Conflict(records) => {
+            report.conflicts.extend(records);
             Ok(true)
         }
     }

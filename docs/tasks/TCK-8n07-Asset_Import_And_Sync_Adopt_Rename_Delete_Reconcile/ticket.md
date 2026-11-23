@@ -3,9 +3,9 @@ id: TCK-8n07
 
 title: 'Asset import and sync — adopt, rename/delete reconcile, conflicts, cross-branch merge'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T18:51:44Z
+status: done
+closed: 2026-11-23T22:54:07Z
+status_changed: 2026-11-23T22:54:07Z
 
 theme: mirror-sync
 
@@ -19,7 +19,9 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 5898240
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

@@ -1302,7 +1302,7 @@ Options:
       --project <CODE>    Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
       --repair            Create ONLY missing files/directories (never overwrites a hand-edited file; conflicts are resolved with --keep-file/ --keep-db, never here)
       --reindex           Rebuild the full-text search index from the database before the audit (repair hammer for a stale index; a database write, never blocked by mirror drift)
-      --keep-file <PATH>  Resolve a conflict by keeping the FILE: force-import the hand edit into the database (unparsable file → error, nothing applied). PATH = exact relative path, <ID>:<basename>, or <ID>:* for every conflicted file of the ticket
+      --keep-file <PATH>  Resolve a conflict by keeping the FILE: force-import the hand edit into the database (unparsable file → error, nothing applied). PATH = exact relative path, <ID>:<file> (ticket.md, assets/shot.png), or <ID>:* for every conflicted file of the ticket
       --keep-db <PATH>    Resolve a conflict by keeping the DATABASE: archive the hand edit to .ticket/lost+found/ and regenerate the canonical file (same PATH forms; composes with --keep-file)
   -h, --help              Print help
   -V, --version           Print version

@@ -18,8 +18,9 @@
 //! `replace` and a rename are file-first too, but their names are taken, so
 //! a failure after the file moved puts it back (SPEC §10). Their crash
 //! windows: a replace leaves byte drift the reconcile imports; a rename
-//! leaves the row's file missing beside an unknown file with its bytes. The
-//! bytes a replace overwrites go to `.ticket/lost+found/` first: replaced
+//! leaves the row's file missing beside an unknown file with its bytes,
+//! which the reconcile recognizes as the rename (TCK-8n07). The bytes a
+//! replace overwrites go to `.ticket/lost+found/` first: replaced
 //! before a commit, they are in no git history.
 //!
 //! Every mutation runs the pre-write [`mirror::import_pass`] first (the
@@ -688,7 +689,7 @@ fn refuse_taken_path(from: &Path, to: &Path, rel_path: &str) -> Result<(), Ticke
 
 /// Whether `to` (which exists) is only another spelling of `from`: the same
 /// file, and the directory has no entry of its own with that name.
-fn is_own_spelling(from: &Path, to: &Path) -> bool {
+pub(crate) fn is_own_spelling(from: &Path, to: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -981,28 +982,37 @@ pub fn remove_with(
     let pre_report = mirror::import_pass(resolved, id)?;
     let asset = resolved.store.get_asset(id, asset_id)?;
     let removed = resolved.store.remove_asset(id, &asset.id)?;
+    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
     let mirror = mirror::locate_ticket(resolved, id)?;
+    // TCK-8n07: the removal may have settled a name two branches' assets
+    // shared, and the file be the other's.
+    let holder = live_first_by_name(&resolved.store.list_assets(id, false)?, &asset.filename)
+        .map(|other| other.sha256.clone());
     if let Some(rel_dir) = &mirror.rel_dir {
         let rel_path = format!("{rel_dir}/{ASSET_DIR}/{}", asset.filename);
         let abs = resolved.root.join(&rel_path);
-        match std::fs::remove_file(&abs) {
-            Ok(()) => {
-                resolved.store.mirror_delete_path(&rel_path)?;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // Already gone (hand-deleted earlier): the tombstone is the
-                // truth; the reconcile drops the stale mirror_state row.
-                resolved.store.mirror_delete_path(&rel_path)?;
-            }
-            Err(err) => {
-                return Err(TicketError::new(
-                    ErrorKind::Io,
-                    format!("cannot delete the asset file {rel_path}: {err}"),
-                ))
+        let is_holders =
+            holder.is_some_and(|sha256| std::fs::read(&abs).is_ok_and(|b| file_hash(&b) == sha256));
+        if !is_holders {
+            match std::fs::remove_file(&abs) {
+                Ok(()) => {
+                    resolved.store.mirror_delete_path(&rel_path)?;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    // Already gone (hand-deleted earlier): the tombstone is
+                    // the truth; the reconcile drops the stale mirror_state
+                    // row.
+                    resolved.store.mirror_delete_path(&rel_path)?;
+                }
+                Err(err) => {
+                    return Err(TicketError::new(
+                        ErrorKind::Io,
+                        format!("cannot delete the asset file {rel_path}: {err}"),
+                    ))
+                }
             }
         }
     }
-    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
     let refreshed = crate::task::require(resolved, id)?;
     events::emit(resolved, events::Change::task("updated", &refreshed));
     events::emit(resolved, events::Change::asset("deleted", &removed.id, id));

@@ -898,6 +898,78 @@ fn golden_sync_purged_lines() {
     check_or_bless("sync-purged.md", &lines.join("\n"));
 }
 
+/// TCK-8n07: what `ticket sync` reports of asset files — a hand rename and
+/// an adoption, one conflict per kind, then the two resolutions of a name
+/// two live assets share.
+#[test]
+fn sync_assets_is_pinned() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    resolved.store.set_id_seed(common::FIXTURE_ID_SEED ^ 0x0e5a);
+    for id in fx.ids.all() {
+        ticket::mirror::regenerate_ticket(&resolved, &id).expect("mirror");
+    }
+    let dir_of = |id: &str| {
+        let mirror = ticket::mirror::locate_ticket(&resolved, id).expect("locate");
+        resolved.root.join(mirror.rel_dir.expect("dir"))
+    };
+    let (one, two) = (fx.ids.real("TCK-0004"), fx.ids.real("TCK-0005"));
+    let (one_dir, two_dir) = (dir_of(&one), dir_of(&two));
+    let mut add = |id: &str, name: &str, bytes: &str| {
+        let bytes = std::io::Cursor::new(bytes.as_bytes().to_vec());
+        let out = ticket::assets::add_with(&mut resolved, id, bytes, name, None).expect("add");
+        out.data["asset"]["id"].as_str().expect("id").to_string()
+    };
+    // Two live assets on one name, in a ticket of their own.
+    add(&one, "my shot.txt", "mine");
+    let theirs = ticket::asset_log::Event::new(
+        "2026-01-01T10:00:00Z",
+        0,
+        "a-7k2m9xq",
+        Some("Bo".to_string()),
+        ticket::asset_log::Op::Add {
+            file: "my shot.txt".to_string(),
+            sha256: ticket::hashes::file_hash(b"theirs"),
+            size: 6,
+            caption: None,
+        },
+    );
+    // Moved, gone, removed and edited files.
+    add(&two, "moved.txt", "moved");
+    add(&two, "gone.txt", "gone");
+    add(&two, "marked.txt", "marked");
+    let removed = add(&two, "removed.txt", "removed");
+    ticket::assets::remove_with(&mut resolved, &two, &removed).expect("remove");
+    let log = one_dir.join("assets.jsonl");
+    let mut text = std::fs::read_to_string(&log).expect("log");
+    text.push_str(&theirs.line());
+    std::fs::write(&log, text).expect("log");
+    let assets = two_dir.join("assets");
+    let write = |name: &str, text: &str| std::fs::write(assets.join(name), text).expect(name);
+    std::fs::rename(assets.join("moved.txt"), assets.join("renamed.txt")).expect("mv");
+    std::fs::remove_file(assets.join("gone.txt")).expect("rm");
+    write("dropped.txt", "dropped");
+    write("marked.txt", "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> topic\n");
+    write("removed.txt", "other bytes");
+    write("big.png", "version https://git-lfs.github.com/spec/v1\n");
+
+    let sync = |keep_file: Option<&str>, keep_db: Option<&str>| {
+        ticket::sync::sync_full(&resolved, keep_file, keep_db, false, false, false, false)
+            .expect("sync")
+            .markdown
+    };
+    let report = sync(None, None);
+    // Of the two runs with a flag, what they resolved.
+    let resolved_lines = |report: String| {
+        let kept = |line: &&str| line.starts_with("  kept") || line.starts_with("  imported");
+        report.lines().filter(kept).collect::<Vec<_>>().join("\n")
+    };
+    let spec = format!("{one}:assets/my shot.txt");
+    let kept = resolved_lines(sync(None, Some(&spec)));
+    let accepted = resolved_lines(sync(Some(&format!("{two}:assets/gone.txt")), None));
+    check_or_bless("sync-assets.md", &format!("{report}\n\n{kept}\n{accepted}"));
+}
+
 // --- TCK-0137: assignee and actors (MD_FMT_VERSION 8) -----------------------------
 
 fn actor_ticket() -> Ticket {

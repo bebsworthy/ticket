@@ -135,6 +135,7 @@ ticket sync                                   # audit + auto-import + conflict l
 ticket sync --keep-file PRJ-k3v9:ticket.md    # the hand edit wins
 ticket sync --keep-db   PRJ-k3v9:ticket.md    # the database wins (edit archived
                                               #  to .ticket/lost+found/)
+ticket sync --keep-file PRJ-k3v9:assets/a.png # an asset file you changed or deleted
 ticket sync --repair                          # recreate missing files only
 ```
 

@@ -4,9 +4,12 @@
 //! through the flags or the TTY picker.
 //!
 //! - **Path forms** (both flags): the exact project-root-relative path, or
-//!   `<ID>:<basename>` / `<ID>:*` globs resolved against the CURRENT
-//!   conflict set (recomputed on demand — there is no stored queue).
-//!   Anything else is an error listing the candidates.
+//!   `<ID>:<file>` (`ticket.md`, `assets/shot.png`) / `<ID>:*` resolved
+//!   against the CURRENT conflict set (recomputed on demand — there is no
+//!   stored queue). Anything else is an error listing the candidates.
+//! - **Asset files** have their own two sides ([`super::asset_conflicts`]).
+//! - Every named path is checked ([`check`]) before the first one is
+//!   applied (SPEC §10).
 //! - **`--keep-file`** = the TCK-0017 import with the DB-unchanged guard
 //!   removed: parse → validate → apply through the normal mutation helpers
 //!   (hashes, revision, FTS and comment re-anchoring all run), then land
@@ -33,12 +36,12 @@ use serde_json::{json, Value};
 
 use crate::clock::now_utc;
 use crate::error::{ErrorKind, TicketError};
-use crate::mirror::import::{ConflictRecord, ImportNote};
+use crate::mirror::duplicates::shell_word;
+use crate::mirror::import::{AssetRenamed, ConflictRecord, ImportNote};
 use crate::mirror::{self, locate_ticket, MIRROR_FILES};
 use crate::project::resolution::ResolvedProject;
-use crate::server::events;
 use crate::store::QuestionFilter;
-use crate::sync::ticket_dir_id;
+use crate::sync::{asset_conflicts, ticket_dir_id};
 use crate::tty;
 
 /// The picker's prompt line (spec-exact).
@@ -67,11 +70,27 @@ pub struct KeptDbNote {
     /// or `None` when the file was deleted with its hash recorded — there
     /// were no bytes to preserve, only a file to bring back.
     pub archived_to: Option<String>,
+    /// TCK-8n07: the assets that got another name, when two shared this one.
+    pub renamed: Vec<AssetRenamed>,
 }
 
 impl KeptDbNote {
     /// The segment after the `kept db: <n>` label.
     pub fn line_body(&self) -> String {
+        if !self.renamed.is_empty() {
+            let dir = self.path.rsplit_once('/').map(|(dir, _)| dir);
+            let mut line = self.path.clone();
+            for to in &self.renamed {
+                line.push_str(&format!(
+                    " · asset {} renamed to {} (its bytes: git show <rev>:{} > {})",
+                    to.asset,
+                    to.to,
+                    shell_word(&self.path),
+                    shell_word(&format!("{}/{}", dir.unwrap_or("."), to.to)),
+                ));
+            }
+            return line;
+        }
         match &self.archived_to {
             Some(archive) => format!("{} · hand edit archived to {archive}", self.path),
             None => format!(
@@ -83,10 +102,14 @@ impl KeptDbNote {
 
     /// The `--json` object of this note.
     pub fn json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "path": self.path,
             "archived_to": self.archived_to,
-        })
+        });
+        if !self.renamed.is_empty() {
+            value["renamed"] = self.renamed.iter().map(AssetRenamed::json).collect();
+        }
+        value
     }
 }
 
@@ -97,17 +120,27 @@ fn basename(path: &str) -> &str {
     path.rsplit_once('/').map(|(_, name)| name).unwrap_or(path)
 }
 
-/// The ticket id a conflicted path belongs to (`docs/tasks/<ID>-slug/ticket.md`
-/// → `<ID>`), via the same greedy directory-name shape the audit uses.
+/// A conflicted path as `(ticket id, path inside the ticket's directory)`:
+/// `docs/tasks/<ID>-slug/ticket.md` → `(<ID>, ticket.md)`,
+/// `docs/tasks/<ID>-slug/assets/a.png` → `(<ID>, assets/a.png)`; via the
+/// same greedy directory-name shape the audit uses.
+pub fn conflict_place(path: &str) -> Option<(String, &str)> {
+    let (dir, _) = path.rsplit_once('/')?;
+    let dir = dir
+        .strip_suffix(&format!("/{}", crate::assets::ASSET_DIR))
+        .unwrap_or(dir);
+    let id = ticket_dir_id(basename(dir))?;
+    Some((id, &path[dir.len() + 1..]))
+}
+
+/// The ticket id a conflicted path belongs to ([`conflict_place`]).
 pub fn conflict_ticket_id(path: &str) -> Option<String> {
-    let dir = path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or(path);
-    let dir_name = dir.rsplit_once('/').map(|(_, name)| name).unwrap_or(dir);
-    ticket_dir_id(dir_name)
+    conflict_place(path).map(|(id, _)| id)
 }
 
 /// Resolve one `--keep-file`/`--keep-db` argument against the current
-/// conflict set. Forms: exact relative path, `<ID>:<basename>`, `<ID>:*`
-/// (every current conflict of that ticket). An empty or non-matching spec
+/// conflict set. Forms: exact relative path, `<ID>:<file>` (inside the
+/// ticket's directory), `<ID>:*` (every current conflict of that ticket). An empty or non-matching spec
 /// is an error listing the candidates. Returns the matched conflict paths
 /// in conflict-set order.
 pub fn resolve_conflict_paths(
@@ -127,23 +160,25 @@ pub fn resolve_conflict_paths(
         )
         .with_details(json!({ "spec": spec, "candidates": candidates })))
     };
-    if let Some((id, rest)) = spec.split_once(':') {
-        let of_ticket =
-            |record: &ConflictRecord| conflict_ticket_id(&record.path).as_deref() == Some(id);
-        let matched: Vec<String> = conflicts
-            .iter()
-            .filter(|record| of_ticket(record) && (rest == "*" || basename(&record.path) == rest))
-            .map(|record| record.path.clone())
-            .collect();
-        if matched.is_empty() {
-            return unknown();
-        }
-        Ok(matched)
-    } else if conflicts.iter().any(|record| record.path == spec) {
-        Ok(vec![spec.to_string()])
-    } else {
-        unknown()
+    // The exact path first: a file name may hold a `:`.
+    if conflicts.iter().any(|record| record.path == spec) {
+        return Ok(vec![spec.to_string()]);
     }
+    let Some((id, rest)) = spec.split_once(':') else {
+        return unknown();
+    };
+    let matched: Vec<String> = conflicts
+        .iter()
+        .filter(|record| {
+            conflict_place(&record.path)
+                .is_some_and(|(of, file)| of == id && (rest == "*" || file == rest))
+        })
+        .map(|record| record.path.clone())
+        .collect();
+    if matched.is_empty() {
+        return unknown();
+    }
+    Ok(matched)
 }
 
 /// Refuse a `--keep-file`/`--keep-db` argument that names a duplicate-id
@@ -188,16 +223,17 @@ pub fn refuse_duplicate_spec(
 /// the byte-pinned non-TTY listing and `--json` suggestion strings
 /// (machine-actionable; the skill relays them verbatim). The keep-file
 /// side names the exact path; the keep-db side uses the short
-/// `<ID>:<basename>` form; the two spaces after `--keep-db` align the
-/// argument columns exactly as SPEC §5.2.1 renders them.
+/// `<ID>:<file>` form; the two spaces after `--keep-db` align the
+/// argument columns exactly as SPEC §5.2.1 renders them. A path that is no
+/// plain shell word (an asset's name may hold spaces) is quoted.
 pub fn suggested_commands(path: &str) -> (String, String) {
-    let keep_db_spec = match conflict_ticket_id(path) {
-        Some(id) => format!("{id}:{}", basename(path)),
+    let keep_db_spec = match conflict_place(path) {
+        Some((id, file)) => format!("{id}:{file}"),
         None => path.to_string(),
     };
     (
-        format!("ticket sync --keep-file {path}"),
-        format!("ticket sync --keep-db  {keep_db_spec}"),
+        format!("ticket sync --keep-file {}", shell_word(path)),
+        format!("ticket sync --keep-db  {}", shell_word(&keep_db_spec)),
     )
 }
 
@@ -214,15 +250,10 @@ pub fn resolve_lines(path: &str) -> [String; 2] {
 
 /// The `(ticket id, filename)` an asset conflict path names
 /// (`docs/tasks/<ID>-slug/assets/<file>`), or `None` for every other path.
-fn asset_file_of(path: &str) -> Option<(String, String)> {
-    let (dir, filename) = path.rsplit_once('/')?;
-    let ticket_dir = dir.strip_suffix(&format!("/{}", crate::assets::ASSET_DIR))?;
-    let dir_name = ticket_dir
-        .rsplit_once('/')
-        .map(|(_, name)| name)
-        .unwrap_or(ticket_dir);
-    let id = crate::sync::ticket_dir_id(dir_name)?;
-    Some((id, filename.to_string()))
+fn asset_file_of(path: &str) -> Option<(String, &str)> {
+    let (id, file) = conflict_place(path)?;
+    let name = file.strip_prefix(&format!("{}/", crate::assets::ASSET_DIR))?;
+    Some((id, name))
 }
 
 /// Archive one discarded asset file — or the bytes a replace overwrites
@@ -264,6 +295,48 @@ pub(crate) fn archive_asset(
     Ok(format!(".ticket/lost+found/{name}"))
 }
 
+// --- checks -------------------------------------------------------------------------
+
+/// Refuse the side a flag named for `path` before any named path is
+/// applied (SPEC §10: a failing command writes nothing): what
+/// [`apply_keep_file`] / [`apply_keep_db`] would refuse, as far as reading
+/// tells.
+pub fn check(resolved: &ResolvedProject, path: &str, side: Resolution) -> Result<(), TicketError> {
+    if mirror::themes::slug_of_path(resolved, path).is_some()
+        || purged_conflict_id(resolved, path)?.is_some()
+    {
+        return Ok(());
+    }
+    if let Some((id, name)) = asset_file_of(path) {
+        return asset_conflicts::check(resolved, path, &id, name, side);
+    }
+    match (side, conflict_place(path)) {
+        (Resolution::KeepFile, Some((id, name))) if !mirror::is_event_log(name) => {
+            refuse_deleted(resolved, path, &id, name)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A deleted mirror file has no file side to keep.
+fn refuse_deleted(
+    resolved: &ResolvedProject,
+    path: &str,
+    id: &str,
+    name: &str,
+) -> Result<(), TicketError> {
+    if resolved.root.join(path).exists() {
+        return Ok(());
+    }
+    Err(TicketError::new(
+        ErrorKind::Conflict,
+        format!(
+            "{path} is deleted (its generated hash is recorded) — there is nothing to \
+             import; regenerate it with ticket sync --keep-db {id}:{name}"
+        ),
+    ))
+}
+
 // --- --keep-file --------------------------------------------------------------------
 
 /// Force-import one conflicted file (the file side wins): the TCK-0017
@@ -281,92 +354,8 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
     if let Some(id) = purged_conflict_id(resolved, path)? {
         return keep_file_purged(resolved, &id, path);
     }
-    // TCK-0086: an asset conflict's keep-file side re-registers the file's
-    // current bytes — restoring a tombstoned row, or re-importing into a
-    // live one. The bytes on disk are the surviving truth; there is
-    // nothing to parse.
-    if let Some((id, filename)) = asset_file_of(path) {
-        let bytes = std::fs::read(resolved.root.join(path)).map_err(|err| {
-            TicketError::new(
-                ErrorKind::Io,
-                format!("cannot read the asset file {path}: {err}"),
-            )
-        })?;
-        let sha256 = crate::hashes::file_hash(&bytes);
-        let mime = crate::assets::detect_mime(&filename, &bytes);
-        let ticket = resolved.store.get_ticket(&id)?.ok_or_else(|| {
-            TicketError::new(
-                ErrorKind::NotFound,
-                format!("ticket {id} not found — cannot keep the file side of {path}"),
-            )
-        })?;
-        if ticket.deleted_at.is_some() {
-            return Err(TicketError::new(
-                ErrorKind::Conflict,
-                format!("ticket {id} is deleted — restore it before resolving its asset conflicts"),
-            ));
-        }
-        let rows = resolved.store.list_assets(&id, true)?;
-        let row = crate::assets::live_first_by_name(&rows, &filename);
-        // TCK-5yyv: the restore event records who kept the file.
-        resolved.stamp_actor()?;
-        let fields = match row {
-            // Existential conflict resolved: the tombstone lifts and the
-            // replacement bytes import.
-            Some(row) if row.deleted_at.is_some() => {
-                resolved.store.restore_asset_with_bytes(
-                    &id,
-                    &row.id,
-                    mime,
-                    bytes.len() as i64,
-                    &sha256,
-                )?;
-                vec!["restored".to_string()]
-            }
-            Some(row) => {
-                resolved.store.reconcile_asset(
-                    &id,
-                    Some(&row.id),
-                    &row.filename,
-                    mime,
-                    bytes.len() as i64,
-                    &sha256,
-                )?;
-                vec!["bytes".to_string()]
-            }
-            // No row at all: the orphan-adoption case (normally auto-imported
-            // by the reconcile; --keep-file still means the file wins).
-            None => {
-                resolved.store.reconcile_asset(
-                    &id,
-                    None,
-                    &filename,
-                    mime,
-                    bytes.len() as i64,
-                    &sha256,
-                )?;
-                Vec::new()
-            }
-        };
-        let ticket = resolved.store.get_ticket(&id)?;
-        let revision = ticket.map(|t| t.revision).unwrap_or_default();
-        resolved
-            .store
-            .mirror_record(path, &sha256, &now_utc(), &revision)?;
-        mirror::regenerate_assets(resolved, &id)?;
-        if let Some(row) = row.filter(|row| row.deleted_at.is_some()) {
-            events::emit(resolved, events::Change::asset("restored", &row.id, &id));
-        }
-        return Ok(ImportNote {
-            path: path.to_string(),
-            fields,
-            desc_lines: None,
-            spec_lines: None,
-            reanchored: 0,
-            reanchor_fuzzy: 0,
-            reanchor_drifted: 0,
-            ..ImportNote::default()
-        });
+    if let Some((id, name)) = asset_file_of(path) {
+        return asset_conflicts::keep_file(resolved, path, &id, name);
     }
     let name = basename(path);
     let invalid_path = || {
@@ -395,15 +384,7 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
         };
         return mirror::eventlog::force_import_named(resolved, &ticket, &rel_dir, name);
     }
-    if !resolved.root.join(path).exists() {
-        return Err(TicketError::new(
-            ErrorKind::Conflict,
-            format!(
-                "{path} is deleted (its generated hash is recorded) — there is nothing to \
-                 import; regenerate it with ticket sync --keep-db {id}:{name}"
-            ),
-        ));
-    }
+    refuse_deleted(resolved, path, &id, name)?;
     let ticket = resolved.store.get_ticket(&id)?.ok_or_else(invalid_path)?;
     // TCK-0103: never import from one of two directories sharing the id.
     mirror::ensure_unique_dir(resolved, &id)?;
@@ -458,53 +439,19 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
     // from the registry (or removed when the registry has no such theme).
     if let Some(slug) = mirror::themes::slug_of_path(resolved, path) {
         let (path, archived_to) = mirror::themes::keep_db(resolved, &slug)?;
-        return Ok(KeptDbNote { path, archived_to });
+        return Ok(KeptDbNote {
+            path,
+            archived_to,
+            renamed: Vec::new(),
+        });
     }
     // TCK-0132: a ticket another clone purged — the database side is the
     // purge: local files are archived first, then the ticket goes here too.
     if let Some(id) = purged_conflict_id(resolved, path)? {
         return keep_db_purged(resolved, &id, path);
     }
-    // TCK-0086: an asset conflict's keep-db side keeps the tombstone —
-    // the replacement bytes are archived (never pruned, never silent) and
-    // the file goes, finishing the removal the human just confirmed.
-    if let Some((id, filename)) = asset_file_of(path) {
-        // TCK-payc: the path's row is the live one when any live asset
-        // holds the name. Checked before anything is archived or deleted
-        // (SPEC §10: a failing command writes nothing).
-        let rows = resolved.store.list_assets(&id, true)?;
-        if let Some(row) = crate::assets::live_first_by_name(&rows, &filename) {
-            if row.deleted_at.is_none() {
-                // A live row cannot be honored by keep-db (the bytes are
-                // gone and the engine never fabricates) — its file is
-                // restored or the asset removed instead.
-                return Err(TicketError::new(
-                    ErrorKind::Conflict,
-                    format!(
-                        "asset {} of {id} is live — its missing-file conflict resolves by \
-                         restoring the file or running `ticket task {id} asset remove {}`",
-                        row.id, row.id
-                    ),
-                ));
-            }
-        }
-        let archived = if resolved.root.join(path).is_file() {
-            let bytes = std::fs::read(resolved.root.join(path)).map_err(|err| {
-                TicketError::new(
-                    ErrorKind::Io,
-                    format!("cannot read the asset file {path}: {err}"),
-                )
-            })?;
-            Some(archive_asset(resolved, &id, &filename, &bytes)?)
-        } else {
-            None
-        };
-        std::fs::remove_file(resolved.root.join(path)).ok();
-        resolved.store.mirror_delete_path(path)?;
-        return Ok(KeptDbNote {
-            path: path.to_string(),
-            archived_to: archived,
-        });
+    if let Some((id, name)) = asset_file_of(path) {
+        return asset_conflicts::keep_db(resolved, path, &id, name);
     }
     let name = basename(path);
     let invalid_path = || {
@@ -534,6 +481,7 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
     Ok(KeptDbNote {
         path: written,
         archived_to: archived,
+        renamed: Vec::new(),
     })
 }
 
@@ -639,6 +587,7 @@ fn keep_db_purged(
     Ok(KeptDbNote {
         path: path.to_string(),
         archived_to,
+        renamed: Vec::new(),
     })
 }
 
@@ -694,19 +643,8 @@ pub(crate) fn archive_hand_edit(
 /// bytes to diff). Rendering failures degrade to a note, never an error —
 /// the picker must still offer the choice.
 pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> String {
-    // TCK-0086: binary assets have no text diff — name the two sides'
-    // hashes so the picker still shows what differs.
-    if let Some((id, filename)) = asset_file_of(&record.path) {
-        let rows = resolved.store.list_assets(&id, true).unwrap_or_default();
-        let row = crate::assets::live_first_by_name(&rows, &filename);
-        return match row {
-            Some(row) => format!(
-                "(binary asset — no text diff; file sha {} vs row sha {})",
-                &record.file_hash[..record.file_hash.len().min(8)],
-                &row.sha256[..row.sha256.len().min(8)],
-            ),
-            None => "(binary asset — no text diff; the file side is not registered)".to_string(),
-        };
+    if let Some((id, name)) = asset_file_of(&record.path) {
+        return asset_conflicts::diff(resolved, &record.path, &id, name);
     }
     // TCK-0132: a theme file against the registry row's render.
     let theme_side = mirror::themes::slug_of_path(resolved, &record.path)

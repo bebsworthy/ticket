@@ -162,18 +162,43 @@ pub struct ImportNote {
     /// `related` edge renders on both endpoints) — the regeneration that
     /// ran the import regenerates them too. Never rendered.
     pub touched: Vec<String>,
+    /// TCK-8n07: the asset rename this note reports; `path` is then the
+    /// file the asset had.
+    pub renamed: Option<Box<AssetRenamed>>,
+}
+
+/// One asset's rename, detected on disk or made to settle a conflict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetRenamed {
+    pub from: String,
+    pub to: String,
+    pub asset: String,
+}
+
+impl AssetRenamed {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "from": self.from, "to": self.to, "asset": self.asset })
+    }
 }
 
 impl ImportNote {
     /// The report line (spec Output section):
     /// `imported: docs/tasks/TCK-0042-…/ticket.md · title, status changed · desc 120→96 lines`
     pub fn markdown_line(&self) -> String {
-        format!("imported: {}", self.line_body())
+        let label = match self.renamed {
+            Some(_) => "renamed",
+            None => "imported",
+        };
+        format!("{label}: {}", self.line_body())
     }
 
-    /// The same line without the `imported: ` prefix — the segment the
-    /// `ticket sync` report appends after its own `imported: <n>` label.
+    /// The same line without its label — the segment the `ticket sync`
+    /// report appends after its own `imported: <n>` (or `renamed:  <n>`)
+    /// label.
     pub fn line_body(&self) -> String {
+        if let Some(renamed) = &self.renamed {
+            return format!("{} → {}", self.path, renamed.to);
+        }
         let mut line = self.path.clone();
         // TCK-0132: whole-entity verbs (a theme file added or removed, a
         // purged ticket restored) print bare; field names print "changed".
@@ -226,6 +251,9 @@ impl ImportNote {
             value["reanchored"] = self.reanchored.into();
             value["reanchor_fuzzy"] = self.reanchor_fuzzy.into();
             value["reanchor_drifted"] = self.reanchor_drifted.into();
+        }
+        if let Some(renamed) = &self.renamed {
+            value["renamed"] = renamed.json();
         }
         value
     }
@@ -2451,13 +2479,15 @@ pub(crate) fn adopt_dir(
     // a hand-authored media dir) adopt as asset rows in the same pass —
     // the audit ran before this directory existed as a row, so nothing
     // else would pick them up this run.
-    super::assets::reconcile_ticket_in(resolved, &adopted.id, Some(&pass.dirs))?;
+    let assets = super::assets::reconcile_ticket_in(resolved, &adopted.id, Some(&pass.dirs))?;
+    let mut conflicts = regen.conflicts;
+    conflicts.extend(assets.conflicts);
     Ok(AdoptOutcome::Adopted(
         AdoptionNote {
             path: rel_path,
             id: adopted.id,
         },
-        regen.conflicts,
+        conflicts,
     ))
 }
 
@@ -2551,7 +2581,7 @@ pub(crate) fn finish_adoption(
                 // clean adoption.
                 let mut records = super::regenerate_discussion(resolved, &note.id)?.conflicts;
                 records.extend(super::regenerate_assets(resolved, &note.id)?.conflicts);
-                super::assets::reconcile_ticket(resolved, &note.id)?;
+                records.extend(super::assets::reconcile_ticket(resolved, &note.id)?.conflicts);
                 records.insert(
                     0,
                     ConflictRecord {
@@ -2569,8 +2599,10 @@ pub(crate) fn finish_adoption(
         };
     }
     let regen = super::regenerate_ticket_forced_in(resolved, &note.id, &mut pass.dirs)?;
-    super::assets::reconcile_ticket_in(resolved, &note.id, Some(&pass.dirs))?;
-    Ok(regen.conflicts)
+    let assets = super::assets::reconcile_ticket_in(resolved, &note.id, Some(&pass.dirs))?;
+    let mut conflicts = regen.conflicts;
+    conflicts.extend(assets.conflicts);
+    Ok(conflicts)
 }
 
 /// The adoption `modified_at` rule (TCK-0129, SPEC §5.2.1): the latest of

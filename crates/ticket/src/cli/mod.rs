@@ -305,8 +305,9 @@ pub enum Commands {
         reindex: bool,
         /// Resolve a conflict by keeping the FILE: force-import the hand
         /// edit into the database (unparsable file → error, nothing
-        /// applied). PATH = exact relative path, <ID>:<basename>, or
-        /// <ID>:* for every conflicted file of the ticket
+        /// applied). PATH = exact relative path, <ID>:<file>
+        /// (ticket.md, assets/shot.png), or <ID>:* for every conflicted file
+        /// of the ticket
         #[arg(long, value_name = "PATH")]
         keep_file: Option<String>,
         /// Resolve a conflict by keeping the DATABASE: archive the hand

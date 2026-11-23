@@ -94,7 +94,7 @@ fn path_forms_resolve_against_the_current_conflicts() {
         resolve_conflict_paths("docs/tasks/TCK-0001-Alpha/spec.md", &conflicts).unwrap(),
         vec!["docs/tasks/TCK-0001-Alpha/spec.md".to_string()]
     );
-    // `<ID>:<basename>`.
+    // `<ID>:<file>`.
     assert_eq!(
         resolve_conflict_paths("TCK-0001:spec.md", &conflicts).unwrap(),
         vec!["docs/tasks/TCK-0001-Alpha/spec.md".to_string()]

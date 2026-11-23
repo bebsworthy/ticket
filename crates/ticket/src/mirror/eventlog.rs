@@ -53,12 +53,15 @@ pub fn is_event_log(name: &str) -> bool {
     EVENT_LOGS.contains(&name)
 }
 
-/// What one replay did: how many events were new, and the notes a human
-/// should read.
+/// What one replay did: how many of the file's events were new, what the
+/// replay itself imported, and the notes a human should read.
 #[derive(Debug, Default)]
 pub struct Replayed {
     pub inserted: usize,
+    pub imported: Vec<ImportNote>,
     pub notes: Vec<String>,
+    /// What keeps the events out: nothing was written.
+    pub conflicts: Vec<ConflictRecord>,
 }
 
 /// One log's storage half.
@@ -69,8 +72,9 @@ pub trait MirrorLog: LogOp {
     /// The ticket's events in the database, fold order.
     fn events(store: &Store, ticket: &str) -> Result<Vec<Event<Self>>, TicketError>;
 
-    /// Insert the unknown ones of `events` and re-apply the fold; a fold
-    /// conflict is [`ErrorKind::Conflict`] with nothing written.
+    /// Insert the unknown ones of `events` and re-apply the fold. A fold
+    /// conflict writes nothing: [`ErrorKind::Conflict`] is the log's own, a
+    /// [`Replayed::conflicts`] record names another file.
     fn replay(
         resolved: &ResolvedProject,
         ticket: &Ticket,
@@ -115,6 +119,7 @@ impl MirrorLog for discussion::Op {
         Ok(Replayed {
             inserted: report.inserted,
             notes,
+            ..Replayed::default()
         })
     }
 }
@@ -133,6 +138,18 @@ impl MirrorLog for asset_log::Op {
         events: &[Event<Self>],
     ) -> Result<Replayed, TicketError> {
         let assets_rel = format!("{rel_dir}/{ASSET_DIR}");
+        // TCK-8n07: two live assets on one name — the files on disk settle
+        // it, or it is a conflict on the file they share.
+        let merged = super::assets::merged_events(resolved, &ticket.id, events)?;
+        let shared = super::assets::settle_names(resolved, ticket, rel_dir, &merged)?;
+        if !shared.conflicts.is_empty() {
+            return Ok(Replayed {
+                conflicts: shared.conflicts,
+                ..Replayed::default()
+            });
+        }
+        let settled = shared.events.len();
+        let events: Vec<Event<Self>> = events.iter().cloned().chain(shared.events).collect();
         // The mime is never logged: it is detected from the bytes the pull
         // brought (an unreadable file is the byte reconcile's to report).
         let mime_of = |asset: &asset_log::FoldAsset| {
@@ -140,18 +157,22 @@ impl MirrorLog for asset_log::Op {
             let bytes = std::fs::read(path).unwrap_or_default();
             crate::assets::detect_mime(&asset.file, &bytes).to_string()
         };
-        let report = resolved.store.replay_assets(&ticket.id, events, &mime_of)?;
-        // A removal another clone made: git deletes its file. One still on
-        // disk here was kept on purpose (a modify/delete merge), so drop the
-        // recorded hash — the reconcile must ask, not finish the removal.
-        for file in &report.removed_files {
+        let report = resolved
+            .store
+            .replay_assets(&ticket.id, &events, &mime_of)?;
+        // A removal or rename another clone made: git moves its file. One
+        // still on disk here was kept on purpose (a modify/delete merge), so
+        // drop the recorded hash — the reconcile must ask, not finish the
+        // removal.
+        for name in &report.dropped_names {
             resolved
                 .store
-                .mirror_delete_path(&format!("{assets_rel}/{file}"))?;
+                .mirror_delete_path(&format!("{assets_rel}/{name}"))?;
         }
         Ok(Replayed {
-            inserted: report.inserted,
-            notes: Vec::new(),
+            inserted: report.inserted.saturating_sub(settled),
+            imported: shared.notes,
+            ..Replayed::default()
         })
     }
 }
@@ -308,10 +329,10 @@ fn log_path<O: LogOp>(rel_dir: &str) -> String {
 pub(crate) enum LogImport {
     /// Nothing to replay (absent, or no new events).
     Nothing,
-    /// Events replayed: the import note and the stale-resolve notes.
-    Imported(ImportNote, Vec<String>),
+    /// Events replayed: the import notes and the stale-resolve notes.
+    Imported(Vec<ImportNote>, Vec<String>),
     /// Not importable — the file is preserved and must not be written.
-    Conflict(ConflictRecord),
+    Conflict(Vec<ConflictRecord>),
 }
 
 /// Replay the file's events the database lacks (the import pass / sync
@@ -335,37 +356,26 @@ pub(crate) fn import<O: MirrorLog>(
     };
     let parsed = match parse_log::<O>(&bytes) {
         Ok(parsed) => parsed,
-        Err(reason) => return Ok(LogImport::Conflict(record(reason))),
+        Err(reason) => return Ok(LogImport::Conflict(vec![record(reason)])),
     };
-    match replay(resolved, ticket, rel_dir, &parsed)? {
-        Ok(Some(imported)) => Ok(LogImport::Imported(imported.0, imported.1)),
-        Ok(None) => Ok(LogImport::Nothing),
-        Err(reason) => Ok(LogImport::Conflict(record(reason))),
-    }
-}
-
-/// Replay a parsed file: `Ok(Ok(None))` when nothing was new, a reason in
-/// the inner `Err` for a fold conflict.
-#[allow(clippy::type_complexity)]
-fn replay<O: MirrorLog>(
-    resolved: &ResolvedProject,
-    ticket: &Ticket,
-    rel_dir: &str,
-    parsed: &ParsedLog<O>,
-) -> Result<Result<Option<(ImportNote, Vec<String>)>, String>, TicketError> {
     let known = eids::<O>(&resolved.store, &ticket.id)?;
     if parsed.events.iter().all(|event| known.contains(&event.eid)) {
-        return Ok(Ok(None));
+        return Ok(LogImport::Nothing);
     }
     let report = match O::replay(resolved, ticket, rel_dir, &parsed.events) {
         Ok(report) => report,
-        Err(err) if err.kind == ErrorKind::Conflict => return Ok(Err(err.message)),
+        Err(err) if err.kind == ErrorKind::Conflict => {
+            return Ok(LogImport::Conflict(vec![record(err.message)]))
+        }
         Err(err) => return Err(err),
     };
-    if report.inserted == 0 {
-        return Ok(Ok(None));
+    if !report.conflicts.is_empty() {
+        return Ok(LogImport::Conflict(report.conflicts));
     }
-    let note = import_note::<O>(
+    if report.inserted == 0 {
+        return Ok(LogImport::Nothing);
+    }
+    let mut notes = vec![import_note::<O>(
         rel_dir,
         format!(
             "{} (+{} event{})",
@@ -373,8 +383,9 @@ fn replay<O: MirrorLog>(
             report.inserted,
             if report.inserted == 1 { "" } else { "s" }
         ),
-    );
-    Ok(Ok(Some((note, report.notes))))
+    )];
+    notes.extend(report.imported);
+    Ok(LogImport::Imported(notes, report.notes))
 }
 
 /// The import note of a log.
@@ -399,23 +410,29 @@ pub(crate) fn force_import<O: MirrorLog>(
     rel_dir: &str,
 ) -> Result<ImportNote, TicketError> {
     let rel_path = log_path::<O>(rel_dir);
-    let hard = |message: String| {
-        TicketError::new(ErrorKind::Invalid, message).with_details(serde_json::json!({
-            "path": rel_path,
-            "applied": false,
-        }))
-    };
-    let Some(bytes) = read::<O>(resolved, rel_dir)? else {
-        return Err(TicketError::new(
-            ErrorKind::Conflict,
-            format!("{rel_path} is absent — there is nothing to import"),
-        ));
-    };
-    let parsed = parse_log::<O>(&bytes).map_err(hard)?;
-    let note = match replay(resolved, ticket, rel_dir, &parsed)? {
-        Ok(Some((note, _))) => note,
-        Ok(None) => import_note::<O>(rel_dir, O::NOUN.to_string()),
-        Err(reason) => return Err(hard(reason)),
+    let note = match import::<O>(resolved, ticket, rel_dir)? {
+        LogImport::Imported(mut notes, _) => notes.swap_remove(0),
+        LogImport::Nothing if read::<O>(resolved, rel_dir)?.is_none() => {
+            return Err(TicketError::new(
+                ErrorKind::Conflict,
+                format!("{rel_path} is absent — there is nothing to import"),
+            ));
+        }
+        LogImport::Nothing => import_note::<O>(rel_dir, O::NOUN.to_string()),
+        LogImport::Conflict(records) => {
+            let reasons: Vec<&str> = records
+                .iter()
+                .map(|record| record.reason.as_str())
+                .collect();
+            return Err(
+                TicketError::new(ErrorKind::Invalid, reasons.join("; ")).with_details(
+                    serde_json::json!({
+                        "path": rel_path,
+                        "applied": false,
+                    }),
+                ),
+            );
+        }
     };
     let ticket = resolved
         .store
@@ -469,21 +486,7 @@ fn write_impl<O: MirrorLog>(
             let parsed = parse_log::<O>(&bytes).map_err(|reason| {
                 TicketError::new(ErrorKind::Conflict, format!("{rel_path}: {reason}"))
             })?;
-            let mut seen: HashSet<String> = HashSet::new();
-            let mut out: Vec<u8> = if parsed.noncanonical {
-                // Drop markers/blank lines/CRs and duplicate lines: the
-                // file's own events, first occurrence order.
-                let mut out = Vec::new();
-                for event in &parsed.events {
-                    if seen.insert(event.eid.clone()) {
-                        out.extend_from_slice(event.line().as_bytes());
-                    }
-                }
-                out
-            } else {
-                seen = parsed.events.iter().map(|e| e.eid.clone()).collect();
-                bytes.clone()
-            };
+            let (mut out, mut seen) = own_lines(&parsed, &bytes);
             let missing: Vec<&Event<O>> = db_events
                 .iter()
                 .filter(|e| !seen.contains(&e.eid))
@@ -509,6 +512,42 @@ fn write_impl<O: MirrorLog>(
         record(resolved, &rel_path, &bytes, ticket)?;
     }
     Ok(Some(rel_path))
+}
+
+/// A log file without the lines a clean rewrite drops (markers, blank lines,
+/// CRs, duplicates): its own events, first occurrence order — and their eids.
+fn own_lines<O: LogOp>(parsed: &ParsedLog<O>, bytes: &[u8]) -> (Vec<u8>, HashSet<String>) {
+    if !parsed.noncanonical {
+        let seen = parsed.events.iter().map(|e| e.eid.clone()).collect();
+        return (bytes.to_vec(), seen);
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for event in &parsed.events {
+        if seen.insert(event.eid.clone()) {
+            out.extend_from_slice(event.line().as_bytes());
+        }
+    }
+    (out, seen)
+}
+
+/// Append `events` to the log file only (TCK-8n07): what settles a conflict
+/// between the file's events and the database's is replayed with the file.
+pub(crate) fn append<O: LogOp>(
+    resolved: &ResolvedProject,
+    rel_dir: &str,
+    events: &[Event<O>],
+) -> Result<(), TicketError> {
+    let bytes = read::<O>(resolved, rel_dir)?.unwrap_or_default();
+    let parsed = parse_log::<O>(&bytes).map_err(|reason| {
+        TicketError::new(
+            ErrorKind::Conflict,
+            format!("{}: {reason}", log_path::<O>(rel_dir)),
+        )
+    })?;
+    let (mut out, _) = own_lines(&parsed, &bytes);
+    out.extend_from_slice(render_log(events).as_bytes());
+    super::write_mirror_file_unrecorded(resolved, rel_dir, O::FILE, &out)
 }
 
 /// Are these exact bytes already the recorded generation of `rel_path`?

@@ -544,10 +544,10 @@ fn repair_never_touches_conflicted_files() {
         "repair never overwrites a hand edit"
     );
     assert!(!drifted_dir.join("spec.md").exists(), "deleted ≠ missing");
-    // Still attention: the conflicted ticket keeps exit 2.
+    // Still attention: one conflict per held file, and exit 2.
     assert_eq!(
         out.data["counts"],
-        serde_json::json!({"conflicts": 1, "missing": 0, "extra": 0, "clean": 1})
+        serde_json::json!({"conflicts": 2, "missing": 0, "extra": 0, "clean": 1})
     );
     assert!(out.needs_attention_code());
     sb.assert_fts_consistent();

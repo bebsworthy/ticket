@@ -48,6 +48,12 @@ pub fn managed_lines(task_dir: &str) -> Vec<String> {
             &format!("{base}**/{}", crate::asset_log::ASSET_LOG),
             "merge=union",
         ),
+        // TCK-8n07: an asset's bytes are one side's or the other's. A text
+        // merge would leave conflict markers inside an SVG or an HTML page.
+        pattern_line(
+            &format!("{base}**/{}/**", crate::assets::ASSET_DIR),
+            "-merge",
+        ),
         // TCK-0132: the purge-propagation log is a grow-only line set.
         pattern_line(
             &format!("{base}{}", crate::consts::PURGED_LOG),
@@ -107,6 +113,7 @@ mod tests {
                 "docs/tasks/**/history.log merge=union",
                 "docs/tasks/**/discussion.jsonl merge=union",
                 "docs/tasks/**/assets.jsonl merge=union",
+                "docs/tasks/**/assets/** -merge",
                 "docs/tasks/_purged.log merge=union",
                 "docs/tasks/**/ticket.md merge=ticket"
             ]
@@ -117,6 +124,7 @@ mod tests {
                 "work/**/history.log merge=union",
                 "work/**/discussion.jsonl merge=union",
                 "work/**/assets.jsonl merge=union",
+                "work/**/assets/** -merge",
                 "work/_purged.log merge=union",
                 "work/**/ticket.md merge=ticket"
             ]
@@ -127,6 +135,7 @@ mod tests {
                 "**/history.log merge=union",
                 "**/discussion.jsonl merge=union",
                 "**/assets.jsonl merge=union",
+                "**/assets/** -merge",
                 "_purged.log merge=union",
                 "**/ticket.md merge=ticket"
             ]
@@ -137,6 +146,7 @@ mod tests {
                 "\"my tasks/**/history.log\" merge=union",
                 "\"my tasks/**/discussion.jsonl\" merge=union",
                 "\"my tasks/**/assets.jsonl\" merge=union",
+                "\"my tasks/**/assets/**\" -merge",
                 "\"my tasks/_purged.log\" merge=union",
                 "\"my tasks/**/ticket.md\" merge=ticket"
             ]

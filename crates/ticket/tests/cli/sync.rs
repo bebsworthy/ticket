@@ -451,7 +451,7 @@ sync audit · TCK
             or ticket sync --keep-db  TCK-0002:ticket.md
   extra:    1  {}
   extra:    2  {}
-  conflicts: 0 · missing: 0 · extra: 2 · clean: 1
+  conflicts: 1 · missing: 0 · extra: 2 · clean: 1
 ",
         extras[0], extras[1]
     ));
@@ -465,6 +465,52 @@ sync audit · TCK
         .assert()
         .code(2);
     assert!(dir.is_dir(), "orphan untouched");
+}
+
+/// TCK-8n07: a hand rename of an asset file, byte-exact: one line, exit 0,
+/// the `--json` note.
+#[test]
+fn a_renamed_asset_file_is_one_line_and_one_note() {
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Renamed asset");
+    let run = |args: &[&str]| {
+        let out = ticket(&world)
+            .current_dir(project.path())
+            .args(args)
+            .assert()
+            .code(0)
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    std::fs::write(project.path().join("a.png"), b"bytes").unwrap();
+    let added = run(&["task", &id, "asset", "add", "a.png", "--json"]);
+    let added: serde_json::Value = serde_json::from_str(&added).unwrap();
+    let aid = added["data"]["asset"]["id"].clone();
+    let rel = format!("docs/tasks/{id}-Renamed_Asset/assets");
+    let mv = |from: &str, to: &str| {
+        let dir = project.path().join(&rel);
+        std::fs::rename(dir.join(from), dir.join(to)).unwrap();
+    };
+    mv("a.png", "b.png");
+    assert_eq!(
+        run(&["sync"]),
+        format!(
+            "sync audit · TCK\n  renamed:  1  {rel}/a.png → b.png\n  conflicts: 0 · missing: 0 · \
+             extra: 0 · clean: 1\n"
+        )
+    );
+    mv("b.png", "c.png");
+    let synced: serde_json::Value = serde_json::from_str(&run(&["sync", "--json"])).unwrap();
+    assert_eq!(
+        synced["data"]["imports"],
+        serde_json::json!([{
+            "path": format!("{rel}/b.png"),
+            "fields": ["renamed"],
+            "renamed": {"from": "b.png", "to": "c.png", "asset": aid},
+        }])
+    );
 }
 
 #[test]

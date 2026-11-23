@@ -7,9 +7,9 @@
 //! - two clones that adopt one committed file derive the same id;
 //! - byte drift and a removal from the other clone replay; a file the other
 //!   clone removed but this one changed is kept, as a conflict;
-//! - one id with two contents, and two live assets on one name, are log
-//!   conflicts that preserve the file; adoption waits for a log it cannot
-//!   read;
+//! - one id with two contents is a log conflict that preserves the file;
+//!   adoption waits for a log it cannot read (two live assets on one name:
+//!   `asset_reconcile`);
 //! - the v22 migration re-keys, aliases and captions every row, writes the
 //!   log once, quietly, and does nothing the second time; two upgraded
 //!   clones converge;
@@ -31,44 +31,50 @@ use ticket::sync::{audit_with, sync_full, sync_with};
 
 // --- harness -----------------------------------------------------------------------
 
-fn add(resolved: &mut ResolvedProject, id: &str, name: &str, bytes: &[u8], cap: &str) -> String {
+pub(super) fn add(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    name: &str,
+    bytes: &[u8],
+    cap: &str,
+) -> String {
     let caption = (!cap.is_empty()).then_some(cap);
     let out = ticket::assets::add_with(resolved, id, Cursor::new(bytes), name, caption)
         .expect("asset add");
     out.data["asset"]["id"].as_str().expect("id").to_string()
 }
 
-fn caption(resolved: &mut ResolvedProject, id: &str, aid: &str, text: &str) {
+pub(super) fn caption(resolved: &mut ResolvedProject, id: &str, aid: &str, text: &str) {
     ticket::assets::update_with(resolved, id, aid, Some(Some(text)), None).expect("caption");
 }
 
-fn replace(resolved: &mut ResolvedProject, id: &str, aid: &str, bytes: &[u8]) {
+pub(super) fn replace(resolved: &mut ResolvedProject, id: &str, aid: &str, bytes: &[u8]) {
     ticket::assets::replace_with(resolved, id, aid, Cursor::new(bytes), None).expect("replace");
 }
 
-fn rename(resolved: &mut ResolvedProject, id: &str, aid: &str, name: &str) {
+pub(super) fn rename(resolved: &mut ResolvedProject, id: &str, aid: &str, name: &str) {
     ticket::assets::update_with(resolved, id, aid, None, Some(name)).expect("rename");
 }
 
-fn rel_dir(resolved: &ResolvedProject, id: &str) -> String {
+pub(super) fn rel_dir(resolved: &ResolvedProject, id: &str) -> String {
     ticket::mirror::locate_ticket(resolved, id)
         .expect("locate")
         .rel_dir
         .expect("dir")
 }
 
-fn log_path(resolved: &ResolvedProject, id: &str) -> PathBuf {
+pub(super) fn log_path(resolved: &ResolvedProject, id: &str) -> PathBuf {
     resolved
         .root
         .join(rel_dir(resolved, id))
         .join("assets.jsonl")
 }
 
-fn read_log(resolved: &ResolvedProject, id: &str) -> String {
+pub(super) fn read_log(resolved: &ResolvedProject, id: &str) -> String {
     std::fs::read_to_string(log_path(resolved, id)).expect("assets.jsonl")
 }
 
-fn file_path(resolved: &ResolvedProject, id: &str, name: &str) -> PathBuf {
+pub(super) fn file_path(resolved: &ResolvedProject, id: &str, name: &str) -> PathBuf {
     resolved
         .root
         .join(rel_dir(resolved, id))
@@ -76,12 +82,12 @@ fn file_path(resolved: &ResolvedProject, id: &str, name: &str) -> PathBuf {
         .join(name)
 }
 
-fn rows(resolved: &ResolvedProject, id: &str) -> Vec<Asset> {
+pub(super) fn rows(resolved: &ResolvedProject, id: &str) -> Vec<Asset> {
     resolved.store.list_assets(id, true).expect("assets")
 }
 
 /// Everything the fold owns, one line per asset.
-fn state(resolved: &ResolvedProject, id: &str) -> String {
+pub(super) fn state(resolved: &ResolvedProject, id: &str) -> String {
     rows(resolved, id)
         .iter()
         .map(|a| {
@@ -104,7 +110,7 @@ fn state(resolved: &ResolvedProject, id: &str) -> String {
 
 /// The row/log invariant: the file holds exactly the database's events, and
 /// the rows are their fold.
-fn assert_agree(resolved: &ResolvedProject, id: &str) {
+pub(super) fn assert_agree(resolved: &ResolvedProject, id: &str) {
     let events = resolved.store.asset_events(id).expect("events");
     let parsed = asset_log::parse_log(read_log(resolved, id).as_bytes()).expect("log");
     assert_eq!(ticket::eventlog::sort_dedupe(parsed.events), events, "log");
@@ -124,7 +130,7 @@ fn assert_agree(resolved: &ResolvedProject, id: &str) {
     }
 }
 
-fn ops(resolved: &ResolvedProject, id: &str) -> Vec<&'static str> {
+pub(super) fn ops(resolved: &ResolvedProject, id: &str) -> Vec<&'static str> {
     resolved
         .store
         .asset_events(id)
@@ -134,7 +140,7 @@ fn ops(resolved: &ResolvedProject, id: &str) -> Vec<&'static str> {
         .collect()
 }
 
-fn sync_clean(resolved: &ResolvedProject) -> ticket::envelope::Output {
+pub(super) fn sync_clean(resolved: &ResolvedProject) -> ticket::envelope::Output {
     let out = sync_with(resolved, false, false, false).expect("sync");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
     out
@@ -154,7 +160,7 @@ fn assert_quiet(resolved: &ResolvedProject, path: &Path) {
 }
 
 /// The time the fold orders by moves on, so "later" is later.
-fn next_second() {
+pub(super) fn next_second() {
     ticket::clock::advance_for_tests(2);
 }
 
@@ -377,7 +383,7 @@ fn a_removal_from_the_other_clone_replays_and_never_takes_changed_bytes() {
 
 // --- conflicts of the log -----------------------------------------------------------
 
-fn foreign_add(aid: &str, file: &str, bytes: &[u8]) -> Event {
+pub(super) fn foreign_add(aid: &str, file: &str, bytes: &[u8]) -> Event {
     Event::new(
         "2030-01-01T00:00:00Z",
         0,
@@ -425,37 +431,6 @@ fn one_id_with_two_contents_is_a_log_conflict() {
     let aid = add(&mut resolved, &id, "mine.txt", b"mine", "");
     let other = foreign_add(&aid, "theirs.txt", b"theirs");
     refused(&resolved, &id, &other.line(), "collision");
-    sb.assert_fts_consistent();
-}
-
-#[test]
-fn two_live_assets_on_one_name_are_a_log_conflict_until_one_goes() {
-    let sb = Sandbox::new();
-    let mut resolved = sb.resolved();
-    let id = new_ticket(&mut resolved, "Same name");
-    let aid = add(&mut resolved, &id, "shot.txt", b"mine", "");
-    let other = foreign_add("a-7k2m9xq", "shot.txt", b"theirs");
-    refused(
-        &resolved,
-        &id,
-        &other.line(),
-        "two live assets hold the name",
-    );
-
-    // The write that resolves it commits; the log append is blocked.
-    let out = ticket::assets::remove_with(&mut resolved, &id, &aid).expect("remove mine");
-    assert!(
-        out.warnings.iter().any(|w| w.contains("assets.jsonl")),
-        "{:?}",
-        out.warnings
-    );
-    // …and their file comes back from git.
-    std::fs::write(file_path(&resolved, &id, "shot.txt"), b"theirs").expect("restore");
-    sync_clean(&resolved);
-    let live = resolved.store.list_assets(&id, false).expect("live");
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0].id, "a-7k2m9xq");
-    assert_agree(&resolved, &id);
     sb.assert_fts_consistent();
 }
 

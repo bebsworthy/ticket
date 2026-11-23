@@ -41,7 +41,7 @@
 //! on disk, so they leave `modified_at` alone and their event carries no
 //! actor (`by: null`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -68,8 +68,9 @@ pub type MimeOf<'a> = &'a dyn Fn(&FoldAsset) -> String;
 pub struct AssetReplay {
     /// Events new to the database.
     pub inserted: usize,
-    /// Files whose asset this replay removed and no live asset holds.
-    pub removed_files: Vec<String>,
+    /// Names this replay took from their asset (removed, renamed away) that
+    /// no live asset holds.
+    pub dropped_names: Vec<String>,
 }
 
 /// Input for [`Store::add_asset`]: everything the caller validated (the
@@ -392,6 +393,47 @@ impl Store {
         self.finish_tx(result)
     }
 
+    /// The reconcile's rename (TCK-8n07): a live asset's file was moved by
+    /// hand and the pass found it at `rename.new_path`, holding `bytes`.
+    /// The name, the bytes when they are not the head, and the
+    /// `mirror_state` row move in one transaction — bookkeeping, like
+    /// [`Store::reconcile_asset`]: no actor, no `modified_at` bump.
+    pub fn reconcile_rename(
+        &self,
+        ticket_id: &str,
+        asset_id: &str,
+        rename: &AssetRename<'_>,
+        bytes: &NewBytes<'_>,
+    ) -> Result<Asset, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let ticket = require_ticket(conn, ticket_id)?;
+            backfill_ticket_tx(conn, ticket_id)?;
+            let asset = require_asset(conn, ticket_id, asset_id)?;
+            let mut ops = vec![Op::Rename {
+                file: rename.filename.to_string(),
+                from: asset.filename.clone(),
+            }];
+            if asset.sha256 != bytes.sha256 {
+                ops.push(Op::Replace {
+                    sha256: bytes.sha256.to_string(),
+                    size: bytes.size,
+                    base: asset.sha256.clone(),
+                });
+            }
+            for op in ops {
+                append_tx(conn, ticket_id, None, &asset.id, op, &|_| {
+                    bytes.mime.to_string()
+                })?;
+            }
+            self.mirror_move_path(rename.old_path, rename.new_path)?;
+            self.mirror_record(bytes.path, bytes.sha256, &now_utc(), &ticket.revision)?;
+            require_asset(conn, ticket_id, &asset.id)
+        })();
+        self.finish_tx(result)
+    }
+
     /// The reconcile's type refresh (TCK-4wqq): a clean row whose detected
     /// mime differs from the stored one (a row written before detection
     /// knew its type, or by an older detector) takes the detected value.
@@ -477,7 +519,8 @@ impl Store {
 
     // --- the log ---------------------------------------------------------------------
 
-    fn asset_fold(&self, ticket: &str) -> Result<FoldState, TicketError> {
+    /// What the ticket's events fold to.
+    pub fn asset_fold(&self, ticket: &str) -> Result<FoldState, TicketError> {
         fold(&self.asset_events(ticket)?)
             .map_err(|message| TicketError::new(ErrorKind::Storage, message))
     }
@@ -551,27 +594,15 @@ impl Store {
                     params![newest, ticket_id],
                 )?;
             }
-            let live: HashSet<&str> = after
-                .assets
-                .iter()
-                .filter(|asset| asset.deleted_at.is_none())
-                .map(|asset| asset.file.as_str())
-                .collect();
-            let removed_files = after
-                .assets
-                .iter()
-                .filter(|asset| {
-                    asset.deleted_at.is_some()
-                        && !live.contains(asset.file.as_str())
-                        && before
-                            .asset(&asset.id)
-                            .is_some_and(|was| was.deleted_at.is_none())
-                })
-                .map(|asset| asset.file.clone())
-                .collect();
+            let live_names = |state: &FoldState| -> BTreeSet<String> {
+                state.live().map(|asset| asset.file.clone()).collect()
+            };
             Ok(AssetReplay {
                 inserted: fresh.len(),
-                removed_files,
+                dropped_names: live_names(&before)
+                    .difference(&live_names(&after))
+                    .cloned()
+                    .collect(),
             })
         })();
         self.finish_tx(result)
@@ -607,9 +638,7 @@ fn refuse_name_conflicts(ticket_id: &str, state: &FoldState) -> Result<(), Ticke
         return Ok(());
     };
     Err(conflict(format!(
-        "two live assets hold the name {file:?} ({}) — remove the one this clone knows \
-         (`ticket task {ticket_id} asset remove <id>`) and restore the file from git, or keep \
-         this clone's with ticket sync --keep-db (the file's events are archived to lost+found)",
+        "two live assets of {ticket_id} hold the name {file:?} ({})",
         ids.join(", ")
     )))
 }

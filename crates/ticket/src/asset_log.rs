@@ -25,7 +25,9 @@
 //! - an event on an asset whose add has not arrived waits for it.
 //!
 //! Two live assets on one name ([`FoldState::name_conflicts`]) is a
-//! conflict of the set, not of a line: the replay refuses it.
+//! conflict of the set, not of a line: the replay refuses it, and the
+//! events that settle it join the set ([`FoldState::name_keeper`] says
+//! whose name it stays, TCK-8n07).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -334,6 +336,11 @@ pub struct Version {
 }
 
 impl FoldAsset {
+    /// Were these ever the asset's bytes?
+    pub fn had(&self, sha256: &str) -> bool {
+        self.versions.iter().any(|version| version.sha256 == sha256)
+    }
+
     fn touch(&mut self, event: &Event) {
         self.updated_at = event.at.clone();
         self.updated_by = event.by.clone();
@@ -370,12 +377,16 @@ impl FoldState {
         self.assets.iter().find(|asset| asset.id == id)
     }
 
+    /// The live assets, add order.
+    pub fn live(&self) -> impl Iterator<Item = &FoldAsset> {
+        self.assets.iter().filter(|a| a.deleted_at.is_none())
+    }
+
     /// The live asset a reference to `name` means: the one that has the
     /// name, else the one that dropped it last.
     pub fn resolve_name(&self, name: &str) -> Option<&FoldAsset> {
-        let live = || self.assets.iter().filter(|a| a.deleted_at.is_none());
-        live().find(|asset| asset.file == name).or_else(|| {
-            live()
+        self.live().find(|asset| asset.file == name).or_else(|| {
+            self.live()
                 .filter_map(|asset| {
                     let former = asset.former.iter().find(|former| former.name == name)?;
                     Some(((&former.at, former.n), asset))
@@ -388,7 +399,7 @@ impl FoldState {
     /// Names two or more live assets hold, with their ids in add order.
     pub fn name_conflicts(&self) -> Vec<(String, Vec<String>)> {
         let mut holders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for asset in self.assets.iter().filter(|a| a.deleted_at.is_none()) {
+        for asset in self.live() {
             holders
                 .entry(&asset.file)
                 .or_default()
@@ -400,6 +411,50 @@ impl FoldState {
             .map(|(file, ids)| (file.to_string(), ids))
             .collect()
     }
+
+    /// Whose a shared name stays when its file holds `sha256` (`None`: no
+    /// file): the holder whose head that is, else one that ever had those
+    /// bytes, else any; of equals the one changed last. A pure function of
+    /// the set, so every clone picks the same.
+    pub fn name_keeper(&self, name: &str, sha256: Option<&str>) -> Option<&FoldAsset> {
+        self.live()
+            .filter(|asset| asset.file == name)
+            .max_by_key(|asset| {
+                (
+                    sha256.is_some_and(|sha| asset.sha256 == sha),
+                    sha256.is_some_and(|sha| asset.had(sha)),
+                    &asset.updated_at,
+                    &asset.id,
+                )
+            })
+    }
+}
+
+/// Rename detection: the `(file, asset id)` pairs among files no asset
+/// holds (`files`: name and sha256) and assets whose file is gone. A file
+/// can only be an asset that once had its bytes, and a pair must be the
+/// only one for both; whatever is ambiguous is left alone.
+pub fn pair_renames(files: &[(String, String)], gone: &[&FoldAsset]) -> Vec<(String, String)> {
+    let only = |mut hits: Vec<usize>| match (hits.pop(), hits.is_empty()) {
+        (Some(hit), true) => Some(hit),
+        _ => None,
+    };
+    let assets_of = |sha: &str| only((0..gone.len()).filter(|i| gone[*i].had(sha)).collect());
+    let files_of = |asset: &FoldAsset| {
+        only(
+            (0..files.len())
+                .filter(|i| asset.had(&files[*i].1))
+                .collect(),
+        )
+    };
+    files
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (name, sha))| {
+            let asset = gone[assets_of(sha)?];
+            (files_of(asset)? == index).then(|| (name.clone(), asset.id.clone()))
+        })
+        .collect()
 }
 
 /// Fold a ticket's events (any order, duplicates allowed). The only error
@@ -803,6 +858,65 @@ mod tests {
             log.push(way_out);
             assert!(fold(&log).expect("fold").name_conflicts().is_empty());
         }
+    }
+
+    #[test]
+    fn a_shared_name_stays_with_the_holder_of_its_bytes() {
+        let state = fold(&[
+            add("2026-11-20T10:00:00Z", "a-first", "shot.png", 'a'),
+            replace("2026-11-20T10:00:01Z", "a-first", 'b'),
+            add("2026-11-20T10:00:02Z", "a-second", "shot.png", 'c'),
+        ])
+        .expect("folds");
+        let keeper = |digit: Option<char>| {
+            let sha = digit.map(sha);
+            state
+                .name_keeper("shot.png", sha.as_deref())
+                .map(|asset| asset.id.as_str())
+        };
+        assert_eq!(keeper(Some('b')), Some("a-first"), "its head");
+        assert_eq!(keeper(Some('a')), Some("a-first"), "its history");
+        assert_eq!(keeper(Some('c')), Some("a-second"));
+        assert_eq!(keeper(Some('d')), Some("a-second"), "the latest-changed");
+        assert_eq!(keeper(None), Some("a-second"));
+        assert!(state.name_keeper("other.png", None).is_none());
+    }
+
+    #[test]
+    fn a_rename_pairs_only_when_it_is_the_only_one_for_both() {
+        let state = fold(&[
+            add("2026-11-20T10:00:00Z", "a-first", "a.png", 'a'),
+            replace("2026-11-20T10:00:01Z", "a-first", 'b'),
+            add("2026-11-20T10:00:02Z", "a-second", "c.png", 'c'),
+            add("2026-11-20T10:00:03Z", "a-twin", "d.png", 'c'),
+        ])
+        .expect("folds");
+        let pairs = |files: &[(&str, char)], gone: &[&str]| -> Vec<String> {
+            let files: Vec<(String, String)> = files
+                .iter()
+                .map(|(name, digit)| (name.to_string(), sha(*digit)))
+                .collect();
+            let gone: Vec<&FoldAsset> = gone.iter().filter_map(|id| state.asset(id)).collect();
+            pair_renames(&files, &gone)
+                .into_iter()
+                .map(|(file, id)| format!("{file}={id}"))
+                .collect()
+        };
+        assert_eq!(pairs(&[("x.png", 'b')], &["a-first"]), ["x.png=a-first"]);
+        assert_eq!(
+            pairs(&[("x.png", 'a'), ("y.png", 'c')], &["a-first", "a-second"]),
+            ["x.png=a-first", "y.png=a-second"],
+            "an earlier version's bytes pair too"
+        );
+        assert!(pairs(&[("x.png", 'd')], &["a-first"]).is_empty());
+        assert!(
+            pairs(&[("x.png", 'a'), ("y.png", 'b')], &["a-first"]).is_empty(),
+            "two files for one asset"
+        );
+        assert!(
+            pairs(&[("x.png", 'c')], &["a-second", "a-twin"]).is_empty(),
+            "two assets for one file"
+        );
     }
 
     #[test]

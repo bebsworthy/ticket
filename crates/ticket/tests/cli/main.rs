@@ -9,6 +9,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod asset_merge;
 mod assets;
 mod checkout;
 mod claim;

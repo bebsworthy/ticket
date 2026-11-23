@@ -93,12 +93,9 @@ pub(crate) fn drift_warnings(reports: &[mirror::RegenReport]) -> Vec<String> {
 
 /// `<task dir>/<ID>-<slug>/<file>` → `(<ID>, <file>)`: the stable identity
 /// of one conflicted mirror file across directory renames.
-fn conflict_key(record: &mirror::ConflictRecord) -> (String, String) {
-    let mut parts = record.path.rsplit('/');
-    let file = parts.next().unwrap_or_default().to_string();
-    let dir = parts.next().unwrap_or_default();
-    let id = crate::sync::ticket_dir_id(dir).unwrap_or_else(|| dir.to_string());
-    (id, file)
+fn conflict_key(record: &mirror::ConflictRecord) -> (String, &str) {
+    crate::sync::resolve::conflict_place(&record.path)
+        .unwrap_or_else(|| (String::new(), record.path.as_str()))
 }
 
 /// Fold regeneration reports into the output's notes channel (TCK-0017):

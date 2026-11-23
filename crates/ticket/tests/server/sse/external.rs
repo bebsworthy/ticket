@@ -478,6 +478,18 @@ fn external_asset_writes_reach_connected_views() {
         assert_quiet(&mut client, &server, &sentinel);
     }
 
+    // TCK-8n07: a hand rename an external sync reconciles.
+    let assets =
+        common::owned_dir_in(&server.root.join("docs/tasks"), &r("TCK-0001")).join("assets");
+    std::fs::rename(assets.join("renamed.png"), assets.join("by-hand.png")).expect("mv");
+    cli(&server, &["sync"], None);
+    let frame = client
+        .next_named("asset", EXPECT)
+        .expect("asset event for the reconciled rename");
+    assert_eq!(frame.data_json()["kind"], "changed");
+    assert_eq!(frame.data_json()["ticket"], json!(r("TCK-0001")));
+    assert_quiet(&mut client, &server, &sentinel);
+
     cli(
         &server,
         &["task", &r("TCK-0001"), "asset", "remove", "a-000001"],

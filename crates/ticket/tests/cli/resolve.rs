@@ -1,7 +1,7 @@
 //! TCK-0018 tests through the real binary: the non-TTY report listing
 //! with the two copy-pasteable resolve commands per conflict (byte-pinned,
 //! exit 2), `--keep-file`/`--keep-db` across the path forms (exact,
-//! `<ID>:<basename>`, `<ID>:*`), parse-failure-during-keep-file (exit 1,
+//! `<ID>:<file>`, `<ID>:*`), parse-failure-during-keep-file (exit 1,
 //! nothing applied), the lost+found capture during `--keep-db` — including
 //! the ORDER proof via the poison hook (the archive already landed when
 //! the canonical write aborts) — flags composing in one run, the
@@ -348,7 +348,42 @@ fn keep_db_on_a_name_shared_with_a_removed_asset_acts_on_the_live_one() {
     run(&["sync"], 0);
 }
 
-/// `<ID>:<basename>` `--keep-db`: the hand edit is archived to lost+found
+/// TCK-8n07 (defects 3 and 4): a live asset's file is gone. `--keep-db` has
+/// nothing to keep and refuses, the report's own commands work, and
+/// `--keep-file` accepts the deletion.
+#[test]
+fn a_missing_asset_file_resolves_by_accepting_the_deletion() {
+    let (world, project) = cli_sandbox();
+    let id = cli_new_ticket(&world, &project, "Deleted asset");
+    let run = |args: &[&str], code: i32| {
+        ticket(&world)
+            .current_dir(project.path())
+            .args(args)
+            .assert()
+            .code(code)
+    };
+    std::fs::write(project.path().join("my shot.txt"), b"bytes").unwrap();
+    run(&["task", &id, "asset", "add", "my shot.txt"], 0);
+    let dir = owned_dir_in(&task_dir(&project), &id);
+    std::fs::remove_file(dir.join("assets/my shot.txt")).unwrap();
+    let spec = format!("{id}:assets/my shot.txt");
+    run(&["sync"], 2)
+        .stdout(contains("  conflicts: 1 · missing: 0"))
+        .stdout(contains(format!("or ticket sync --keep-db  '{spec}'")));
+    let dump = || common::api::dump_db_raw(project.path());
+    let before = dump();
+    run(&["sync", "--keep-db", &spec], 1)
+        .stderr(contains("git checkout -- "))
+        .stderr(contains("git log --all -- "));
+    assert_eq!(dump(), before, "a failing keep-db writes nothing");
+    assert!(lost_and_found(&project).is_empty());
+    run(&["sync", "--keep-file", &spec], 0)
+        .stdout(contains("assets/my shot.txt · removed"))
+        .stdout(contains("conflicts: 0 · missing: 0"));
+    run(&["sync"], 0);
+}
+
+/// `<ID>:<file>` `--keep-db`: the hand edit is archived to lost+found
 /// BEFORE the canonical render lands, exit 0, follow-up audit clean.
 #[test]
 fn keep_db_by_id_basename_archives_and_regenerates() {
