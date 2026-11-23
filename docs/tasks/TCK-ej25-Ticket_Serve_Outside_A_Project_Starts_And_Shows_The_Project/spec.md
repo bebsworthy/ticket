@@ -9,10 +9,10 @@ What `serve()` (`crates/ticket/src/server/mod.rs:241`) uses the boot project for
 In the SPA, only `spa/src/routes/Root.svelte` reads `served`: line 31 redirects `/` to it, and the `root-primary` note prints it.
 
 ## Plan
-- **Fallback, narrow:** only the walk-up's `no_project_error` (`project/resolution.rs:461`), with no `--project`/`TICKET_PROJECT`, starts without a project. Distinguish it explicitly (a typed marker or an `Option`-returning resolve), not by matching the message, and not by `ErrorKind` alone, since an unknown code is also `NotFound`. Every other error still exits 1. The worktree variant (`stopped_at_worktree`) is the same "nothing here" answer and also falls back.
-- **State:** `AppState.served: Option<String>`; `AppState::new` takes an `Option<ResolvedProject>` and leaves the cache empty without one. `boot_cwd` falls back to `.` or a temp dir.
+- **Fallback, narrow:** only the walk-up's `no_project_error` (`project/resolution.rs:461`), with no `--project`/`TICKET_PROJECT`, starts without a project. Distinguish it explicitly (a typed marker or an `Option`-returning resolve), not by matching the message, and not by `ErrorKind` alone, since an unknown code is also `NotFound`. Every other error still exits 1. The worktree variant (`stopped_at_worktree`) is the same "nothing here" answer and also falls back. An invalid `TICKET_WORKTREE`, a working directory that cannot be read or resolved, and an empty `TICKET_PROJECT=""` (an unknown code today) stay errors.
+- **State:** `AppState.served: Option<String>`; `AppState::new` takes an `Option<ResolvedProject>` and leaves the cache empty without one. Drop `boot_cwd`: the only lookup it feeds passes a code, which ignores the start directory.
 - **Wire:** `/api/health` always carries `served`; it is `null` without a boot project.
-- **Log (stderr):** `ticket serve · all projects · <url>` (wording open); the `registry:` line lists every registered project.
+- **Log (stderr):** `ticket serve · all · <url>`. One word on purpose: `spa/e2e/fixture.ts:147` (`/^ticket serve · \S+ · …/`) and `tests/common/serve.rs:145` parse this line, and lowercase `all` can't be a shortcode. The `registry:` line lists every registered project.
 - **SPA:** `HealthData.served: string | null`. Root does not redirect on `null` and hides the "Serving …" note (today it would print an empty name).
 - **Registry unreadable and no project:** start anyway (the registry line is already warn-only); `/api/projects` reports the error, and the picker must show it rather than "None yet".
 

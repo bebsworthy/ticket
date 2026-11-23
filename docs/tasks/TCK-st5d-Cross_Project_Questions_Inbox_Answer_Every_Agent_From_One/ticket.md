@@ -3,9 +3,9 @@ id: TCK-st5d
 
 title: 'Cross-project questions inbox — answer every agent from one place'
 
-status: backlog
+status: todo
 closed:
-status_changed: 2026-11-14T17:56:54Z
+status_changed: 2026-11-23T09:32:42Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-ej25]
 
 parent:
 
-rank: 2349056
+rank: 196608
 ---
 
 # Description

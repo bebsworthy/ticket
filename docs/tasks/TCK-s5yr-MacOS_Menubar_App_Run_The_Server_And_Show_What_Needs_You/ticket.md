@@ -32,6 +32,7 @@ A small menubar app for macOS that keeps the server running and shows, across al
 
 ### v1
 - **Server control:** start, stop, restart, restart after a crash. Settings: start the server at login, open the app at login, stop the server when quitting the app. Shows running / stopped / failed, with the reason (port in use, binary not found). Detects a `ticket serve` started by hand and uses it instead of fighting for the port.
+- **Status icon:** the menubar icon shows running, starting or stopping, stopped, failed, and a newer binary; see the spec.
 - **Needs you:** a badge with the number of questions to decide across all projects. The menu lists them by project; a click opens `/:code/q/:qid`.
 - **Project launcher:** every registered project with its open and doing counts; a click opens its board.
 - **Stale server:** "the installed binary is newer than the running server. Restart?", which comes up after every `just install`.
