@@ -34,10 +34,11 @@
   import StatusBadge from "./StatusBadge.svelte";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
 
-  let { code }: { code: string } = $props();
+  /** The route's project; null on the cross-project inbox (TCK-st5d), where
+   * there are commands but no tickets to search. */
+  let { code }: { code: string | null } = $props();
 
-  // Captured once (the shell keeps one instance per mount; the palette
-  // never lives across project switches in the same instance).
+  // Captured once (the shell keys the palette by project).
   const projectCode = untrack(() => code);
 
   let query = $state("");
@@ -53,14 +54,15 @@
   // (projects) and the board/themes view (themes) mount — shared keys,
   // so opening the palette costs no extra fetches where those live.
   const projects = useQuery<ProjectRow[]>("/api/projects", projectsList);
-  const themes = useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
+  const themes =
+    projectCode === null ? null : useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
 
   $effect(() => {
     projects.mounted = true;
-    themes.mounted = true;
+    if (themes) themes.mounted = true;
     return () => {
       projects.mounted = false;
-      themes.mounted = false;
+      if (themes) themes.mounted = false;
     };
   });
 
@@ -84,7 +86,7 @@
   let commands = $derived(
     buildPaletteCommands(projectCode, {
       projects: projects.data,
-      themes: themes.data,
+      themes: themes?.data,
     }),
   );
 
@@ -124,12 +126,13 @@
   async function runSearch(text: string): Promise<void> {
     const mine = ++flight;
     const trimmed = text.trim();
-    const jumpId = jumpIdFor(trimmed, projectCode);
+    const jumpId = projectCode === null ? null : jumpIdFor(trimmed, projectCode);
     const idLookup = jumpId ? lookupId(jumpId) : Promise.resolve(null);
     let found: SearchRow[] = [];
     let fallback = false;
-    busy = jumpId !== null || trimmed.length >= 2;
-    if (trimmed.length >= 2) {
+    const searches = projectCode !== null && trimmed.length >= 2;
+    busy = jumpId !== null || searches;
+    if (searches) {
       try {
         found = await search(trimmed, "title", 8);
         if (found.length === 0 && trimmed.length >= SERVER_Q_MIN) {
@@ -192,7 +195,7 @@
       execute(active);
       return;
     }
-    if (jumpIdFor(current, projectCode) === null && active >= idCount && active < rowOffset) {
+    if ((projectCode === null || jumpIdFor(current, projectCode) === null) && active >= idCount && active < rowOffset) {
       execute(active);
       return;
     }
@@ -258,7 +261,7 @@
         aria-controls={LIST_ID}
         aria-activedescendant={activeDescendant}
         aria-label="command palette"
-        placeholder="Jump to a ticket, or type a command…"
+        placeholder={projectCode === null ? "Type a command…" : "Jump to a ticket, or type a command…"}
         value={query}
         oninput={(event) => onInput(event.currentTarget.value)}
         onkeydown={(event) => {
@@ -334,7 +337,11 @@
         {/each}
         {#if total === 0 && !busy}
           <li class="none" data-testid="palette-empty">
-            {query.trim().length >= 2 ? "No tickets match" : "Type to jump — ⌘K closes"}
+            {projectCode === null
+              ? "No command matches"
+              : query.trim().length >= 2
+                ? "No tickets match"
+                : "Type to jump — ⌘K closes"}
           </li>
         {/if}
       </ul>

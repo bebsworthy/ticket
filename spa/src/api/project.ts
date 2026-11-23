@@ -15,13 +15,13 @@
 
 import { router } from "../lib/router.svelte.ts";
 
-/** The route's project code (null on root — the picker's route — and on
- * a notfound path with no shortcode-shaped first segment; a
- * project-scoped request there throws instead of reaching the server
- * projectless). TCK-0100: a
- * notfound path under a project (`/TCK/nowhere`) keeps that project's
- * context, because the 404 renders inside its shell (switcher + badge). */
+/** The route's project code (null on root — the picker's route — on the
+ * cross-project inbox (TCK-st5d), and on a notfound path with no
+ * shortcode-shaped first segment; a project-scoped request there throws
+ * instead of reaching the server projectless). TCK-0100: a notfound path
+ * under a project (`/TCK/nowhere`) keeps that project's context, because
+ * the 404 renders inside its shell (switcher + badge). */
 export function getActiveProject(): string | null {
   const route = router.route;
-  return route.name === "root" ? null : route.code;
+  return route.name === "root" || route.name === "inbox" ? null : route.code;
 }

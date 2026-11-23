@@ -582,6 +582,10 @@ pub fn cmd_project(command: &ProjectCommand, ctx: &CliContext) -> Result<Output,
             let mut registry = Registry::load_default()?;
             unregister_with(shortcode, &mut registry)
         }
+        ProjectCommand::Questions { status } => {
+            let registry = Registry::load_default()?;
+            crate::questions::inbox::list_with(&registry, status.as_deref(), ctx.json)
+        }
     }
 }
 

@@ -38,10 +38,13 @@ mod assets;
 /// post-commit [`events::emit`] hook — the server-side no-op-that-wakes
 /// the same cores the CLI runs headless.
 pub(crate) mod events;
+mod feed;
 mod guard;
+mod inbox;
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,7 +57,7 @@ use crate::cli::CliContext;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::project::registry::Registry;
-use crate::project::resolution::{self, ResolvedProject};
+use crate::project::resolution::{self, Location, ResolvedProject};
 
 pub use assets::{cache_control_for, Asset, Assets};
 
@@ -93,11 +96,12 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone)]
 pub struct AppState {
     /// Per-shortcode cache of open projects, each with its one connection.
-    projects: Arc<Mutex<HashMap<String, Arc<Mutex<ResolvedProject>>>>>,
-    /// The boot project's shortcode (CWD-resolved); `None` when serve
-    /// started outside any project (TCK-ej25). Informational only
-    /// (`GET /api/health` `served`); never a default selection.
-    served: Option<String>,
+    projects: Arc<Mutex<HashMap<String, OpenProject>>>,
+    /// The boot project (CWD-resolved); `None` when serve started outside
+    /// any project (TCK-ej25). Never a default selection: it only names
+    /// itself (`GET /api/health` `served`) and joins the cross-project
+    /// routes when it is not registered.
+    boot: Option<Boot>,
     /// SPA asset source (embedded folder or `$TICKET_SPA_DIR`).
     pub assets: Assets,
     /// `$TICKET_SERVE_SLOW_MS` graceful-drain test hook (see
@@ -107,6 +111,35 @@ pub struct AppState {
     /// arrives, so `/api/events` streams end cleanly and the graceful
     /// drain never waits out its deadline on a live connection.
     shutdown: tokio::sync::watch::Receiver<bool>,
+    /// The cross-project inbox's readers (TCK-st5d).
+    inbox: inbox::Readers,
+    /// The cross-project change feed (TCK-st5d).
+    feed: feed::GlobalFeed,
+}
+
+/// One cached project.
+#[derive(Debug)]
+struct OpenProject {
+    handle: Arc<Mutex<ResolvedProject>>,
+    /// Where the project was when the handle opened. Requests naming it
+    /// keep going there, whatever the registry or the path later say.
+    location: Location,
+}
+
+impl OpenProject {
+    fn new(project: ResolvedProject) -> OpenProject {
+        OpenProject {
+            location: Location::of(&project.root),
+            handle: Arc::new(Mutex::new(project)),
+        }
+    }
+}
+
+/// The boot project's identity.
+#[derive(Debug, Clone)]
+pub(crate) struct Boot {
+    pub(crate) shortcode: String,
+    pub(crate) root: PathBuf,
 }
 
 impl AppState {
@@ -117,17 +150,22 @@ impl AppState {
         stub_delay: Option<Duration>,
         shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
-        let served = primary.as_ref().map(|project| project.shortcode.clone());
+        let boot = primary.as_ref().map(|project| Boot {
+            shortcode: project.shortcode.clone(),
+            root: project.root.clone(),
+        });
         let cache: HashMap<_, _> = primary
             .into_iter()
-            .map(|project| (project.shortcode.clone(), Arc::new(Mutex::new(project))))
+            .map(|project| (project.shortcode.clone(), OpenProject::new(project)))
             .collect();
         Self {
             projects: Arc::new(Mutex::new(cache)),
-            served,
+            boot,
             assets,
             stub_delay,
             shutdown,
+            inbox: inbox::Readers::default(),
+            feed: feed::GlobalFeed::default(),
         }
     }
 
@@ -138,7 +176,21 @@ impl AppState {
 
     /// The boot project's shortcode (`GET /api/health` `served`), if any.
     pub(crate) fn served(&self) -> Option<&str> {
-        self.served.as_deref()
+        self.boot.as_ref().map(|boot| boot.shortcode.as_str())
+    }
+
+    /// The boot project, if any.
+    pub(crate) fn boot(&self) -> Option<&Boot> {
+        self.boot.as_ref()
+    }
+
+    /// Where the cached handle of `code` was opened, if it is cached.
+    fn opened_at(&self, code: &str) -> Option<Location> {
+        self.projects
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(code)
+            .map(|open| open.location.clone())
     }
 
     /// The project a request names: `code` from the
@@ -156,7 +208,7 @@ impl AppState {
                 .projects
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache.get(code).cloned()
+            cache.get(code).map(|open| Arc::clone(&open.handle))
         };
         if let Some(hit) = cached {
             return Ok(hit);
@@ -167,13 +219,15 @@ impl AppState {
         let mut resolved = resolution::resolve_code(code, &registry)?;
         // TCK-0137: served writes take the process's actor, like the CLI.
         resolved.actor = crate::actor::ActorSource::Process;
-        let shared = Arc::new(Mutex::new(resolved));
+        let open = OpenProject::new(resolved);
         let mut cache = self
             .projects
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // First writer wins; later ones drop their duplicate connection.
-        Ok(Arc::clone(cache.entry(code.to_string()).or_insert(shared)))
+        Ok(Arc::clone(
+            &cache.entry(code.to_string()).or_insert(open).handle,
+        ))
     }
 }
 

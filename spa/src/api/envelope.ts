@@ -10,7 +10,9 @@
 // `projectApiPath` — the one function that owns the prefix — rewrites them
 // to `/api/projects/<CODE>/…` from the active route (api/project.ts).
 // Global paths (`/api/projects`, `/api/health`) pass through. No header,
-// no server-side default.
+// no server-side default. The cross-project routes (`GET /api/questions`,
+// `GET /api/events`, TCK-st5d) are spelled like project-relative paths:
+// `globalRequest` sends them verbatim.
 
 import { getActiveProject } from "./project.ts";
 import type {
@@ -126,15 +128,27 @@ export function projectApiPath(path: string, code: string | null = getActiveProj
   return `/api/projects/${encodeURIComponent(code)}/${path.slice("/api/".length)}`;
 }
 
-/** Low-level fetch with envelope unwrap (see module docs). */
+/** Low-level fetch with envelope unwrap (see module docs). `code` names
+ * the project of a project-relative path; it defaults to the active
+ * route's. */
 export async function request<T>(
   method: string,
   path: string,
   body?: unknown,
+  code?: string | null,
 ): Promise<T> {
+  return send(method, projectApiPath(path, code), body);
+}
+
+/** `request` for the server's cross-project routes (TCK-st5d): the path
+ * goes out verbatim, never project-prefixed. */
+export function globalRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return send(method, path, body);
+}
+
+async function send<T>(method: string, url: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const url = projectApiPath(path);
 
   let response: Response;
   try {

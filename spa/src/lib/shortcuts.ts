@@ -1,9 +1,9 @@
 // The `?` sheet's rows (TCK-4mks) — data, not markup, so the sheet
 // (components/ShortcutHelp.svelte) renders from here and
 // tests/shortcuts.test.ts drives every row against the real handlers
-// (Board.svelte, Questions.svelte via lib/inboxKeys.ts, QuestionPage.svelte,
-// DecisionPanel.svelte via lib/decisionKeys.ts, Detail.svelte, App.svelte's
-// shell keys). A new row without a driver fails that test.
+// (Board.svelte, QuestionsInbox.svelte via lib/inboxKeys.ts,
+// QuestionPage.svelte, DecisionPanel.svelte via lib/decisionKeys.ts,
+// Detail.svelte, App.svelte's shell keys). A new row without a driver fails that test.
 //
 // `id` is stable test identity; `keys` and `description` are the sheet's
 // visible text, verbatim.

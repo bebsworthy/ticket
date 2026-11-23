@@ -49,3 +49,14 @@ SPEC §6, §7 with a version bump, CHANGELOG, ARCHITECTURE, goldens and `MD_FMT_
 
 ## Done
 `just check`, `cargo test --features embeddings` and `just e2e` green; the perf leg if a hot path moves.
+
+
+## As built (2026-11-23)
+- **Reads:** each project is read through its own short-lived read-only connection (`store/reader.rs`), not `AppState::project` + `try_lock`, so a busy project still answers with its rows. Blocking work runs on detached threads, at most one per project, under one 2 s deadline per request.
+- **Older schema:** reading migrates an older database, as any command does (confirmed by the human 2026-11-23). The feed's watcher never migrates.
+- A cached project that moved, or whose database was replaced, is an `error` (`conflict`) asking to restart `ticket serve`.
+- `hello` carries `type` and waits for the watcher's baseline (up to 2 s). CLI table has a leading `Ticket` column. Under `--json`, unreadable projects are `projects[].error` only.
+- **`/q`:** `?q=CODE.qid`; an unreadable project keeps its last-read rows on screen and shows one line that opens on the message; the palette is commands only there.
+- Shared fixes that also reach the project inbox: a decision landing after you moved to another question no longer shows or advances there; an older query response never overwrites a newer one.
+- Known limits: a read-only connection can leave `-wal`/`-shm` beside an existing database; a lower-case project URL keeps separate drafts. Not tried in Safari, Firefox or on a phone.
+- Verified: `just check` (839 SPA tests, all Rust suites), embeddings leg, `just e2e` (196 passed, 4 skipped), perf leg (11).

@@ -23,7 +23,7 @@
   // question SSE events refresh the badge live.
   const open = useQuery<QuestionInboxData>(
     projectKey(projectCode, "/api/questions?status=open"),
-    () => questionsInbox(["open"]),
+    () => questionsInbox(projectCode, ["open"]),
   );
 
   $effect(() => {

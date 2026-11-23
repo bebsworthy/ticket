@@ -52,7 +52,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(page.getByTestId("board")).toBeVisible();
     const select = page.getByTestId("project-switcher");
     await expect(select).toHaveValue("SHL");
-    await expect(select.locator("option")).toHaveText(["SHL"]);
+    await expect(select.locator("option")).toHaveText(["SHL", "All questions"]);
     // No visible "Project" label; the select keeps its accessible name.
     // The "Project" label is screen-reader-only now (a 1px clipped box).
     const label = await page.getByTestId("project-switcher-label").boundingBox();

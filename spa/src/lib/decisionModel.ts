@@ -43,6 +43,8 @@ export interface DecisionActions {
 /** What `ondecided` reports: the decision that just landed, with the
  * snapshots undo needs. `label` names it for the toast. */
 export interface DecisionRecord {
+  /** The question's project (TCK-st5d): an undo may run from another one. */
+  project: string;
   qid: string;
   ticket: string;
   kind: "decide" | "answer" | "clarify";

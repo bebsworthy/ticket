@@ -251,10 +251,21 @@ discover a new gotcha, add it here under its area.
 - Every project-scoped SPA query key goes through `projectKey(code, path)`
   (`spa/src/state/queries.svelte.ts`); a key that bypasses it passes
   cold-load tests and shows another project's rows after a warm switch.
+- The global routes `/api/questions` and `/api/events` are spelled like
+  project-relative paths: fetch them with `globalRequest`, and never key
+  them with `projectKey`.
+- A qid names a question only inside its project (legacy ids repeat across
+  projects). Anything that outlives one project's page (drafts, seen stamps,
+  undo, selection, `data-qid` lookups) is keyed by `questionKey(project,
+  qid)` (`lib/questionKey.ts`) and writes with an explicit project code,
+  never with the active route's.
 - A hand-written HTTP client must send `Host: 127.0.0.1` (`server/guard.rs`
   refuses a request without one). Vite's string proxy shorthand
   (`'/api': 'http://…'`) implies `changeOrigin: true`, which rewrites `Host`
   but not `Origin`, so every write through it is a 403: keep the object form.
+- Never open a project's database file outside SQLite in a process that
+  has it open (`File::open`, `fs::copy`): closing any descriptor on it drops
+  all of the process's POSIX locks on it. `fs::metadata` is fine.
 - When a view is stale because the server announced nothing, extend the
   server's watcher fingerprints rather than adding client polling.
 - Copy is sentence case; buttons use `.tk-btn` plus one variant

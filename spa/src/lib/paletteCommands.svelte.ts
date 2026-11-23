@@ -37,11 +37,12 @@ export interface PaletteCommandData {
   themes?: ThemeRow[];
 }
 
-/** The rows visible at the CURRENT route for `projectCode`. `projects` /
+/** The rows visible at the CURRENT route for `projectCode` (null on the
+ * cross-project inbox: no project to act in, TCK-st5d). `projects` /
  * `themes` are the (possibly still-empty) cache contents: dynamic rows
  * simply appear when the data lands. */
 export function buildPaletteCommands(
-  projectCode: string,
+  projectCode: string | null,
   data: PaletteCommandData,
 ): PaletteCommand[] {
   // Defensive over the cache: an entry mid-fetch (or a mocked server that
@@ -50,7 +51,7 @@ export function buildPaletteCommands(
   const themes: ThemeRow[] = Array.isArray(data.themes) ? data.themes : [];
   const detail = router.route.name === "detail" ? router.route : null;
 
-  const commands: PaletteCommand[] = [
+  const inProject: PaletteCommand[] = projectCode === null ? [] : [
     {
       id: "cmd-board",
       label: "Go to board",
@@ -85,6 +86,16 @@ export function buildPaletteCommands(
         requestNewTicket();
       },
     },
+    {
+      id: "cmd-all-questions",
+      label: "All questions",
+      hint: "every project",
+      scope: "global",
+      run: () => router.go("/q"),
+    },
+  ];
+  const commands: PaletteCommand[] = [
+    ...inProject,
     {
       id: "cmd-help",
       label: "Keyboard shortcuts",

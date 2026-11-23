@@ -25,6 +25,7 @@ ticket project list
 ticket project show
 ticket project register
 ticket project unregister
+ticket project questions
 ticket task new
 ticket task <ID>
 ticket task <ID> update

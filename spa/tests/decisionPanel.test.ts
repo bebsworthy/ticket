@@ -132,6 +132,7 @@ describe("DecisionPanel: an open question", () => {
     expect(actions.approve).toHaveBeenCalledWith(1);
     expect(actions.answer).not.toHaveBeenCalled();
     expect(ondecided.mock.calls[0]![0]).toEqual({
+      project: "TCK",
       qid: "q-1",
       ticket: "TCK-0001",
       kind: "decide",
@@ -403,7 +404,8 @@ describe("DecisionPanel: layout, links and keys", () => {
 });
 
 describe("UndoToast", () => {
-  const offer = (qid: string) => ({
+  const offer = (qid: string, project = "TCK") => ({
+    project,
     qid,
     ticket: "TCK-0001",
     multiple: false,
@@ -426,7 +428,7 @@ describe("UndoToast", () => {
     expect($(harness.target, "undo-toast")?.getAttribute("role")).toBe("status");
     expect($(harness.target, "undo-message")?.textContent).toBe("Decided “LFU” on TCK-0001");
     ($(harness.target, "undo-run") as HTMLButtonElement).click();
-    await settled(() => expect(onundone).toHaveBeenCalledWith("q-1"));
+    await settled(() => expect(onundone).toHaveBeenCalledWith(offer("q-1")));
     const call = api.calls.find((c) => c.method === "DELETE")!;
     expect(call.path).toBe("/api/tasks/TCK-0001/questions/q-1/approve");
     expect($(harness.target, "undo-toast")).toBeNull();

@@ -4,6 +4,9 @@
 // extension -> index.html, `no-cache`).
 //
 //   /                     -> root (project picker / redirect to primary)
+//   /q                    -> every project's questions inbox (TCK-st5d; a
+//                            shortcode has at least two characters, so no
+//                            project is ever called `q`)
 //   /:code                -> board
 //   /:code/t/:id          -> ticket detail
 //   /:code/themes         -> themes
@@ -24,6 +27,7 @@ import { jumpIdFor } from "./paletteJump.ts";
 
 export type Route =
   | { name: "root" }
+  | { name: "inbox" }
   | { name: "board"; code: string }
   | { name: "detail"; code: string; id: string }
   | { name: "themes"; code: string }
@@ -62,6 +66,9 @@ export function parseRoute(pathname: string): Route {
   const parts = pathname.split("/").filter((piece) => piece.length > 0);
   if (parts.length === 0) return { name: "root" };
   const code = safeDecode(parts[0] as string);
+  if (code === "q") {
+    return parts.length === 1 ? { name: "inbox" } : { name: "notfound", path: pathname, code: null };
+  }
   if (parts.length === 1) return { name: "board", code };
   const second = safeDecode(parts[1] as string);
   if (second === "themes" && parts.length === 2) return { name: "themes", code };

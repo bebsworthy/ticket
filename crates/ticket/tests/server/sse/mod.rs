@@ -1,5 +1,6 @@
 //! TCK-0021 end-to-end tests for the SSE change feed
-//! (`GET /api/projects/{CODE}/events`) through the real server binary,
+//! (`GET /api/projects/{CODE}/events`; `global`: TCK-st5d's cross-project
+//! `GET /api/events`) through the real server binary,
 //! read by the recorder client in `common/sse.rs`: `hello`, identity
 //! events for API (direct) and CLI-subprocess (watcher-synthetic)
 //! writes — including comment/question MUTATIONS (the per-ticket child
@@ -22,6 +23,7 @@ mod contract;
 mod dedupe;
 mod external;
 mod git;
+mod global;
 mod resume;
 
 pub(crate) use std::path::{Path, PathBuf};

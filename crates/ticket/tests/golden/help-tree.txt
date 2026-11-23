@@ -38,6 +38,7 @@ Commands:
   show        Show the resolved project: config + counts
   register    Register the current project (re-register on a fresh machine)
   unregister  Remove a project from the registry (files on disk untouched)
+  questions   List the questions of every registered project (works outside any project)
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -91,6 +92,18 @@ Arguments:
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket project questions --help =====
+List the questions of every registered project (works outside any project)
+
+Usage: ticket project questions [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --status <open>   Only questions in this state (open|answered|resolved)
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
   -h, --help            Print help
   -V, --version         Print version

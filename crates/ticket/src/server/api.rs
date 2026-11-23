@@ -76,19 +76,23 @@ const API_MOUNT: &str = "/api";
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
 /// The `/api` router (SPEC §7 "Routes and project selection", TCK-nmah):
-/// two global routes, and every project-scoped route nested under
-/// `/projects/{code}` ([`project_router`]). Nothing outside that prefix
-/// touches a project's store; there is no default project.
+/// the global routes, and every project-scoped route nested under
+/// `/projects/{code}` ([`project_router`]). The global routes only read:
+/// the cross-project pair (TCK-st5d) looks at every project through
+/// read-only connections of its own, never through a served handle. There
+/// is no default project.
 pub fn api_router() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/health", axum::routing::get(health))
         .route("/projects", axum::routing::get(projects_list))
+        .route("/questions", axum::routing::get(questions_all))
+        .route("/events", axum::routing::get(super::feed::endpoint))
         .nest("/projects/{code}", project_router())
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }
 
-/// The project-scoped route table (TCK-0020's, minus the two global
+/// The project-scoped route table (TCK-0020's, minus the global
 /// routes), mounted at `/api/projects/{code}`. Every handler takes the
 /// project through [`ProjectPath`]; its own path params follow `code`
 /// positionally (the leading `_` in each `Path` tuple).
@@ -1736,6 +1740,27 @@ async fn questions_inbox(ProjectPath(project): ProjectPath, request: Request) ->
         questions::list_project_with(resolved, &raw)
     })
     .await
+}
+
+/// `GET /api/questions?status=open|answered|resolved` — global (TCK-st5d):
+/// the questions and the counts of every project in one answer, a project
+/// that cannot be read as its own `error` ([`super::inbox`]). Same query as
+/// [`questions_inbox`], checked before any project is looked at.
+async fn questions_all(State(state): State<AppState>, request: Request) -> Response {
+    let statuses = parse_query(request.uri()).and_then(|query| {
+        query.known(&["status"])?;
+        let raw = query.many("status");
+        let raw: Vec<&str> = raw.iter().map(String::as_str).collect();
+        questions::inbox::statuses(&raw)
+    });
+    let read = match statuses {
+        Ok(statuses) => super::inbox::read(&state, statuses).await,
+        Err(err) => Err(err),
+    };
+    match read {
+        Ok(inbox) => json_response(StatusCode::OK, envelope::success_json(&inbox.data())),
+        Err(err) => error_response(err),
+    }
 }
 
 // --- links --------------------------------------------------------------------------

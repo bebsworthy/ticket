@@ -3,9 +3,9 @@ id: TCK-st5d
 
 title: 'Cross-project questions inbox — answer every agent from one place'
 
-status: todo
-closed:
-status_changed: 2026-11-23T09:32:42Z
+status: done
+closed: 2026-11-23T11:45:21Z
+status_changed: 2026-11-23T11:45:21Z
 
 theme: web-ui
 
@@ -19,7 +19,9 @@ related: [TCK-ej25]
 
 parent:
 
-rank: 196608
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

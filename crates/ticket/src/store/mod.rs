@@ -18,6 +18,7 @@ mod mirror_state;
 mod parents;
 mod plan;
 pub mod rank;
+mod reader;
 mod schema;
 mod seeds;
 #[doc(hidden)]
@@ -60,8 +61,10 @@ pub use mirror_state::{GenerationRecord, PriorGeneration};
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
 pub use plan::{DroppedClaim, PlanStreamRow, PlanStreamSpec};
 pub use questions::{
-    EditedQuestion, NewAssetFile, NewQuestion, ProjectQuestion, QuestionFilter, QuestionView,
+    EditedQuestion, InboxCounts, NewAssetFile, NewQuestion, ProjectQuestion, QuestionFilter,
+    QuestionView,
 };
+pub use reader::{ChangeProbe, FileId};
 pub(crate) use seeds::DEFAULT_THEMES;
 pub use themes::{
     derive_theme_slug, validate_new_theme, validate_theme_patch, NewTheme, ThemePatch, ThemeUsage,
@@ -177,13 +180,18 @@ impl Store {
     pub fn open(project_root: impl AsRef<Path>) -> Result<Store, TicketError> {
         let mut conn = connect(project_root.as_ref())?;
         schema::migrate(&mut conn)?;
-        Ok(Store {
+        Ok(Store::over(conn))
+    }
+
+    /// A handle over an open, migrated connection.
+    fn over(conn: Connection) -> Store {
+        Store {
             conn,
             id_seed: std::cell::Cell::new(None),
             discussion_seed: std::cell::Cell::new(None),
             actor: std::cell::RefCell::new(None),
             pending_meta: std::cell::RefCell::new(Vec::new()),
-        })
+        }
     }
 
     /// Deterministic ticket ids for tests (TCK-0128): every later

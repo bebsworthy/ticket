@@ -184,6 +184,11 @@ impl Fixture {
         self.ids.id(&format!("TCK-{n:04}"))
     }
 
+    /// The fixture's registry (it registers the one project).
+    pub fn registry(&self) -> Registry {
+        Registry::at(&self.registry_path).expect("registry load")
+    }
+
     /// A fresh resolved handle (a new SQLite connection) onto the fixture.
     pub fn resolved(&self) -> ResolvedProject {
         let registry = Registry::at(&self.registry_path).expect("registry load");

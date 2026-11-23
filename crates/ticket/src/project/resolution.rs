@@ -41,10 +41,10 @@ use serde_json::json;
 
 use crate::cli::CliContext;
 use crate::error::{ErrorKind, TicketError};
-use crate::project::config::{config_path, database_path, read_config};
+use crate::project::config::{config_path, database_path, read_config, ProjectConfig};
 use crate::project::registry::{summarize_entries, Registry};
 use crate::project::worktree::detect_linked_worktree;
-use crate::store::Store;
+use crate::store::{FileId, Store};
 
 /// The environment variable that opts out of the worktree redirect.
 pub const WORKTREE_ENV: &str = "TICKET_WORKTREE";
@@ -111,6 +111,25 @@ impl ResolvedProject {
         let actor = self.actor()?;
         self.store.set_actor(actor.clone());
         Ok(actor)
+    }
+}
+
+/// Where a project and its database are right now: what tells a handle
+/// opened earlier from the project a path names today.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    /// The canonical root; as given when it cannot be resolved.
+    root: PathBuf,
+    /// `None` when there is no database file.
+    database: Option<FileId>,
+}
+
+impl Location {
+    pub fn of(root: &std::path::Path) -> Location {
+        Location {
+            root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+            database: FileId::of(&database_path(root)),
+        }
     }
 }
 
@@ -366,9 +385,22 @@ fn resolve_by_code(code: &str, registry: &Registry) -> Result<ProjectIdentity, T
             "registered": registry.entries(),
         }))
     })?;
-    // Registry says the project lives here — the config must back that up
-    // (fresh-machine / moved-project guard: the error points at the
-    // registry repair commands rather than a generic "not found").
+    let config = backing_config(entry)?;
+    Ok(ProjectIdentity {
+        shortcode: entry.shortcode.clone(),
+        root: entry.path.clone(),
+        task_dir: config.absolute_task_dir(&entry.path),
+        via_worktree: None,
+    })
+}
+
+/// The project config behind a registry entry: the registry says the
+/// project lives there, and its own config must back that up
+/// (fresh-machine / moved-project guard: the error points at the registry
+/// repair commands rather than a generic "not found").
+pub(crate) fn backing_config(
+    entry: &crate::project::registry::RegistryEntry,
+) -> Result<ProjectConfig, TicketError> {
     let config = match read_config(&entry.path) {
         Ok(Some(config)) => config,
         Ok(None) => return Err(not_registered_config_error(entry)),
@@ -388,12 +420,7 @@ fn resolve_by_code(code: &str, registry: &Registry) -> Result<ProjectIdentity, T
             ),
         ));
     }
-    Ok(ProjectIdentity {
-        shortcode: entry.shortcode.clone(),
-        root: entry.path.clone(),
-        task_dir: config.absolute_task_dir(&entry.path),
-        via_worktree: None,
-    })
+    Ok(config)
 }
 
 /// "registry exists, config missing" — points at `project register`

@@ -1,4 +1,5 @@
-// The SSE hook (TCK-0023 client half of the TCK-0021 contract).
+// The SSE hook (TCK-0023 client half of the TCK-0021 contract): the
+// per-project feed, and the global one behind `/q` (`GlobalFeed`, TCK-st5d).
 //
 // Wire contract (server/events.rs): `text/event-stream` with named events
 // `hello | task | comment | question | theme | link | asset | plan | sync | gap`, each
@@ -45,7 +46,7 @@
 // change another card's badge (its open-blocker count, TCK-0093).
 
 import { projectApiPath } from "../api/envelope.ts";
-import { invalidate, refetchVisible } from "../state/queries.svelte.ts";
+import { invalidate, invalidateProject, refetchVisible } from "../state/queries.svelte.ts";
 
 /** The board lists only (TCK-0097): `/api/tasks?…` keys plus the bare
  * `/api/tasks` key — not the `/api/tasks/<id>` families a plain prefix
@@ -125,28 +126,27 @@ export interface FeedOptions {
   pollMsDefault?: number;
   /** Stream retry delay after a failure (EventSource-like: seconds). */
   retryMs?: number;
-  /** Extra observer (tests); invalidation still runs. */
+  /** Extra project-feed observer (tests); invalidation still runs. */
   onEvent?: (event: SseEvent) => void;
 }
 
 const DEFAULT_POLL_MS = 10_000;
 const DEFAULT_RETRY_MS = 3_000;
 
-/** One project's change feed connection + fallback lifecycle. */
-export class ProjectFeed {
+/** One SSE connection + its fallback lifecycle, shared by the project feed
+ * and the global one: retry, the paused banner, polling, hidden tabs. */
+abstract class EventFeed<Frame extends { type: string }> {
   connected = $state(false);
   /** The "live updates paused" banner state (fallback polling active). */
   paused = $state(false);
-  /** The last sync event's summary (App banner), null until one arrives. */
-  syncNotice = $state<SyncNotice | null>(null);
 
   private pollMs: number;
   private readonly retryMs: number;
   private readonly fetchImpl: typeof fetch;
-  private readonly onEvent?: (event: SseEvent) => void;
 
-  private code: string | null = null;
-  private lastEventId: string | null = null;
+  /** The stream being followed (null = stopped). */
+  private url: string | null = null;
+  protected lastEventId: string | null = null;
   private aborted = false;
   private controller: AbortController | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -154,44 +154,31 @@ export class ProjectFeed {
   /** Released while hidden (TCK-0114); the visibility handler resumes it. */
   private suspended = false;
   /** Events may have been missed with no id to replay from: refetch on hello. */
-  private refetchOnHello = false;
+  protected refetchOnHello = false;
   private readonly onVisibility = (): void => this.visibilityChanged();
-  // Live-view observers (TCK-0025: the editor's external-change etiquette
-  // needs the raw identity events for the open ticket, which invalidation
-  // alone cannot distinguish from the view's own writes). Invalidation
-  // still runs for every listener.
-  private readonly listeners = new Set<(event: SseEvent) => void>();
-
-  /** Observe this feed's events; the return value unsubscribes. */
-  subscribe(listener: (event: SseEvent) => void): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  private notify(event: SseEvent): void {
-    for (const listener of this.listeners) listener(event);
-  }
 
   constructor(options: FeedOptions = {}) {
     // `fetch.bind(window)`: the detached native called as
-    // `this.fetchImpl(...)` passes the ProjectFeed instance as `this` —
+    // `this.fetchImpl(...)` passes the feed instance as `this` —
     // an "Illegal invocation" TypeError in real browsers (jsdom's fetch
     // is not this-sensitive, which is why only e2e caught it — a
     // TCK-0023 latent bug, fixed here and logged).
     this.fetchImpl = options.fetchImpl ?? fetch.bind(window);
     this.pollMs = options.pollMsDefault ?? DEFAULT_POLL_MS;
     this.retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
-    this.onEvent = options.onEvent;
   }
 
-  /** Subscribe to `code`'s feed (switching projects restarts the stream). */
-  start(code: string): void {
-    if (this.code === code && !this.aborted) return;
+  /** A `hello` arrived (the banner is already cleared). */
+  protected abstract hello(event: Frame): void;
+  /** Any other event. */
+  protected abstract event(event: Frame): void;
+
+  /** Follow `url` (another url restarts the stream). */
+  protected open(url: string): void {
+    if (this.url === url && !this.aborted) return;
     this.stopStream();
     this.aborted = false;
-    this.code = code;
+    this.url = url;
     this.lastEventId = null;
     this.refetchOnHello = false;
     document.addEventListener("visibilitychange", this.onVisibility);
@@ -210,14 +197,14 @@ export class ProjectFeed {
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.aborted = true;
     this.suspended = false;
-    this.code = null;
+    this.url = null;
     this.connected = false;
     this.paused = false;
   }
 
   /** Hide -> release the connection; show -> resume after `lastEventId`. */
   private visibilityChanged(): void {
-    if (this.code === null || this.aborted) return;
+    if (this.url === null || this.aborted) return;
     if (document.hidden) {
       if (this.suspended) return;
       this.suspended = true;
@@ -241,17 +228,14 @@ export class ProjectFeed {
   }
 
   private async connect(): Promise<void> {
-    const code = this.code;
-    if (code === null || this.aborted) return;
+    const url = this.url;
+    if (url === null || this.aborted) return;
     const controller = new AbortController();
     this.controller = controller;
     const headers: Record<string, string> = {};
     if (this.lastEventId !== null) headers["Last-Event-ID"] = this.lastEventId;
     try {
-      const response = await this.fetchImpl(projectApiPath("/api/events", code), {
-        headers,
-        signal: controller.signal,
-      });
+      const response = await this.fetchImpl(url, { headers, signal: controller.signal });
       if (!response.ok || !response.body) throw new Error(`events stream unavailable (${response.status})`);
       this.connected = true;
       const parser = createSseParser((frame) => this.handleFrame(frame));
@@ -298,32 +282,75 @@ export class ProjectFeed {
 
   private handleFrame(frame: RawFrame): void {
     if (frame.id) this.lastEventId = frame.id;
-    let parsed: SseEvent | null = null;
+    let parsed: Frame | null = null;
     try {
-      parsed = JSON.parse(frame.data) as SseEvent;
+      parsed = JSON.parse(frame.data) as Frame;
     } catch {
       return; // A malformed frame never kills the stream.
     }
     if (parsed.type === "hello") {
       // A live hello (re)confirms the stream: clear the fallback banner.
-      this.pollMs = parsed.fallback?.poll_ms ?? this.pollMs;
+      this.pollMs = (parsed as { fallback?: { poll_ms?: number } }).fallback?.poll_ms ?? this.pollMs;
       this.paused = false;
       this.stopPolling();
-      if (this.refetchOnHello) {
-        this.refetchOnHello = false;
-        refetchVisible();
-      }
-      this.onEvent?.(parsed);
-      this.notify(parsed);
+      this.hello(parsed);
       return;
     }
-    this.onEvent?.(parsed);
-    this.notify(parsed);
-    if (parsed.type === "gap") {
+    this.event(parsed);
+  }
+}
+
+/** One project's change feed. */
+export class ProjectFeed extends EventFeed<SseEvent> {
+  /** The last sync event's summary (App banner), null until one arrives. */
+  syncNotice = $state<SyncNotice | null>(null);
+
+  private readonly onEvent?: (event: SseEvent) => void;
+  // Live-view observers (TCK-0025: the editor's external-change etiquette
+  // needs the raw identity events for the open ticket, which invalidation
+  // alone cannot distinguish from the view's own writes). Invalidation
+  // still runs for every listener.
+  private readonly listeners = new Set<(event: SseEvent) => void>();
+
+  constructor(options: FeedOptions = {}) {
+    super(options);
+    this.onEvent = options.onEvent;
+  }
+
+  /** Subscribe to `code`'s feed (switching projects restarts the stream). */
+  start(code: string): void {
+    this.open(projectApiPath("/api/events", code));
+  }
+
+  /** Observe this feed's events; the return value unsubscribes. */
+  subscribe(listener: (event: SseEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(event: SseEvent): void {
+    this.onEvent?.(event);
+    for (const listener of this.listeners) listener(event);
+  }
+
+  protected hello(event: SseEvent): void {
+    if (this.refetchOnHello) {
+      this.refetchOnHello = false;
+      refetchVisible();
+    }
+    this.notify(event);
+  }
+
+  protected event(event: SseEvent): void {
+    this.notify(event);
+    if (event.type === "hello") return;
+    if (event.type === "gap") {
       refetchVisible();
       return;
     }
-    this.applyInvalidation(parsed);
+    this.applyInvalidation(event);
   }
 
   /** The journal's invalidation map (see module docs). */
@@ -390,5 +417,72 @@ export class ProjectFeed {
         refetchVisible();
         break;
     }
+  }
+}
+
+/** A frame of the global feed, `GET /api/events` (TCK-st5d). */
+export type GlobalEvent =
+  | { type: "hello"; fallback?: { poll_ms: number } }
+  | { type: "project"; project: string; kind?: string }
+  | { type: "projects"; kind?: string }
+  | GapEvent;
+
+/**
+ * Every project's change feed (TCK-st5d), open on `/q` only. It says which
+ * project changed, not what, and its events carry no ids: nothing replays,
+ * so every `hello` refetches. While it is open no project feed is, so a
+ * `project` event also drops what the cache holds of that project, and a
+ * gap or a reconnect drops everything not on screen.
+ */
+export class GlobalFeed extends EventFeed<GlobalEvent> {
+  private greeted = false;
+  /** One questions refetch in flight, at most one more behind it. */
+  private refetching = false;
+  private again = false;
+
+  start(): void {
+    this.open("/api/events");
+  }
+
+  override stop(): void {
+    super.stop();
+    this.greeted = false;
+    this.again = false;
+  }
+
+  protected hello(): void {
+    if (this.greeted) invalidate("");
+    else refetchVisible(true);
+    this.greeted = true;
+  }
+
+  protected event(event: GlobalEvent): void {
+    switch (event.type) {
+      case "gap":
+        invalidate("");
+        break;
+      case "project":
+        invalidateProject(event.project);
+        this.refetchQuestions();
+        break;
+      case "projects":
+        invalidate("/api/projects");
+        this.refetchQuestions();
+        break;
+    }
+  }
+
+  private refetchQuestions(): void {
+    if (this.refetching) {
+      this.again = true;
+      return;
+    }
+    this.refetching = true;
+    void invalidate("/api/questions").then(() => {
+      this.refetching = false;
+      if (!this.again) return;
+      this.again = false;
+      this.refetchQuestions();
+    });
   }
 }

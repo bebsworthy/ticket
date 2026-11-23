@@ -390,10 +390,10 @@ describe("App route smoke (jsdom)", () => {
     const select = await waitForCount(
       '[data-testid="project-switcher"]',
       "option",
-      2,
+      3,
     );
     const options = [...select.querySelectorAll("option")].map((o) => o.getAttribute("value"));
-    expect(options).toEqual(["TCK", "ALP"]);
+    expect(options).toEqual(["TCK", "ALP", "q"]); // TCK-st5d: `All questions` is last
     expect((select as HTMLSelectElement).value).toBe("TCK");
   });
 
@@ -804,9 +804,9 @@ describe("App route smoke (jsdom)", () => {
   it("TCK-0100: the switcher shows a served project that isn't in the registry (never blank)", async () => {
     await goto("/ZED");
     const target = mountApp();
-    const select = await waitForCount('[data-testid="project-switcher"]', "option", 3);
+    const select = await waitForCount('[data-testid="project-switcher"]', "option", 4);
     const options = [...select.querySelectorAll("option")].map((o) => o.getAttribute("value"));
-    expect(options).toEqual(["ZED", "TCK", "ALP"]);
+    expect(options).toEqual(["ZED", "TCK", "ALP", "q"]);
     expect((select as HTMLSelectElement).value).toBe("ZED");
     // No visible "Project" label — the accessible name stays.
     expect(target.querySelector(".switcher")?.textContent?.trim()).toMatch(/^Project/);

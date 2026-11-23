@@ -38,5 +38,5 @@ export function useTicketAssets(
   id: string,
   code: string | null = getActiveProject(),
 ): QueryEntry<{ assets: AssetRow[] }> {
-  return useQuery(projectKey(code, `/api/tasks/${id}/assets`), () => assetList(id));
+  return useQuery(projectKey(code, `/api/tasks/${id}/assets`), () => assetList(id, code));
 }

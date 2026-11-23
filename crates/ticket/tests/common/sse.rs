@@ -87,13 +87,18 @@ impl SseClient {
     /// [`SseClient::connect`] on project `code`'s feed
     /// (`/api/projects/{code}/events`, TCK-nmah).
     pub fn connect_to(port: u16, code: &str, extra_headers: &[(&str, &str)]) -> SseClient {
+        let path = format!("/api/projects/{code}/events");
+        SseClient::connect_path(port, &path, extra_headers)
+    }
+
+    /// [`SseClient::connect`] on any feed's path.
+    pub fn connect_path(port: u16, path: &str, extra_headers: &[(&str, &str)]) -> SseClient {
         let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .expect("read timeout");
         let mut writer = stream.try_clone().expect("clone for writing");
-        let mut request =
-            format!("GET /api/projects/{code}/events HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        let mut request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
         for (name, value) in extra_headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }

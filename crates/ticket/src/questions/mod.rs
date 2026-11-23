@@ -51,6 +51,7 @@ use crate::store::{
 use crate::task::drift_warnings;
 
 mod images;
+pub mod inbox;
 pub(crate) mod markdown;
 
 // --- CLI wrappers (env + stdin) --------------------------------------------------
@@ -687,26 +688,16 @@ pub fn list_with(
     ))
 }
 
-/// The project-wide question list core — `GET /api/questions` (TCK-0027's
-/// inbox; API-only, no CLI command rides it yet). `statuses` are the RAW
-/// `status` query values: an EMPTY slice is the CLI default `open`, and
-/// each value runs the shared `--status` parse so an invalid value's
-/// error is byte-identical to `question list`'s. Rows join the SPEC §4.3
+/// The project-wide question list core — `GET /api/projects/{code}/questions`
+/// (TCK-0027's inbox; API-only — the cross-project list, [`inbox`], has the
+/// CLI command). `statuses` are the RAW `status` query values
+/// ([`parse_statuses`]). Rows join the SPEC §4.3
 /// view with `ticket` + `ticket_title`, id-ascending (oldest first).
 pub fn list_project_with(
     resolved: &mut ResolvedProject,
     statuses: &[&str],
 ) -> Result<Output, TicketError> {
-    const DEFAULT: [&str; 1] = ["open"];
-    let raw: &[&str] = if statuses.is_empty() {
-        &DEFAULT
-    } else {
-        statuses
-    };
-    let mut parsed: Vec<&'static str> = Vec::with_capacity(raw.len());
-    for value in raw {
-        parsed.push(parse_status(Some(value))?);
-    }
+    let parsed = parse_statuses(statuses)?;
     let rows = resolved.store.list_questions_project(&parsed)?;
     let body = if rows.is_empty() {
         "_None._".to_string()
@@ -1378,6 +1369,16 @@ fn parse_status(status: Option<&str>) -> Result<&'static str, TicketError> {
             "valid": ["open", "answered", "resolved"],
         }))),
     }
+}
+
+/// A repeatable status filter: an empty slice is the CLI default `open`,
+/// and every value runs the shared `--status` parse, so an invalid one's
+/// error is byte-identical to `question list`'s.
+fn parse_statuses(raw: &[&str]) -> Result<Vec<&'static str>, TicketError> {
+    if raw.is_empty() {
+        return Ok(vec![parse_status(None)?]);
+    }
+    raw.iter().map(|value| parse_status(Some(value))).collect()
 }
 
 /// The ticket's open-question count after a batch (the summary line's

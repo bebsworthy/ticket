@@ -1202,6 +1202,63 @@ fn rich_question_list_is_pinned() {
     check_or_bless("question-list-rich.md", &rendered);
 }
 
+/// `project questions` (TCK-st5d): a section per project that has any, the
+/// `question list` table with the ticket id in front. The markers are pinned
+/// by question-list-rich.md / question-list-clarify.md.
+#[test]
+fn project_questions_are_pinned() {
+    let fx = Fixture::new();
+    let mut registry = fx.registry();
+    let home = tempfile::tempdir().expect("home");
+    let mut init = |code: &str| {
+        let root = tempfile::tempdir().expect("project");
+        ticket::project::commands::init_with(
+            code,
+            root.path().to_str(),
+            None,
+            false,
+            home.path(),
+            home.path(),
+            &mut registry,
+        )
+        .expect("init");
+        root
+    };
+    let _quiet = init("NONE");
+    let kite = init("KITE");
+    let store = ticket::store::Store::open(kite.path())
+        .expect("open")
+        .with_id_seed(7);
+    let ticket = store
+        .create_ticket(
+            "KITE",
+            ticket::store::NewTicket {
+                title: "Second project".into(),
+                status: ticket::model::TicketStatus::Todo,
+                theme: None,
+                release: None,
+            },
+        )
+        .expect("ticket");
+    store
+        .add_questions(
+            &ticket.id,
+            &[ticket::store::NewQuestion::plain(
+                "Which first?",
+                &["A", "B"],
+            )],
+        )
+        .expect("question");
+    let list =
+        |status| ticket::questions::inbox::list_with(&fx.registry(), status, false).expect("list");
+    let out = list(None);
+    assert!(out.advisories.is_empty(), "{:?}", out.advisories);
+    check_or_bless("project-questions.md", &out.markdown);
+    let resolved = list(Some("resolved")).markdown;
+    assert!(resolved.starts_with("## Resolved questions · TCK\n\n| Ticket | ID |"));
+    assert!(!resolved.contains("KITE"), "{resolved}");
+}
+
 /// The counts line marks a blocking open question `q-… blocking`.
 #[test]
 fn show_with_a_blocking_question_is_pinned() {

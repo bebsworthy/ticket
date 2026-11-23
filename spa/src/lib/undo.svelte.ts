@@ -5,7 +5,8 @@
 // question API (a clarify is undone by withdrawing it). A failure (the
 // question was resolved meanwhile, …) shows the server's message verbatim
 // in the toast. The host mounts UndoToast once per screen and routes `u`
-// to `run` while an offer stands.
+// to `run` while an offer stands. The offer names its project (TCK-st5d),
+// so it writes there whatever project's page is open by then.
 
 import {
   questionAnswer,
@@ -20,7 +21,7 @@ import { planWrites, runPlan, type DecisionRecord } from "./decisionModel.ts";
 
 export const UNDO_MS = 8000;
 
-export type UndoOffer = Pick<DecisionRecord, "qid" | "ticket" | "multiple" | "before" | "after" | "label"> & {
+export type UndoOffer = Pick<DecisionRecord, "project" | "qid" | "ticket" | "multiple" | "before" | "after" | "label"> & {
   kind?: DecisionRecord["kind"];
 };
 
@@ -48,25 +49,25 @@ class UndoStore {
     this.pending = false;
   }
 
-  /** Undo the standing offer. Resolves to its qid once the inverse plan
-   * landed, or null (no offer, already running, or it failed). */
-  async run(): Promise<string | null> {
+  /** Undo the standing offer. Resolves to it once the inverse plan landed,
+   * or null (no offer, already running, or it failed). */
+  async run(): Promise<UndoOffer | null> {
     const offer = this.current;
     if (offer === null || this.pending) return null;
     this.#clear();
     this.pending = true;
     this.error = null;
-    const { ticket, qid } = offer;
+    const { project, ticket, qid } = offer;
     let failure: Error | undefined;
     try {
       if (offer.kind === "clarify") {
-        await questionUnclarify(ticket, qid);
+        await questionUnclarify(project, ticket, qid);
       } else {
         const result = await runPlan(planWrites(offer.after, offer.before, offer.multiple), {
-          approve: (n) => questionApprove(ticket, qid, n),
-          unapprove: (n) => questionUnapprove(ticket, qid, n),
-          answer: (text) => questionAnswer(ticket, qid, text),
-          unanswer: () => questionUnanswer(ticket, qid),
+          approve: (n) => questionApprove(project, ticket, qid, n),
+          unapprove: (n) => questionUnapprove(project, ticket, qid, n),
+          answer: (text) => questionAnswer(project, ticket, qid, text),
+          unanswer: () => questionUnanswer(project, ticket, qid),
         });
         failure = result.error;
       }
@@ -76,7 +77,7 @@ class UndoStore {
     }
     invalidate("/api/questions");
     invalidate(`/api/tasks/${ticket}`);
-    if (this.current !== offer) return failure ? null : qid; // replaced meanwhile
+    if (this.current !== offer) return failure ? null : offer; // replaced meanwhile
     this.pending = false;
     if (failure) {
       this.error = failure.message;
@@ -84,7 +85,7 @@ class UndoStore {
       return null;
     }
     this.current = null;
-    return qid;
+    return offer;
   }
 
   #arm(): void {

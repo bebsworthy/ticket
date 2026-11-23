@@ -56,7 +56,7 @@
   } from "../lib/questionWalk.ts";
   import { pageKey } from "../lib/inboxKeys.ts";
   import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
-  import { undo } from "../lib/undo.svelte.ts";
+  import { undo, type UndoOffer } from "../lib/undo.svelte.ts";
   import { assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
@@ -75,7 +75,7 @@
 
   const inbox = useQuery<QuestionInboxData>(
     projectKey(projectCode, "/api/questions?status=open&status=answered"),
-    () => questionsInbox(["open", "answered"]),
+    () => questionsInbox(projectCode, ["open", "answered"]),
   );
   $effect(() => {
     inbox.mounted = true;
@@ -96,7 +96,7 @@
     untrack(() => {
       if (resolvedLoading) return;
       resolvedLoading = true;
-      questionsInbox(["resolved"])
+      questionsInbox(projectCode, ["resolved"])
         .then((data) => (resolvedRows = data.rows))
         .catch(() => (resolvedRows = []))
         .finally(() => (resolvedLoading = false));
@@ -258,12 +258,12 @@
   }
 
   const actions: DecisionActions = {
-    approve: (n) => write(() => questionApprove(ticketOf(), target, n)),
-    unapprove: (n) => write(() => questionUnapprove(ticketOf(), target, n)),
-    answer: (text) => write(() => questionAnswer(ticketOf(), target, text)),
-    unanswer: () => write(() => questionUnanswer(ticketOf(), target)),
-    clarify: (note) => write(() => questionClarify(ticketOf(), target, note)),
-    unclarify: () => write(() => questionUnclarify(ticketOf(), target)),
+    approve: (n) => write(() => questionApprove(projectCode, ticketOf(), target, n)),
+    unapprove: (n) => write(() => questionUnapprove(projectCode, ticketOf(), target, n)),
+    answer: (text) => write(() => questionAnswer(projectCode, ticketOf(), target, text)),
+    unanswer: () => write(() => questionUnanswer(projectCode, ticketOf(), target)),
+    clarify: (note) => write(() => questionClarify(projectCode, ticketOf(), target, note)),
+    unclarify: () => write(() => questionUnclarify(projectCode, ticketOf(), target)),
   };
 
   let advanceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -298,10 +298,11 @@
     }, ADVANCE_MS);
   }
 
-  function restored(qidBack: string): void {
+  function restored(offer: UndoOffer): void {
+    if (offer.project !== projectCode) return; // decided in another project
     cancelAdvance();
-    if (qidBack === target) caughtUp = null;
-    else go(qidBack);
+    if (offer.qid === target) caughtUp = null;
+    else go(offer.qid);
   }
 
   const waitingCount = $derived(rows.filter(waitingOnAgent).length);
@@ -336,8 +337,8 @@
         openTicket();
         break;
       case "undo":
-        void undo.run().then((qidBack) => {
-          if (qidBack !== null) restored(qidBack);
+        void undo.run().then((offer) => {
+          if (offer !== null) restored(offer);
         });
         break;
       case "back":
@@ -361,7 +362,7 @@
   {:else if caughtUp !== null}
     <article class="doc caught" data-testid="qp-caught-up">
       <NothingToDecide
-        code={projectCode}
+        where={`in ${projectCode}`}
         waiting={waitingCount}
         onshowwaiting={() => router.go(`${inboxPath}?tab=waiting`)}
       >

@@ -412,3 +412,126 @@ fn killed_init_leaves_no_partial_config_and_a_rerun_recovers() {
         .code(0)
         .stdout(contains("TCK"));
 }
+
+// --- project questions (TCK-st5d) -----------------------------------------------
+
+/// A world project `code` in `dir` with one open question; its ticket id.
+fn with_question(world: &World, dir: &str, code: &str, question: &str) -> (PathBuf, String) {
+    let root = world.dir(dir);
+    world.cli(&root).run(["init", code]).ok();
+    let out = world.cli(&root).run(["task", "new", "T"]);
+    let id = out.ok().stdout.lines().next().expect("id line").to_string();
+    world
+        .cli(&root)
+        .stdin(format!("# {question}\n\n## Yes\n\n## No\n"))
+        .run(["task", &id, "question", "add"])
+        .ok();
+    (root, id)
+}
+
+/// From outside any project: a section per project that has questions, in
+/// registry order; `--status`; `_None._`; nothing written anywhere.
+#[test]
+fn project_questions_lists_every_project_from_anywhere() {
+    let world = World::new();
+    let none = world.cli(world.root()).run(["project", "questions"]);
+    assert_eq!(none.ok().stdout, "_None._\n");
+    let (kite, kite_id) = with_question(&world, "kite", "KITE", "Ship it?");
+    let quiet = world.dir("quiet");
+    world.cli(&quiet).run(["init", "QUI"]).ok();
+    let (alp, alp_id) = with_question(&world, "alp", "ALP", "Which way?");
+    let dumps = || {
+        (
+            common::api::dump_db_raw(&kite),
+            common::api::dump_db_raw(&alp),
+        )
+    };
+    let before = dumps();
+
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        let mut line = vec!["project", "questions"];
+        line.extend(args);
+        let out = world.cli(cwd).run(line);
+        out.ok();
+        assert_eq!(out.stderr, "");
+        out.stdout
+    };
+    let listed = run(world.root(), &[]);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines[0], "## Open questions · KITE");
+    assert_eq!(lines[2], "| Ticket | ID | Question | Suggestions |");
+    assert!(
+        lines[4].starts_with(&format!("| {kite_id} | q-")),
+        "{listed}"
+    );
+    assert!(
+        lines[4].ends_with(" | Ship it? | 2 (0 approved) |"),
+        "{listed}"
+    );
+    assert_eq!(lines[6], "## Open questions · ALP");
+    assert!(
+        lines[10].starts_with(&format!("| {alp_id} | q-")),
+        "{listed}"
+    );
+    assert_eq!(lines.len(), 11, "{listed}");
+    // Inside a project, and whatever `--project` says: the same list.
+    assert_eq!(run(&kite, &[]), listed);
+    assert_eq!(run(&kite, &["--project", "ALP"]), listed);
+    assert_eq!(run(world.root(), &["--status", "open"]), listed);
+    assert_eq!(run(world.root(), &["--status", "answered"]), "_None._\n");
+    assert_eq!(dumps(), before, "reading wrote nothing");
+}
+
+/// `--json` is the endpoint's `data`, an unreadable project its own error;
+/// in markdown it is a warning. Exit 0 either way.
+#[test]
+fn project_questions_reports_an_unreadable_project_and_goes_on() {
+    let world = World::new();
+    let (gone, _) = with_question(&world, "gone", "GONE", "Lost?");
+    let (_, id) = with_question(&world, "kite", "KITE", "Ship it?");
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let out = world.cli(world.root()).run(["project", "questions"]);
+    out.ok();
+    assert!(
+        out.stdout.starts_with("## Open questions · KITE\n"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stderr
+            .starts_with("warning: GONE: project GONE is registered at "),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.stderr.lines().count(), 1, "{}", out.stderr);
+
+    let out = world
+        .cli(world.root())
+        .run(["project", "questions", "--json"]);
+    out.ok();
+    assert_eq!(out.stderr, "");
+    let data = out.json()["data"].clone();
+    let keys: Vec<&String> = data.as_object().expect("object").keys().collect();
+    assert_eq!(keys, ["projects", "rows", "shown", "total"]);
+    let gone = &data["projects"][0];
+    assert_eq!(gone["shortcode"], "GONE");
+    assert_eq!(gone["open"], serde_json::Value::Null);
+    assert_eq!(gone["error"]["code"], "not-found");
+    assert_eq!(
+        data["projects"][1],
+        serde_json::json!({
+            "shortcode": "KITE", "open": 1, "doing": 0, "to_decide": 1, "error": null,
+        })
+    );
+    assert_eq!(data["rows"][0]["project"], "KITE");
+    assert_eq!(data["rows"][0]["ticket"], serde_json::json!(id));
+    assert_eq!(data["rows"][0]["status"], "open");
+
+    // The registry itself is not a project: without it there is no list.
+    std::fs::write(world.registry_path(), "not = [toml").unwrap();
+    let out = world.cli(world.root()).run(["project", "questions"]);
+    out.code(1);
+    assert!(out.stderr.contains("projects.toml"), "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+}

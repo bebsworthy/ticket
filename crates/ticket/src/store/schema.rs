@@ -515,16 +515,21 @@ fn backfill_v5(conn: &Connection) -> Result<(), TicketError> {
 pub(crate) fn migrate(conn: &mut Connection) -> Result<(), TicketError> {
     let current = apply_steps(conn, migrations())?;
     if current != STORAGE_SCHEMA_VERSION {
-        return Err(TicketError::new(
-            ErrorKind::Storage,
-            format!(
-                "database schema version ({current}) does not match this build's storage \
-                 schema version ({STORAGE_SCHEMA_VERSION}); the database was created by a \
-                 different release of ticket — run the matching binary before touching it"
-            ),
-        ));
+        return Err(version_mismatch(current));
     }
     Ok(())
+}
+
+/// A database at a schema version this build does not know.
+pub(crate) fn version_mismatch(current: u32) -> TicketError {
+    TicketError::new(
+        ErrorKind::Storage,
+        format!(
+            "database schema version ({current}) does not match this build's storage \
+             schema version ({STORAGE_SCHEMA_VERSION}); the database was created by a \
+             different release of ticket — run the matching binary before touching it"
+        ),
+    )
 }
 
 /// The migration loop behind [`migrate`], over any prefix of the chain (the

@@ -102,6 +102,21 @@ fn project_subcommands_parse() {
         panic!("expected project unregister");
     };
     assert_eq!(shortcode, "TCK");
+    // TCK-st5d: the cross-project questions list.
+    assert!(matches!(
+        parse(&["project", "questions"]).command,
+        Commands::Project {
+            command: ProjectCommand::Questions { status: None }
+        }
+    ));
+    let cli = parse(&["project", "questions", "--status", "answered"]);
+    let Commands::Project {
+        command: ProjectCommand::Questions { status },
+    } = &cli.command
+    else {
+        panic!("expected project questions");
+    };
+    assert_eq!(status.as_deref(), Some("answered"));
 }
 
 #[test]

@@ -886,6 +886,12 @@ fn domain_rows(t: &str, o: &str, d: &str, root: &Path) -> Vec<Row> {
         // projects / sync / init
         row("project show", &["project", "show", "--project", "NOPE"], "not-found", unknown_project),
         row(
+            "project questions",
+            &["project", "questions", "--status", "bogus"],
+            "invalid",
+            "invalid status \"bogus\": must be one of open|answered|resolved (open is the default)",
+        ),
+        row(
             "project unregister",
             &["project", "unregister", "NOPE"],
             "not-found",

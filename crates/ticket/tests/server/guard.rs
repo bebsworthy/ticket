@@ -27,6 +27,8 @@ const PATHS: &[&str] = &[
     "/api/projects/TCK",
     "/api/projects/TCK/tasks",
     "/api/projects/TCK/events",
+    "/api/questions",
+    "/api/events",
     "/api/nope",
     "/api",
 ];
@@ -98,6 +100,8 @@ fn look_alike_and_ambiguous_hosts_are_refused() {
         "/api/health",
         "/api/projects/TCK",
         "/api/projects/TCK/events",
+        "/api/questions",
+        "/api/events",
     ];
     for target in targets {
         for host in [
@@ -162,22 +166,30 @@ fn loopback_hosts_are_accepted_with_any_port() {
         let real = format!("{name}:{}", server.port);
         // 5173: the Vite dev proxy; an SSH forward picks any other.
         for host in [name, real.as_str(), &format!("{name}:5173")] {
-            for path in ["/", "/TCK", "/api/health", "/api/projects/TCK/tasks"] {
+            for path in [
+                "/",
+                "/TCK",
+                "/api/health",
+                "/api/projects/TCK/tasks",
+                "/api/questions",
+            ] {
                 let reply = get(&server, path, &[("Host", host)]);
                 assert_eq!(reply.status, 200, "{host} {path}: {}", reply.body_str());
             }
-            assert_eq!(sse_status(&server, host), 200, "{host} events");
+            for path in ["/api/projects/TCK/events", "/api/events"] {
+                assert_eq!(sse_status(&server, path, host), 200, "{host} {path}");
+            }
         }
     }
 }
 
 /// The status of an SSE request (the reply never ends: read one line).
-fn sse_status(server: &Server, host: &str) -> u16 {
+fn sse_status(server: &Server, path: &str, host: &str) -> u16 {
     let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect");
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("read timeout");
-    let head = format!("GET /api/projects/TCK/events HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let head = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
     stream.write_all(head.as_bytes()).expect("write head");
     let mut line = String::new();
     BufReader::new(stream)
@@ -199,9 +211,11 @@ fn origin_is_not_checked_on_reads() {
         ("Origin", "http://evil.example"),
         ("Sec-Fetch-Site", "cross-site"),
     ];
-    let reply = get(&server, "/api/projects/TCK/tasks", &headers);
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("access-control-allow-origin"), "");
+    for path in ["/api/projects/TCK/tasks", "/api/questions"] {
+        let reply = get(&server, path, &headers);
+        assert_eq!(reply.status, 200, "{path}");
+        assert_eq!(reply.header("access-control-allow-origin"), "", "{path}");
+    }
     let reply = request_exact(server.port, "HEAD", "/api/health", &headers, None);
     assert_eq!(reply.status, 200);
     // A preflight still finds no CORS route.

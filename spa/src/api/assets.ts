@@ -29,9 +29,10 @@ interface EnvelopeLike {
   error?: { code: string; message: string; details: unknown };
 }
 
-/** `GET /api/tasks/{id}/assets` — the metadata list. */
-export async function assetList(ticket: string): Promise<{ assets: AssetRow[] }> {
-  return request<{ assets: AssetRow[] }>("GET", `/api/tasks/${ticket}/assets`);
+/** `GET /api/tasks/{id}/assets` — the metadata list (of `code`'s ticket;
+ * the active route's project when omitted). */
+export async function assetList(ticket: string, code?: string | null): Promise<{ assets: AssetRow[] }> {
+  return request<{ assets: AssetRow[] }>("GET", `/api/tasks/${ticket}/assets`, undefined, code);
 }
 
 /** `POST /api/tasks/{id}/assets?filename=…` — the body is the file. */

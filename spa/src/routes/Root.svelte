@@ -10,6 +10,7 @@
   import { health, projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
+  import AllQuestionsLine from "../components/AllQuestionsLine.svelte";
   import type { HealthData, ProjectRow } from "../api/types.ts";
 
   // Registry/server-wide queries (NOT project-scoped — deliberately
@@ -48,6 +49,9 @@
     </p>
   {:else if status.error}
     <p class="error" data-testid="root-error">{(status.error as Error).message}</p>
+  {/if}
+  {#if status.error || (status.data && !status.data.served)}
+    <AllQuestionsLine />
   {/if}
   <ul data-testid="project-list">
     {#each projects.data ?? [] as project (project.shortcode)}

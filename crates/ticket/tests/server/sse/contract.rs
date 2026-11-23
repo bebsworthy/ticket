@@ -288,12 +288,3 @@ fn unknown_project_is_the_house_not_found() {
         .expect("message")
         .contains("NOPE"));
 }
-
-/// The old unprefixed feed is not routed (TCK-nmah): no default project.
-#[test]
-fn unprefixed_events_route_is_a_routing_404() {
-    let server = Server::spawn(ServeOpts::new("TCK"));
-    let reply = request(server.port, "GET", "/api/events", &[], None);
-    assert_eq!(reply.status, 404, "{}", reply.body_str());
-    assert!(reply.body_str().contains("/api/projects/{CODE}/"));
-}

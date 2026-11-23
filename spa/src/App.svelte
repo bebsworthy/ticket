@@ -1,13 +1,14 @@
 <script lang="ts">
   // The app shell (TCK-0023): owns the three cross-cutting concerns the
   // routes share — the active project context (the API path prefix), the SSE
-  // feed lifecycle (one ProjectFeed, restarted on project switch), and the
-  // fallback/sync banners (TCK-0021 client contract). Below the header it
-  // switches on the parsed route; `{#key route}` remounts on every
-  // navigation (route objects are fresh per change), so per-route query
-  // keys are always created with the current params.
+  // feed lifecycle (one ProjectFeed, restarted on project switch; on `/q`
+  // the GlobalFeed instead, TCK-st5d), and the fallback/sync banners
+  // (TCK-0021 client contract). Below the header it switches on the parsed
+  // route; `{#key route}` remounts on every navigation (route objects are
+  // fresh per change), so per-route query keys are always created with the
+  // current params.
   import { isPlainClick, navSection, router } from "./lib/router.svelte.ts";
-  import { ProjectFeed } from "./events/feed.svelte.ts";
+  import { GlobalFeed, ProjectFeed } from "./events/feed.svelte.ts";
   import ProjectSwitcher from "./components/ProjectSwitcher.svelte";
   import QuestionsBadge from "./components/QuestionsBadge.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
@@ -21,6 +22,7 @@
   import Detail from "./routes/Detail.svelte";
   import Themes from "./routes/Themes.svelte";
   import Questions from "./routes/Questions.svelte";
+  import AllQuestions from "./routes/AllQuestions.svelte";
   import QuestionPage from "./routes/QuestionPage.svelte";
   import History from "./routes/History.svelte";
   import Plan from "./routes/Plan.svelte";
@@ -29,13 +31,16 @@
   // The shell's project: every project route, plus a 404 under a
   // shortcode-shaped first segment (TCK-0100 — the not-found page renders
   // inside that project's shell with its nav and a way back).
-  const code = $derived(route.name === "root" ? null : route.code);
+  const code = $derived(route.name === "root" || route.name === "inbox" ? null : route.code);
+  /** The cross-project inbox: a shell with no project (TCK-st5d). */
+  const everyProject = $derived(route.name === "inbox");
   // The feed follows REAL project routes only (a 404's code may name no
   // project — a stream to it would only ever report "paused").
-  const feedCode = $derived(route.name === "root" || route.name === "notfound" ? null : route.code);
+  const feedCode = $derived(route.name === "notfound" ? null : code);
   const section = $derived(navSection(route));
 
   const feed = new ProjectFeed();
+  const globalFeed = new GlobalFeed();
 
   // Feed mount-tracking follows the route (board/detail/themes/questions
   // carry `code`; root/notfound have none — the picker decides there). The
@@ -47,9 +52,16 @@
     if (active === null) feed.stop();
     else feed.start(active);
   });
+  $effect(() => {
+    if (everyProject) globalFeed.start();
+    else globalFeed.stop();
+  });
 
   // Shell teardown (tests) — the unmount-side feed stop.
-  $effect(() => () => feed.stop());
+  $effect(() => () => {
+    feed.stop();
+    globalFeed.stop();
+  });
 
   // TCK-0100: the phone header's menu (nav + search + help + theme behind
   // one button). Any navigation closes it.
@@ -118,7 +130,7 @@
 <svelte:window onkeydown={onShellKeydown} onpointerdown={onShellPointerdown} />
 
 <div class="app">
-  {#if code}
+  {#if code || everyProject}
     <header class="top">
       <ProjectSwitcher {code} />
       <!-- TCK-0100: ONE tab style for the views (links — ⌘-click opens a
@@ -126,61 +138,63 @@
            button. At phone width everything but the switcher, `+ New` and
            the menu button folds into the #shell-menu panel. -->
       <div class="menu" class:open={menuOpen} id="shell-menu" data-testid="shell-menu">
-        <nav class="tabs" aria-label="Views">
-          <a
-            class="tab"
-            class:active={section === "board"}
-            href={`/${code}`}
-            aria-current={section === "board" ? "page" : undefined}
-            data-testid="nav-board"
-            onclick={(event) => follow(event, `/${code}`)}
-          >
-            Board
-          </a>
-          <a
-            class="tab"
-            class:active={section === "themes"}
-            href={`/${code}/themes`}
-            aria-current={section === "themes" ? "page" : undefined}
-            data-testid="nav-themes"
-            onclick={(event) => follow(event, `/${code}/themes`)}
-          >
-            Themes
-          </a>
-          <a
-            class="tab"
-            class:active={section === "questions"}
-            href={`/${code}/q`}
-            aria-current={section === "questions" ? "page" : undefined}
-            data-testid="nav-questions"
-            onclick={(event) => follow(event, `/${code}/q`)}
-          >
-            Questions
-            {#key code}
-              <QuestionsBadge {code} />
-            {/key}
-          </a>
-          <a
-            class="tab"
-            class:active={section === "history"}
-            href={`/${code}/history`}
-            aria-current={section === "history" ? "page" : undefined}
-            data-testid="nav-history"
-            onclick={(event) => follow(event, `/${code}/history`)}
-          >
-            History
-          </a>
-          <a
-            class="tab"
-            class:active={section === "plan"}
-            href={`/${code}/plan`}
-            aria-current={section === "plan" ? "page" : undefined}
-            data-testid="nav-plan"
-            onclick={(event) => follow(event, `/${code}/plan`)}
-          >
-            Plan
-          </a>
-        </nav>
+        {#if code}
+          <nav class="tabs" aria-label="Views">
+            <a
+              class="tab"
+              class:active={section === "board"}
+              href={`/${code}`}
+              aria-current={section === "board" ? "page" : undefined}
+              data-testid="nav-board"
+              onclick={(event) => follow(event, `/${code}`)}
+            >
+              Board
+            </a>
+            <a
+              class="tab"
+              class:active={section === "themes"}
+              href={`/${code}/themes`}
+              aria-current={section === "themes" ? "page" : undefined}
+              data-testid="nav-themes"
+              onclick={(event) => follow(event, `/${code}/themes`)}
+            >
+              Themes
+            </a>
+            <a
+              class="tab"
+              class:active={section === "questions"}
+              href={`/${code}/q`}
+              aria-current={section === "questions" ? "page" : undefined}
+              data-testid="nav-questions"
+              onclick={(event) => follow(event, `/${code}/q`)}
+            >
+              Questions
+              {#key code}
+                <QuestionsBadge {code} />
+              {/key}
+            </a>
+            <a
+              class="tab"
+              class:active={section === "history"}
+              href={`/${code}/history`}
+              aria-current={section === "history" ? "page" : undefined}
+              data-testid="nav-history"
+              onclick={(event) => follow(event, `/${code}/history`)}
+            >
+              History
+            </a>
+            <a
+              class="tab"
+              class:active={section === "plan"}
+              href={`/${code}/plan`}
+              aria-current={section === "plan" ? "page" : undefined}
+              data-testid="nav-plan"
+              onclick={(event) => follow(event, `/${code}/plan`)}
+            >
+              Plan
+            </a>
+          </nav>
+        {/if}
         <div class="tools">
           <!-- TCK-0100: the palette and the shortcut sheet are visible
                everywhere now (TCK-0078 showed them on coarse pointers
@@ -212,17 +226,19 @@
       <!-- G1 (TCK-0033): creation lives on every project page — press
            from any view; the board receives the request and opens the
            composer. -->
-      <button
-        type="button"
-        class="tk-btn tk-btn-primary new"
-        data-testid="nav-new-ticket"
-        onclick={() => {
-          if (route.name !== "board") router.go(`/${code}`);
-          requestNewTicket();
-        }}
-      >
-        + New
-      </button>
+      {#if code}
+        <button
+          type="button"
+          class="tk-btn tk-btn-primary new"
+          data-testid="nav-new-ticket"
+          onclick={() => {
+            if (route.name !== "board") router.go(`/${code}`);
+            requestNewTicket();
+          }}
+        >
+          + New
+        </button>
+      {/if}
       <button
         type="button"
         class="tk-btn tk-btn-ghost menu-toggle"
@@ -237,12 +253,12 @@
     </header>
   {/if}
 
-  {#if feed.paused}
+  {#if feed.paused || globalFeed.paused}
     <p class="banner warn" data-testid="feed-paused">
       Live updates paused — refetching on a timer until the stream reconnects
     </p>
   {/if}
-  {#if feed.syncNotice}
+  {#if feed.syncNotice && !everyProject}
     <p class="banner sync" data-testid="sync-notice">
       Sync: {feed.syncNotice.conflicts} conflict(s) · {feed.syncNotice.missing} missing ·
       {feed.syncNotice.extra} extra — check a ticket's sync probe or run `ticket sync`
@@ -253,6 +269,8 @@
     {#key route}
       {#if route.name === "root"}
         <Root />
+      {:else if route.name === "inbox"}
+        <AllQuestions />
       {:else if route.name === "board"}
         <Board code={route.code} {feed} />
       {:else if route.name === "detail"}
@@ -292,8 +310,10 @@
     {/key}
   </main>
 
-  {#if code}
-    <CommandPalette {code} />
+  {#if code || everyProject}
+    {#key code}
+      <CommandPalette {code} />
+    {/key}
     <ShortcutHelp />
   {/if}
 </div>
@@ -355,6 +375,7 @@
     align-items: center;
     display: flex;
     gap: var(--tk-space-2);
+    margin-left: auto; /* `/q` has no tabs before it */
   }
   /* The palette opener reads as a search field: label left, key hint right. */
   .search {
@@ -426,6 +447,7 @@
     }
     .tools {
       flex-wrap: wrap;
+      margin-left: 0;
     }
     .search {
       flex: 1;

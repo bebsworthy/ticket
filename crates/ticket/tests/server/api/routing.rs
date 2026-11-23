@@ -141,7 +141,7 @@ fn the_path_selects_the_project_with_no_header_and_no_default() {
     );
 
     // Old unprefixed routes are not routed — never answered from TCK.
-    for path in ["/api/tasks", "/api/events", "/api/themes"] {
+    for path in ["/api/tasks", "/api/plan", "/api/themes"] {
         let (code, body) = status(port, "GET", path, None);
         assert_eq!(code, 404, "{path}: {body}");
         assert_eq!(error_code(&body), "not-found");

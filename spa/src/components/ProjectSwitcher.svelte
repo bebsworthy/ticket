@@ -7,13 +7,19 @@
   // a project that isn't in the registry (an unregistered root, or a
   // registry that moved), and a <select> whose value matches no option
   // renders blank. The visible "Project" label is gone (the select names
-  // itself); the accessible name stays.
+  // itself); the accessible name stays. TCK-st5d: `All questions` (every
+  // project's inbox, `/q`) is the last option, and the current one there
+  // (`code` null).
   import { projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import type { ProjectRow } from "../api/types.ts";
 
-  let { code }: { code: string } = $props();
+  let { code }: { code: string | null } = $props();
+
+  /** The `/q` route's segment; never a shortcode (those have two characters
+   * or more). */
+  const ALL_QUESTIONS = "q";
 
   // Registry-wide (not project-scoped — see the GATE-3 projectKey note in
   // state/queries.svelte.ts).
@@ -38,8 +44,8 @@
 
 <label class="switcher">
   <span class="sr" data-testid="project-switcher-label">Project</span>
-  <select data-testid="project-switcher" value={code} onchange={change} title="Switch project">
-    {#if !listed}
+  <select data-testid="project-switcher" value={code ?? ALL_QUESTIONS} onchange={change} title="Switch project">
+    {#if code !== null && !listed}
       <!-- Loading, or served-but-unregistered: the current project still
            shows (TCK-0100). -->
       <option value={code} data-testid="project-switcher-current">{code}</option>
@@ -49,6 +55,7 @@
         {project.shortcode}{project.tickets === null ? " (unavailable)" : ` · ${project.tickets}`}
       </option>
     {/each}
+    <option value={ALL_QUESTIONS}>All questions</option>
   </select>
 </label>
 

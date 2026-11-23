@@ -1,12 +1,14 @@
 //! The SSE change feed (TCK-0021, SPEC §7 / Q-028): one per-project event
-//! hub behind `GET /api/events`, fed from two sources.
+//! hub behind `GET /api/projects/{code}/events`, fed from two sources. The
+//! cross-project feed, `GET /api/events`, is [`super::feed`] and shares
+//! nothing with the hubs but frame plumbing.
 //!
 //! ## Shape (LOGGED)
 //!
 //! - **Per-project hubs, lazily created.** The server installs a global
 //!   registry ([`HUBS`], a `OnceLock<Mutex<HashMap>>`) at boot; a project's
 //!   [`EventHub`] — broadcast channel + replay ring + dedicated SQLite
-//!   connection — is created the FIRST time `GET /api/events` selects the
+//!   connection — is created the FIRST time that route selects the
 //!   project, and then lives until the process exits. The journal sketch
 //!   had the server installing hubs for projects at boot; creating them
 //!   lazily keeps `counters` untouched (the `event` row only appears once
@@ -157,7 +159,7 @@ use super::AppState;
 
 /// Broadcast channel capacity (spec: 256; a slow consumer lags and gets
 /// `ev: gap` instead of unbounded buffering).
-const BROADCAST_CAPACITY: usize = 256;
+pub(super) const BROADCAST_CAPACITY: usize = 256;
 
 /// Replay ring length for `Last-Event-ID` resume (spec: last 1000).
 const RING_CAPACITY: usize = 1000;
@@ -202,7 +204,7 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 /// `EventSource` fails, poll-refetch the active view on this cadence.
 /// All views already render from fetch-on-mount, so the fallback is about
 /// freshness, not correctness.
-const HELLO_FALLBACK_MS: u64 = 10_000;
+pub(super) const HELLO_FALLBACK_MS: u64 = 10_000;
 
 /// The `counters.name` for event sequence numbers (runtime-inserted —
 /// `INSERT OR IGNORE` at first use, no migration; the journal's call).
@@ -501,7 +503,7 @@ pub(crate) fn install_registry() {
 }
 
 /// The post-commit emit hook the `*_with` cores call. A no-op unless the
-/// server installed the registry AND someone opened `/api/events` for the
+/// server installed the registry AND someone opened its feed for the
 /// project — and even then it never blocks or fails the caller's write:
 /// counter-allocation failures are logged and dropped.
 pub(crate) fn emit(resolved: &ResolvedProject, change: Change) {
@@ -2399,7 +2401,15 @@ pub(super) async fn events_endpoint(
         },
     );
 
-    let mut response = Sse::new(stream)
+    sse_response(stream)
+}
+
+/// The SSE response both feeds send: heartbeats and `Cache-Control`.
+pub(super) fn sse_response<S>(frames: S) -> Response
+where
+    S: stream::Stream<Item = Result<SseEvent, Infallible>> + Send + 'static,
+{
+    let mut response = Sse::new(frames)
         .keep_alive(
             KeepAlive::new()
                 .interval(heartbeat_from_env())
@@ -2530,7 +2540,7 @@ fn hello_frame(seq: u64, shortcode: &str, snapshot: Option<String>) -> SseEvent 
 /// Why a `gap` frame was sent — every variant tells the client the same
 /// thing (the identity stream may be incomplete; refetch), but the
 /// payload names the cause honestly.
-enum GapReason {
+pub(super) enum GapReason {
     /// The live channel dropped `missed` frames (slow consumer).
     Lagged(u64),
     /// The replay ring does not reach back to `Last-Event-ID` (the
@@ -2549,7 +2559,7 @@ enum GapReason {
 /// payload's identity events may be incomplete; refetch. Carries no id,
 /// so the client's `Last-Event-ID` stays at its last real event (the
 /// reconnect replay covers the ring from there).
-fn gap_frame(reason: GapReason) -> SseEvent {
+pub(super) fn gap_frame(reason: GapReason) -> SseEvent {
     let mut map = Map::new();
     map.insert("type".into(), json!("gap"));
     match reason {

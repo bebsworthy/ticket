@@ -11,7 +11,9 @@
 //! - `api::errors` — TCK-0pk8's route × error-status table, the router
 //!   coverage guard (every route needs an error row and a named 200
 //!   test), the 16 MiB body cap, asset caption/delete shapes.
-//! - `sse::{contract, external, dedupe, resume, git}` — TCK-0021's feed.
+//! - `sse::{contract, external, dedupe, resume, git}` — TCK-0021's feed;
+//!   `sse::global` — TCK-st5d's cross-project one.
+//! - `inbox` — TCK-st5d's cross-project `GET /api/questions`.
 //! - `parity` (API/CLI parity), `plan` (the plan API), `serve` (server
 //!   lifecycle), `spa` (SPA asset serving), `guard` (TCK-s46e: the `Host`
 //!   and `Origin` checks in front of every route).
@@ -23,6 +25,7 @@ mod common;
 
 mod api;
 mod guard;
+mod inbox;
 mod parity;
 mod plan;
 mod serve;

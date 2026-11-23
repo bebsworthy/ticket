@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-st5d — Every project's questions in one place.** `/q` is the
+  questions inbox over every project: same list, panel and keys, a chip per
+  project to filter, live, and each answer goes to its own project (so does
+  an undo, wherever you press it). Reach it from the project picker ("N to
+  decide across all projects"), the project switcher and the palette. `ticket
+  project questions` lists the same from any directory, and `ticket serve`
+  gains `GET /api/questions` (questions and ticket counts of every project in
+  one answer) and `GET /api/events` (one live feed saying which project
+  changed). A project that is gone, broken or slow shows as an error and
+  never hides the others. Also: an answer that lands after you moved to
+  another question no longer shows up on that one.
 - **TCK-ecm6 — Plan page: only the blockers that matter.** A long
   "blocked by" list no longer hides the ticket's title or makes the page
   scroll sideways. Blockers the plan order already implies are gone, so

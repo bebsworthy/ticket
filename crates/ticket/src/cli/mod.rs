@@ -388,6 +388,12 @@ pub enum ProjectCommand {
         /// Shortcode of the registry entry to remove
         shortcode: String,
     },
+    /// List the questions of every registered project (works outside any project)
+    Questions {
+        /// Only questions in this state (open|answered|resolved)
+        #[arg(long, value_name = "open")]
+        status: Option<String>,
+    },
 }
 
 /// `ticket theme …` subcommands (SPEC §6). The TCK-0008 final surface

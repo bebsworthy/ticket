@@ -1,20 +1,21 @@
 <script lang="ts">
   // NothingToDecide (TCK-t8a2) — the To decide tab's empty state, shared by
   // the inbox and the question page's end of the walk (mockup section 7):
-  // "✓ Nothing to decide in <CODE>", the Waiting on agent count with a
+  // "✓ Nothing to decide <where>", the Waiting on agent count with a
   // `Show waiting on agent` button when there is one, and the reassurance
   // line. `children` adds a host's own lines (the inbox's loop-teaching
   // sentence on a project with no questions, the page's last decision).
   import type { Snippet } from "svelte";
 
   let {
-    code,
+    where,
     waiting,
     onshowwaiting,
     children,
     testid = "nothing-to-decide",
   }: {
-    code: string;
+    /** "in TCK", "anywhere", … */
+    where: string;
     /** The Waiting on agent count. */
     waiting: number;
     onshowwaiting?: () => void;
@@ -25,7 +26,7 @@
 
 <div class="empty" data-testid={testid} role="status">
   <div class="big" aria-hidden="true">✓</div>
-  <b>Nothing to decide in {code}</b>
+  <b>Nothing to decide {where}</b>
   {@render children?.()}
   <span class="muted">
     {#if waiting > 0}

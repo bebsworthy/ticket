@@ -2,11 +2,12 @@
   // UndoToast (TCK-paa6) — the standing undo offer of lib/undo.svelte.ts:
   // `Decided “<label>” on <ticket>` · Undo (u) · a bar that drains over the
   // 8 s window (static under prefers-reduced-motion). The host mounts one
-  // per screen and routes `u` to `undo.run()`; `onundone` gets the qid an
-  // undo restored, so the host can show that question again.
-  import { undo, UNDO_MS } from "../lib/undo.svelte.ts";
+  // per screen and routes `u` to `undo.run()`; `onundone` gets the offer an
+  // undo restored, so the host can show that question again (the offer may
+  // be another project's: it outlives navigation).
+  import { undo, UNDO_MS, type UndoOffer } from "../lib/undo.svelte.ts";
 
-  let { onundone }: { onundone?: (qid: string) => void } = $props();
+  let { onundone }: { onundone?: (offer: UndoOffer) => void } = $props();
 
   const offer = $derived(undo.current);
   const message = $derived(
@@ -18,13 +19,13 @@
   );
 
   async function run(): Promise<void> {
-    const qid = await undo.run();
-    if (qid !== null) onundone?.(qid);
+    const done = await undo.run();
+    if (done !== null) onundone?.(done);
   }
 </script>
 
 {#if offer}
-  <div class="toast" role="status" data-testid="undo-toast" data-qid={offer.qid}>
+  <div class="toast" role="status" data-testid="undo-toast" data-project={offer.project} data-qid={offer.qid}>
     <span class="msg" data-testid="undo-message">{message}</span>
     {#if undo.error}
       <span class="err" data-testid="undo-error">{undo.error}</span>

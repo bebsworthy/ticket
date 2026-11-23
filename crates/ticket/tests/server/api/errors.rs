@@ -135,6 +135,8 @@ const ERROR_ROWS: &[Row] = &[
     // --- nested 405s: a method miss on a known route ---
     row("POST", "/api/health", None, 405, NA),
     row("POST", "/api/projects", None, 405, NA),
+    row("POST", "/api/questions", None, 405, NA),
+    row("POST", "/api/events", None, 405, NA),
     row("PUT", "/api/projects/TCK/tasks/TCK-0001/comments/c-000001", Some(r#"{"status":"closed"}"#), 405, NA),
     row("GET", "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/answer", None, 405, NA),
     row("GET", "/api/projects/TCK/plan/streams/A/claim", None, 405, NA),
@@ -146,22 +148,32 @@ const ERROR_ROWS: &[Row] = &[
     row("POST", "/api/projects/TCK/tasks/TCK-0001/questions/q-zzzzzz/answer", Some(r#"{"text":"x"}"#), 404, NF),
     row("PATCH", "/api/projects/TCK/tasks/TCK-0001/assets/a-zzzzzz", Some(r#"{"caption":"x"}"#), 404, NF),
     row("PATCH", "/api/projects/TCK/themes/nope", Some(r#"{"name":"X"}"#), 404, NF),
+    // --- the cross-project inbox: a strict query ---
+    row("GET", "/api/questions?status=bogus", None, 422, "invalid"),
+    row("GET", "/api/questions?status=open&status=bogus", None, 422, "invalid"),
+    row("GET", "/api/questions?project=TCK", None, 422, "invalid"),
     // --- plan: release of a stream the plan does not have ---
     row("POST", "/api/projects/TCK/plan/streams/Z/release", None, 404, NF),
 ];
 
 /// Router pairs with no reachable error on their own method (no project,
 /// no input): their template's error coverage is its 405 row instead.
-const NO_ERROR_PATH: &[(&str, &str)] = &[("GET", "/health"), ("GET", "/projects")];
+const NO_ERROR_PATH: &[(&str, &str)] = &[
+    ("GET", "/api/health"),
+    ("GET", "/api/projects"),
+    ("GET", "/api/events"),
+];
 
 /// `(method, template, test)`: the test that pins each route's 200.
-/// Templates are as the router spells them (project routes relative to
-/// `/projects/{code}`, global ones to `/api`); the guard checks that each
-/// named test exists under `tests/`.
+/// Templates are [`Route::key`]s: a project route's as the router spells it
+/// (relative to `/projects/{code}`), a global one's in full; the guard
+/// checks that each named test exists under `tests/`.
 #[rustfmt::skip]
 const SUCCESS_ROUTES: &[(&str, &str, &str)] = &[
-    ("GET", "/health", "the_path_selects_the_project_with_no_header_and_no_default"),
-    ("GET", "/projects", "the_path_selects_the_project_with_no_header_and_no_default"),
+    ("GET", "/api/health", "the_path_selects_the_project_with_no_header_and_no_default"),
+    ("GET", "/api/projects", "the_path_selects_the_project_with_no_header_and_no_default"),
+    ("GET", "/api/questions", "rows_and_counts_of_every_project"),
+    ("GET", "/api/events", "writes_in_either_project_announce_it"),
     ("GET", "/", "the_path_selects_the_project_with_no_header_and_no_default"),
     ("GET", "/tasks", "links_themes_list_and_search"),
     ("POST", "/tasks", "task_crud_and_content_routes"),
@@ -337,6 +349,15 @@ struct Route {
 }
 
 impl Route {
+    /// How the tables name the route: `/questions` is in both routers.
+    fn key(&self) -> String {
+        if self.scope == "/api" {
+            self.full()
+        } else {
+            self.template.clone()
+        }
+    }
+
     /// The full path template the route answers on.
     fn full(&self) -> String {
         if self.template == "/" {
@@ -436,17 +457,10 @@ fn coverage_gaps(
             "parsed zero routes from src/server/api.rs — has the router's shape changed?".into(),
         );
     }
-    let templates: BTreeSet<(&str, &str)> = routes
-        .iter()
-        .map(|route| (route.scope, route.template.as_str()))
-        .collect();
-    let relative: BTreeSet<&str> = templates.iter().map(|(_, template)| *template).collect();
-    if relative.len() != templates.len() {
-        gaps.push("a template appears in both routers; SUCCESS_ROUTES keys are ambiguous".into());
-    }
     for route in routes {
         let full = route.full();
-        let pair = (route.method.as_str(), route.template.as_str());
+        let key = route.key();
+        let pair = (route.method.as_str(), key.as_str());
         if exempt.contains(&pair) {
             if !rows.iter().any(|(_, path)| path_matches(&full, path)) {
                 gaps.push(format!(
@@ -470,7 +484,7 @@ fn coverage_gaps(
     for (method, template, _) in success {
         if !routes
             .iter()
-            .any(|route| route.method == *method && route.template == *template)
+            .any(|route| route.method == *method && route.key() == *template)
         {
             gaps.push(format!(
                 "SUCCESS_ROUTES names {method} {template}, which the router lacks"
@@ -513,7 +527,7 @@ fn every_router_route_has_success_and_error_rows() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = std::fs::read_to_string(manifest.join("src/server/api.rs")).expect("read api.rs");
     let routes = scan_router(&src);
-    // The router's known size (2 global + the project table), as a floor:
+    // The router's known size (the global ones + the project table), as a floor:
     // a scan that silently drops routes must not pass.
     assert!(
         routes.len() >= 50,

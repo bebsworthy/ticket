@@ -73,7 +73,7 @@ fn main() -> ExitCode {
 }
 
 /// Dispatch every command. Implemented: `version` (TCK-0001), `init` and
-/// `project list|show|register|unregister` (TCK-0003), `task new|show|
+/// `project list|show|register|unregister|questions` (TCK-0003), `task new|show|
 /// update|move|edit|delete|restore` (TCK-0004, the ticket CRUD lifecycle),
 /// `task <ID> desc|spec [get|set|append]` (TCK-0006, the content
 /// commands), `task <ID> link add|remove …` + `links` (TCK-0007),

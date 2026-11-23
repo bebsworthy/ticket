@@ -291,9 +291,34 @@ export interface QuestionInboxRow extends QuestionView {
   ticket_excerpt?: string | null;
 }
 
-/** `GET /api/questions` data. */
+/** `GET /api/projects/<CODE>/questions` data. */
 export interface QuestionInboxData {
   rows: QuestionInboxRow[];
+  total: number;
+  shown: number;
+}
+
+/** TCK-st5d: a row of the cross-project inbox — qids repeat across
+ * projects, so a row is named by `project` + `id`. */
+export interface GlobalInboxRow extends QuestionInboxRow {
+  project: string;
+}
+
+/** TCK-st5d: one project of the cross-project inbox. The counts are over
+ * all of its questions whatever was asked for, and null beside `error`
+ * (the project could not be read). */
+export interface InboxProject {
+  shortcode: string;
+  open: number | null;
+  doing: number | null;
+  to_decide: number | null;
+  error: ErrorBody | null;
+}
+
+/** `GET /api/questions` data (the global route). */
+export interface GlobalInboxData {
+  projects: InboxProject[];
+  rows: GlobalInboxRow[];
   total: number;
   shown: number;
 }

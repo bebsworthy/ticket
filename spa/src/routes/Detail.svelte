@@ -113,7 +113,7 @@
   import QuestionOutcome from "../components/QuestionOutcome.svelte";
   import type { DecisionActions, DecisionRecord } from "../lib/decisionModel.ts";
   import UndoToast from "../components/UndoToast.svelte";
-  import { undo } from "../lib/undo.svelte.ts";
+  import { undo, type UndoOffer } from "../lib/undo.svelte.ts";
   import { createPeek } from "../lib/peek.svelte.ts";
   import { ADVANCE_MS, advanceTarget, inboxOrder, toDecide } from "../lib/questionWalk.ts";
   import { displayQuestion } from "../lib/questionLegacy.ts";
@@ -240,15 +240,15 @@
   // mutation's invalidation sweep) refetch all three.
   const qOpen = useQuery<QuestionListData>(
     key(`/api/tasks/${ticketId}/questions?status=open`),
-    () => questionsList(ticketId, "open"),
+    () => questionsList(projectCode, ticketId, "open"),
   );
   const qAnswered = useQuery<QuestionListData>(
     key(`/api/tasks/${ticketId}/questions?status=answered`),
-    () => questionsList(ticketId, "answered"),
+    () => questionsList(projectCode, ticketId, "answered"),
   );
   const qResolved = useQuery<QuestionListData>(
     key(`/api/tasks/${ticketId}/questions?status=resolved`),
-    () => questionsList(ticketId, "resolved"),
+    () => questionsList(projectCode, ticketId, "resolved"),
   );
 
   $effect(() => {
@@ -631,8 +631,8 @@
       if (embedded || undo.current === null || event.defaultPrevented || typingInto(event)) return;
       if (palette.open || help.open || openAssetId !== null) return;
       event.preventDefault();
-      void undo.run().then((qid) => {
-        if (qid !== null) restoredDecision(qid);
+      void undo.run().then((offer) => {
+        if (offer !== null) restoredDecision(offer);
       });
       return;
     }
@@ -909,12 +909,12 @@
 
   function questionActions(view: QuestionView): DecisionActions {
     return {
-      approve: (n) => decisionWrite(view, () => questionApprove(ticketId, view.id, n)),
-      unapprove: (n) => decisionWrite(view, () => questionUnapprove(ticketId, view.id, n)),
-      answer: (text) => decisionWrite(view, () => questionAnswer(ticketId, view.id, text)),
-      unanswer: () => decisionWrite(view, () => questionUnanswer(ticketId, view.id)),
-      clarify: (note) => decisionWrite(view, () => questionClarify(ticketId, view.id, note)),
-      unclarify: () => decisionWrite(view, () => questionUnclarify(ticketId, view.id)),
+      approve: (n) => decisionWrite(view, () => questionApprove(projectCode, ticketId, view.id, n)),
+      unapprove: (n) => decisionWrite(view, () => questionUnapprove(projectCode, ticketId, view.id, n)),
+      answer: (text) => decisionWrite(view, () => questionAnswer(projectCode, ticketId, view.id, text)),
+      unanswer: () => decisionWrite(view, () => questionUnanswer(projectCode, ticketId, view.id)),
+      clarify: (note) => decisionWrite(view, () => questionClarify(projectCode, ticketId, view.id, note)),
+      unclarify: () => decisionWrite(view, () => questionUnclarify(projectCode, ticketId, view.id)),
     };
   }
 
@@ -1041,8 +1041,8 @@
   }
 
   /** An undo landed: show the restored question in the column again. */
-  function restoredDecision(qid: string): void {
-    if (embedded || !allQuestions.some((row) => row.id === qid)) return;
+  function restoredDecision({ project, qid }: UndoOffer): void {
+    if (embedded || project !== projectCode || !allQuestions.some((row) => row.id === qid)) return;
     openDecide(qid);
   }
 
@@ -1059,7 +1059,7 @@
     busy[view.id] = true;
     errors[view.id] = "";
     try {
-      await questionUnanswer(ticketId, view.id);
+      await questionUnanswer(projectCode, ticketId, view.id);
       expanded[view.id] = true;
       refreshQuestions();
     } catch (error) {
@@ -1076,7 +1076,7 @@
     busy[view.id] = true;
     errors[view.id] = "";
     try {
-      await questionResolve(ticketId, view.id);
+      await questionResolve(projectCode, ticketId, view.id);
       refreshQuestions();
     } catch (error) {
       noteError(view, error);
@@ -1097,7 +1097,7 @@
     busy[view.id] = true;
     errors[view.id] = "";
     try {
-      await questionReopen(ticketId, view.id);
+      await questionReopen(projectCode, ticketId, view.id);
       expanded[view.id] = true;
       refreshQuestions();
     } catch (error) {

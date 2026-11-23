@@ -28,6 +28,8 @@ export class QueryEntry<T = unknown> {
   loading = $state(false);
   fetchedAt = $state(0);
   mounted = false;
+  /** The load started last (see `load`). */
+  seq = 0;
 
   constructor(
     readonly key: string,
@@ -58,26 +60,33 @@ function entry<T>(key: string, fetcher: () => Promise<T>): QueryEntry<T> {
   return found as QueryEntry<T>;
 }
 
+/** Fetch `q`. Loads of one entry can overlap (a live event during the
+ * first load, a write's own refetch): only the one started last lands, so
+ * an older answer never overwrites a newer one. */
+async function load(q: QueryEntry<unknown>): Promise<void> {
+  const seq = ++q.seq;
+  q.loading = true;
+  try {
+    const data = await q.fetcher();
+    if (seq !== q.seq) return;
+    q.data = data;
+    q.fetchedAt = Date.now();
+    q.error = undefined;
+  } catch (cause) {
+    if (seq === q.seq) q.error = cause;
+  } finally {
+    if (seq === q.seq) q.loading = false;
+  }
+}
+
 /** Get-or-create + fetch-if-stale; mount-tracking is the component's $effect. */
 export function useQuery<T>(key: string, fetcher: () => Promise<T>): QueryEntry<T> {
   // Fetch when never fetched or previously failed; components remount on
   // route change so a stable key is refetched only via invalidation.
   const q = entry<T>(key, fetcher);
   if (q.data === undefined && !q.loading) {
-    q.loading = true;
     q.error = undefined;
-    void fetcher()
-      .then((data) => {
-        q.data = data;
-        q.fetchedAt = Date.now();
-        q.error = undefined;
-      })
-      .catch((cause) => {
-        q.error = cause;
-      })
-      .finally(() => {
-        q.loading = false;
-      });
+    void load(q as QueryEntry<unknown>);
   }
   return q;
 }
@@ -94,56 +103,43 @@ export function trackMounted<T>(q: QueryEntry<T>, isMounted: boolean): void {
   q.mounted = isMounted;
 }
 
+/** Refetch what a live view shows, drop the rest (refetched on its next
+ * mount, keeping it simple and always-fresh). Resolves when the refetches
+ * settled. */
+function refresh(hit: (key: string) => boolean): Promise<void> {
+  const loads: Promise<void>[] = [];
+  for (const [key, q] of cache) {
+    if (!hit(key)) continue;
+    if (q.mounted) loads.push(load(q));
+    else cache.delete(key);
+  }
+  return Promise.all(loads).then(() => undefined);
+}
+
 /**
  * Invalidate cached queries whose resource path matches `prefix` (exact
  * when `exact`; project scope prefixes are stripped first, so a prefix
  * like "/api/tasks" hits every project's entries); mounted matches refetch
- * immediately (SSE -> visible views), unmounted matches just go stale
- * (refetched on next mount... the cache entry is dropped, keeping it
- * simple and always-fresh).
+ * immediately (SSE -> visible views), unmounted matches are dropped.
  */
-export function invalidate(prefix: string, exact = false): void {
-  for (const [key, q] of cache) {
+export function invalidate(prefix: string, exact = false): Promise<void> {
+  return refresh((key) => {
     const path = keyPath(key);
-    const hit = exact ? path === prefix : path.startsWith(prefix);
-    if (!hit) continue;
-    if (q.mounted) {
-      q.loading = true;
-      void q.fetcher()
-        .then((data) => {
-          q.data = data;
-          q.fetchedAt = Date.now();
-          q.error = undefined;
-        })
-        .catch((cause) => {
-          q.error = cause;
-        })
-        .finally(() => {
-          q.loading = false;
-        });
-    } else {
-      cache.delete(key);
-    }
-  }
+    return exact ? path === prefix : path.startsWith(prefix);
+  });
 }
 
-/** Refetch every mounted query (gap frames, sync events, polling). */
-export function refetchVisible(): void {
+/** Invalidate everything keyed to project `code` (TCK-st5d: the global
+ * feed says which project changed, not what). */
+export function invalidateProject(code: string): Promise<void> {
+  return refresh((key) => key.startsWith(projectKey(code, "")));
+}
+
+/** Refetch every mounted query (gap frames, sync events, polling); one
+ * already loading is left to it unless `force`. */
+export function refetchVisible(force = false): void {
   for (const q of cache.values()) {
-    if (!q.mounted || q.loading) continue;
-    q.loading = true;
-    void q.fetcher()
-      .then((data) => {
-        q.data = data;
-        q.fetchedAt = Date.now();
-        q.error = undefined;
-      })
-      .catch((cause) => {
-        q.error = cause;
-      })
-      .finally(() => {
-        q.loading = false;
-      });
+    if (q.mounted && (force || !q.loading)) void load(q);
   }
 }
 

@@ -16,6 +16,9 @@
   //   per screen), on the window's CAPTURE phase so a box's Esc wins over a
   //   host's Esc. Cards own Enter/Space/arrows. Host keys stay with hosts.
   // - "edited after you saw it" is per browser (lib/questionSeen.ts).
+  // - Per-question state is keyed by project + qid (TCK-st5d: one panel may
+  //   walk several projects' questions), and a write names its question
+  //   before it is sent: its result never lands on one selected meanwhile.
   import { tick, untrack } from "svelte";
   import type { QuestionView } from "../api/types.ts";
   import {
@@ -33,6 +36,7 @@
   import { displayQuestion, RECOMMENDED_NOTE, SPLIT_NOTE } from "../lib/questionLegacy.ts";
   import { editedSinceSeen, markSeen } from "../lib/questionSeen.ts";
   import { clearQuestionDraft, draftKey, questionDrafts } from "../lib/questionDrafts.svelte.ts";
+  import { questionKey } from "../lib/questionKey.ts";
   import { absoluteStamp, ageAgo, decisionDate } from "../lib/questions.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
@@ -57,7 +61,7 @@
     disabled = false,
   }: {
     view: PanelView;
-    /** The project, for ticket links. */
+    /** The question's project: its links, drafts and records. */
     code: string;
     /** The writes; absent = read-only (a resolved question, a deleted ticket). */
     actions?: DecisionActions;
@@ -88,25 +92,28 @@
     void view;
     untrack(() => (landed = null));
   });
+  const key = $derived(questionKey(code, view.id));
   const current: PanelView = $derived(
     landed !== null && landed.id === view.id ? { ...view, ...landed, ticket: view.ticket } : view,
   );
 
+  let root: HTMLElement | undefined = $state();
   let changing = $state(false);
   let selection = $state<number[]>([]);
   let box = $state<DecisionBox | null>(null);
   let busy = $state(false);
-  let error = $state<string | null>(null);
+  let failure = $state.raw<{ key: string; message: string } | null>(null);
+  const error = $derived(failure !== null && failure.key === key ? failure.message : null);
 
   // Per-question state resets when the panel is handed another question;
   // an agent edit that changes the options drops the choice.
-  let shownQid: string | null = null;
+  let shownKey: string | null = null;
   let shownOptions = "";
   $effect.pre(() => {
-    const qid = view.id;
+    const now = key;
     const options = JSON.stringify(view.suggestions.map((suggestion) => [suggestion.text, suggestion.detail ?? null]));
     untrack(() => {
-      if (shownQid === qid) {
+      if (shownKey === now) {
         if (shownOptions !== options) {
           shownOptions = options;
           selection = [];
@@ -114,28 +121,31 @@
         }
         return;
       }
-      shownQid = qid;
+      // A write that failed after the move keeps its message for the way back.
+      if (failure !== null && failure.key === shownKey) failure = null;
+      shownKey = now;
       shownOptions = options;
       changing = false;
       selection = [];
       box = null;
-      error = null;
     });
   });
 
   // "edited after you saw it": read before this render records the stamp;
   // sticky for this question while it stays open.
   let marked = $state(false);
-  let seenQid: string | null = null;
+  let seenKey: string | null = null;
   $effect(() => {
     const shown = current;
+    const now = key;
+    const project = code;
     void shown.edited;
     untrack(() => {
-      const since = editedSinceSeen(shown);
-      marked = seenQid === shown.id ? marked || since : since;
-      if (seenQid !== shown.id) {
-        seenQid = shown.id;
-        markSeen(shown);
+      const since = editedSinceSeen(project, shown);
+      marked = seenKey === now ? marked || since : since;
+      if (seenKey !== now) {
+        seenKey = now;
+        markSeen(project, shown);
       }
     });
   });
@@ -158,18 +168,18 @@
   });
 
   function draft(which: DecisionBox): string {
-    return questionDrafts[draftKey(current.id, which)] ?? "";
+    return questionDrafts[draftKey(code, current.id, which)] ?? "";
   }
 
   function setDraft(which: DecisionBox, text: string): void {
-    questionDrafts[draftKey(current.id, which)] = text;
+    questionDrafts[draftKey(code, current.id, which)] = text;
   }
 
   async function openBox(which: DecisionBox): Promise<void> {
     box = which;
-    error = null;
+    failure = null;
     await tick();
-    document.querySelector<HTMLTextAreaElement>(`[data-panel-qid="${CSS.escape(current.id)}"] [data-testid="q-box-text"]`)?.focus();
+    root?.querySelector<HTMLTextAreaElement>('[data-testid="q-box-text"]')?.focus();
   }
 
   function closeBox(): void {
@@ -188,29 +198,63 @@
     changing = true;
     selection = [...decided.approved];
     box = null;
-    error = null;
+    failure = null;
   }
 
   function cancelChange(): void {
     changing = false;
     selection = [];
     box = null;
-    error = null;
+    failure = null;
+  }
+
+  /** The question a write is for, named before the write is sent. */
+  function subject() {
+    const { id: qid, ticket } = current;
+    const project = code;
+    const at = key;
+    const many = multiple;
+    return {
+      key: at,
+      /** Still the question on screen. */
+      shown: () => at === key,
+      fail: (message: string) => (failure = { key: at, message }),
+      clearDraft: (which: DecisionBox) => clearQuestionDraft(draftKey(project, qid, which)),
+      record: (kind: DecisionRecord["kind"], before: Snapshot, after: Snapshot, label: string): DecisionRecord => ({
+        project,
+        qid,
+        ticket,
+        kind,
+        multiple: many,
+        before,
+        after,
+        label,
+      }),
+    };
+  }
+  type Subject = ReturnType<typeof subject>;
+
+  /** Back to an undecided panel — unless another question is shown by now. */
+  function settle(at: Subject): void {
+    if (!at.shown()) return;
+    changing = false;
+    selection = [];
+    box = null;
   }
 
   /** Run the plan from the server's snapshot to `target`; true when every
    * write landed (or there was nothing to write). */
-  async function apply(before: Snapshot, target: Snapshot): Promise<boolean> {
+  async function apply(at: Subject, before: Snapshot, target: Snapshot): Promise<boolean> {
     if (!actions) return false;
     const plan = planWrites(before, target, multiple);
     if (plan.length === 0) return true;
     busy = true;
-    error = null;
+    failure = null;
     try {
       const result = await runPlan(plan, actions);
-      if (result.last) landed = result.last;
+      if (result.last && at.shown()) landed = result.last;
       if (result.error) {
-        error = result.error.message;
+        at.fail(result.error.message);
         return false;
       }
       return true;
@@ -224,72 +268,67 @@
     answer: target.answer !== null && target.answer.trim().length > 0 ? target.answer : null,
   });
 
-  function record(kind: DecisionRecord["kind"], before: Snapshot, after: Snapshot, text: string): DecisionRecord {
-    return { qid: current.id, ticket: current.ticket, kind, multiple, before, after, label: text };
-  }
-
   async function decide(): Promise<void> {
     if (!live || !deciding || locked || selection.length === 0) return;
+    const at = subject();
     const before = snapshotOf(current);
     const note = draft("note").trim();
     const after = normalized({ approved: selection, answer: note.length > 0 ? note : before.answer });
     const text = choiceLabel(display, after.approved);
     const changed = planWrites(before, after, multiple).length > 0;
-    if (!(await apply(before, after))) return;
-    clearQuestionDraft(draftKey(current.id, "note"));
-    changing = false;
-    selection = [];
-    box = null;
-    if (changed) ondecided?.(record("decide", before, after, text));
+    if (!(await apply(at, before, after))) return;
+    at.clearDraft("note");
+    settle(at);
+    if (changed) ondecided?.(at.record("decide", before, after, text));
   }
 
   async function sendAnswer(): Promise<void> {
     if (!live || !deciding || locked) return;
+    const at = subject();
     const text = draft("answer").trim();
     if (text.length === 0) {
-      error = "Write the answer first.";
+      at.fail("Write the answer first.");
       return;
     }
     const before = snapshotOf(current);
     const after = normalized({ approved: [], answer: text });
-    if (!(await apply(before, after))) return;
-    clearQuestionDraft(draftKey(current.id, "answer"));
-    changing = false;
-    selection = [];
-    box = null;
-    ondecided?.(record("answer", before, after, "your answer"));
+    if (!(await apply(at, before, after))) return;
+    at.clearDraft("answer");
+    settle(at);
+    ondecided?.(at.record("answer", before, after, "your answer"));
   }
 
   async function sendClarify(): Promise<void> {
     if (!actions || !canClarify || locked) return;
+    const at = subject();
+    const snapshot = snapshotOf(current);
     const note = draft("clarify").trim();
     busy = true;
-    error = null;
+    failure = null;
     try {
       const result = await actions.clarify(note);
-      if (isView(result)) landed = result;
+      if (isView(result) && at.shown()) landed = result;
     } catch (cause) {
-      error = (cause as Error).message;
+      at.fail((cause as Error).message);
       return;
     } finally {
       busy = false;
     }
-    clearQuestionDraft(draftKey(current.id, "clarify"));
-    selection = [];
-    box = null;
-    const snapshot = snapshotOf(current);
-    ondecided?.(record("clarify", snapshot, snapshot, "Asked for more context"));
+    at.clearDraft("clarify");
+    settle(at);
+    ondecided?.(at.record("clarify", snapshot, snapshot, "Asked for more context"));
   }
 
   async function withdraw(): Promise<void> {
     if (!actions || !live || locked) return;
+    const at = subject();
     busy = true;
-    error = null;
+    failure = null;
     try {
       const result = await actions.unclarify();
-      if (isView(result)) landed = result;
+      if (isView(result) && at.shown()) landed = result;
     } catch (cause) {
-      error = (cause as Error).message;
+      at.fail((cause as Error).message);
     } finally {
       busy = false;
     }
@@ -382,7 +421,6 @@
       return;
     }
     if (action.select) pick(action.n);
-    const root = (event.currentTarget as Element).closest("[data-panel-qid]");
     root?.querySelector<HTMLElement>(`[data-card="${action.n}"]`)?.focus();
   }
 
@@ -415,7 +453,7 @@
   class="panel"
   class:phone={layout === "phone"}
   data-testid="decision-panel"
-  data-panel-qid={current.id}
+  bind:this={root}
   data-qid={current.id}
   data-phase={phase}
   data-status={current.status}

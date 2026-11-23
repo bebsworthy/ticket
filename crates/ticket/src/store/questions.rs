@@ -55,6 +55,7 @@ use super::comments::bump_modified_at;
 use super::discussion::{
     append_batch_tx, append_local_tx, backfill_ticket_tx, draw_id_tx, fold_tx, resolve_id_tx,
 };
+use super::parents::OPEN_LANE_ORDER;
 use super::tickets::{deleted_mutation_error, require_ticket};
 use super::Store;
 
@@ -115,9 +116,20 @@ pub struct QuestionView {
     pub suggestions: Vec<Suggestion>,
 }
 
+/// A project's numbers in the cross-project inbox (TCK-st5d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InboxCounts {
+    /// Live tickets in an open status.
+    pub open: i64,
+    /// Those in `doing`.
+    pub doing: i64,
+    /// Open questions not handed back to the agent for clarification.
+    pub to_decide: i64,
+}
+
 /// One project-inbox row (TCK-0027): a [`QuestionView`] joined with its
-/// ticket's CURRENT title and soft-delete state — `GET /api/questions`'s
-/// server-side join (the deletion flag rides the row so the inbox can
+/// ticket's CURRENT title and soft-delete state — the server-side join of
+/// `GET /api/projects/{code}/questions` (the deletion flag rides the row so the inbox can
 /// mark questions whose ticket is soft-deleted; they stay listed for
 /// parity with the ticket-scoped list).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,8 +366,43 @@ impl Store {
             .collect())
     }
 
+    /// One project's part of the cross-project inbox (TCK-st5d): its counts
+    /// and its [`Store::list_questions_project`] rows, from one snapshot.
+    pub fn inbox_snapshot(
+        &self,
+        statuses: &[&'static str],
+    ) -> Result<(InboxCounts, Vec<ProjectQuestion>), TicketError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let lanes = std::iter::repeat_n("?", OPEN_LANE_ORDER.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (open, doing) = tx.query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(status = 'doing'), 0) FROM tickets \
+                 WHERE deleted_at IS NULL AND status IN ({lanes})"
+            ),
+            rusqlite::params_from_iter(OPEN_LANE_ORDER),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let to_decide = tx.query_row(
+            "SELECT COUNT(*) FROM questions WHERE status = 'open' AND clarify_at IS NULL",
+            (),
+            |row| row.get(0),
+        )?;
+        let rows = self.list_questions_project(statuses)?;
+        tx.finish()?;
+        Ok((
+            InboxCounts {
+                open,
+                doing,
+                to_decide,
+            },
+            rows,
+        ))
+    }
+
     /// List questions across EVERY ticket (the project-wide inbox mode,
-    /// TCK-0027's `GET /api/questions`): optionally filtered to a status
+    /// TCK-0027's `GET /api/projects/{code}/questions`): optionally filtered to a status
     /// set (empty slice = every status), oldest first (`date`, then the
     /// local insertion order — TCK-0131: ids are random, and `created_n`
     /// only orders within one ticket's log) —

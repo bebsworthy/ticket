@@ -128,7 +128,7 @@ Rust, `crates/ticket/src/`:
 | `discussion.rs` | the comment/question event log: line codec, content-addressed `eid`, hybrid clock, the fold |
 | `model/` | typed entities, the status-history fold |
 | `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
-| `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload) · asset commands · agent briefing |
+| `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` | FTS5 search |
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
@@ -142,8 +142,8 @@ Rust, `crates/ticket/src/`:
 | `mirror/lock.rs` · `mirror/git.rs` | cross-process mirror lock · the one way to spawn git |
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`) |
-| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations |
-| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (SSE hub and watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
+| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `reader.rs` the read-only handle and the change probe of the cross-project routes |
+| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `inbox.rs` (`GET /api/questions`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 
@@ -151,10 +151,10 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 
 | Area | Purpose |
 |---|---|
-| `src/api/` | typed fetch clients, envelope unwrapping; `projectApiPath` (`envelope.ts`) is the one place that prefixes `/api/projects/<CODE>` |
+| `src/api/` | typed fetch clients, envelope unwrapping; `projectApiPath` (`envelope.ts`) is the one place that prefixes `/api/projects/<CODE>`, `globalRequest` the one way around it (`/api/questions`) |
 | `src/state/queries.svelte.ts` | the query cache; every project-scoped key goes through `projectKey(code, path)` |
-| `src/events/` | SSE subscription → cache invalidation |
-| `src/routes/` | `Root` (shell, router) · `Board` · `Detail` · `Questions` · `Themes` · `History` · `Plan` |
+| `src/events/` | SSE subscription → cache invalidation: `ProjectFeed`, and `GlobalFeed` (every project, open on `/q` only; never both) over one connection lifecycle |
+| `src/routes/` | `Root` (shell, router) · `Board` · `Detail` · `Questions` and `AllQuestions` (one project's rows, every project's: both hand them to `components/QuestionsInbox.svelte`) · `Themes` · `History` · `Plan` |
 | `src/lib/` | domain logic: board model and filters, editor, palette, comment doc model, relations, questions, router, themes |
 | `src/lib/markdown/` | the tracked by-construction markdown renderer (`render.ts`, no innerHTML) and the post-render mermaid pass (`mermaid.ts`, a lazy chunk graph; see docs/build.md; `renderDiagram` renders one diagram for the asset viewer) |
 | asset viewer | `lib/assetKind.ts` (the one owner of per-kind helpers), `lib/assetText.ts` (streamed, limited text fetch), `components/AssetViewer.svelte` (the preview body by kind) and `AssetViewerDialog.svelte` (the modal, a lazy chunk Detail opens from `?asset=`) |
@@ -219,8 +219,13 @@ is just a hand edit the next import applies. `history.log`,
 write before any handler runs (403, SPEC §7 "Request boundary"). The project
 is in the URL: every project-scoped route, SSE included, is
 `/api/projects/{CODE}/…`, resolved once by the `ProjectPath` extractor
-(`server/api.rs`) into `AppState::project`'s per-shortcode cache; only
-`/api/health` and `/api/projects` are global. There is no project header
+(`server/api.rs`) into `AppState::project`'s per-shortcode cache. Global
+are only `/api/health`, `/api/projects` and the cross-project pair
+`/api/questions` and `/api/events` (TCK-st5d). That pair never goes through
+the cache: each project is read through a read-only connection of its own
+(`store/reader.rs`), on a thread of its own rather than the blocking pool
+(which is finite, and which the runtime waits for at exit), so a project
+that is busy, hung or broken costs the others nothing. There is no project header
 and no default project — the boot project is just the first cache entry,
 and outside any project there is none (`resolution::resolve_optional`;
 `/` is then the picker) — so browser-loaded URLs (`<img src>`, links, new tabs) reach the right

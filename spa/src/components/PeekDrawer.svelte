@@ -106,7 +106,7 @@
   .from .mono {
     font-family: var(--tk-font-mono);
   }
-  /* Keep in step with the hosts' reserved inset (Questions.svelte,
+  /* Keep in step with the hosts' reserved inset (QuestionsInbox.svelte,
      QuestionPage.svelte). */
   @media (min-width: 62.5rem) {
     .peek.docked {

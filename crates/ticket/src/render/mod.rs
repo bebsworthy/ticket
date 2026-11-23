@@ -46,7 +46,9 @@
 
 use crate::comments::{is_drifted, ReanchorReport};
 use crate::model::{Asset, Comment, Ticket, TicketStatus};
-use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, TicketCounts};
+use crate::store::{
+    ContentTarget, LinkEntries, ListedTicket, ProjectQuestion, QuestionView, TicketCounts,
+};
 
 /// Version of the CLI's markdown output contract (SPEC §6): agents may
 /// parse markdown output, so its shape must not churn between releases;
@@ -207,7 +209,13 @@ use crate::store::{ContentTarget, LinkEntries, ListedTicket, QuestionView, Ticke
 /// only when a ticket has live assets, so every existing brief golden stays
 /// byte-identical; MD_FMT_VERSION moves to `17` with the new golden
 /// (brief-assets.md).
-pub const MD_FMT_VERSION: u32 = 17;
+/// TCK-st5d **adds a command**: `ticket project questions` joins the CLI
+/// tree (help-tree.txt: the `project` page and its own) and lists the
+/// questions of every registered project, one `## Open questions · <CODE>`
+/// section per project with a `| Ticket | ID | Question | Suggestions |`
+/// table. No existing render changes; MD_FMT_VERSION moves to `18` with the
+/// new golden (project-questions.md).
+pub const MD_FMT_VERSION: u32 = 18;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -614,53 +622,79 @@ pub fn question_list_heading(id: &str, status: &str) -> String {
 pub fn question_list_table(questions: &[QuestionView]) -> String {
     let mut table = String::from("| ID | Question | Suggestions |\n|---|---|---|");
     for view in questions {
-        let hint = match view.suggestions.len() {
-            0 => "0".to_string(),
-            total => format!(
-                "{total} ({} approved)",
-                view.suggestions
-                    .iter()
-                    .filter(|suggestion| suggestion.approved)
-                    .count()
-            ),
-        };
-        // TCK-97av: the blocking prefix, then (TCK-6cbv) the clarify
-        // marker; and the multiple / default hints.
-        let mut prefix = String::new();
-        if view.question.blocking {
-            prefix.push_str("**blocking** · ");
-        }
-        if view.question.clarify_at.is_some() {
-            prefix.push_str("**clarify** · ");
-        }
-        // TCK-6cbv: the clarify note, truncated, after the question.
-        let note = view
-            .question
-            .clarify_note
-            .as_deref()
-            .filter(|_| view.question.clarify_at.is_some())
-            .map(|note| {
-                format!(
-                    " — clarify: {}",
-                    cell(&preview_at(note, CLARIFY_NOTE_PREVIEW_WIDTH))
-                )
-            })
-            .unwrap_or_default();
-        let mut hint = hint;
-        if view.question.multiple {
-            hint.push_str(" · multiple");
-        }
-        if let Some(default) = view.question.default_option {
-            hint.push_str(&format!(" · default {default}"));
-        }
+        table.push_str(&format!("\n| {}", question_list_cells(view)));
+    }
+    table
+}
+
+/// The `project questions` table (TCK-st5d): [`question_list_table`] with a
+/// leading `Ticket` column — the list spans tickets, and answering needs
+/// the ticket id:
+///
+/// ```text
+/// | Ticket | ID | Question | Suggestions |
+/// |---|---|---|---|
+/// | TCK-m2x7 | q-7k2m9xq | You want A or B? | 2 (0 approved) |
+/// ```
+pub fn project_question_table(rows: &[ProjectQuestion]) -> String {
+    let mut table = String::from("| Ticket | ID | Question | Suggestions |\n|---|---|---|---|");
+    for row in rows {
         table.push_str(&format!(
-            "\n| {} | {prefix}{}{note} | {} |",
-            view.question.id,
-            cell(&preview_at(&view.question.question, QUESTION_PREVIEW_WIDTH)),
-            hint
+            "\n| {} | {}",
+            row.view.question.ticket,
+            question_list_cells(&row.view)
         ));
     }
     table
+}
+
+/// The `ID | Question | Suggestions |` cells of one listed question.
+fn question_list_cells(view: &QuestionView) -> String {
+    let hint = match view.suggestions.len() {
+        0 => "0".to_string(),
+        total => format!(
+            "{total} ({} approved)",
+            view.suggestions
+                .iter()
+                .filter(|suggestion| suggestion.approved)
+                .count()
+        ),
+    };
+    // TCK-97av: the blocking prefix, then (TCK-6cbv) the clarify
+    // marker; and the multiple / default hints.
+    let mut prefix = String::new();
+    if view.question.blocking {
+        prefix.push_str("**blocking** · ");
+    }
+    if view.question.clarify_at.is_some() {
+        prefix.push_str("**clarify** · ");
+    }
+    // TCK-6cbv: the clarify note, truncated, after the question.
+    let note = view
+        .question
+        .clarify_note
+        .as_deref()
+        .filter(|_| view.question.clarify_at.is_some())
+        .map(|note| {
+            format!(
+                " — clarify: {}",
+                cell(&preview_at(note, CLARIFY_NOTE_PREVIEW_WIDTH))
+            )
+        })
+        .unwrap_or_default();
+    let mut hint = hint;
+    if view.question.multiple {
+        hint.push_str(" · multiple");
+    }
+    if let Some(default) = view.question.default_option {
+        hint.push_str(&format!(" · default {default}"));
+    }
+    format!(
+        "{} | {prefix}{}{note} | {} |",
+        view.question.id,
+        cell(&preview_at(&view.question.question, QUESTION_PREVIEW_WIDTH)),
+        hint
+    )
 }
 
 /// One rendered question — the updated-object block the mutation commands
