@@ -8,8 +8,10 @@ import Plan from "../src/routes/Plan.svelte";
 import {
   afterDeps,
   planLayout,
+  planOrder,
   progressLabel,
   progressRatio,
+  shownBlockers,
   stateCounts,
   stateLabel,
   stateTitle,
@@ -121,6 +123,63 @@ describe("plan helpers", () => {
     // An all-done plan has no steps.
     expect(planLayout({ ...data, streams: data.streams.slice(0, 2) }).steps).toEqual([]);
   });
+
+  it("shows a blocker only when the plan order does not imply it, or it matters now (TCK-ecm6)", () => {
+    const data: PlanData = {
+      streams: [
+        stream("Up", { state: "active", current: "PLN-u1", tickets: [ticket("PLN-u1", "doing")] }),
+        stream("Mid", { after: ["Up"], state: "waiting", waiting_on: ["Up"], tickets: [ticket("PLN-m1", "todo")] }),
+        stream("Par", { state: "ready", current: "PLN-p1", tickets: [ticket("PLN-p1", "todo", { blocked_by: ["PLN-p2"] }), ticket("PLN-p2", "todo")] }),
+        stream("Low", {
+          after: ["Mid"],
+          state: "waiting",
+          waiting_on: ["Up", "Mid"],
+          current: "PLN-l1",
+          tickets: [
+            // Upstream, directly and transitively: implied.
+            ticket("PLN-l1", "todo", { blocked_by: ["PLN-m1", "PLN-u1"] }),
+            // Earlier in the stream: implied. Parallel stream, none: gaps.
+            ticket("PLN-l2", "todo", { blocked_by: ["PLN-l1", "PLN-p1", "PLN-zzzz", "PLN-l3", "PLN-p2"] }),
+            ticket("PLN-l3", "todo"),
+            ticket("PLN-l4", "doing", { blocked_by: ["PLN-l3", "PLN-u1"] }),
+            ticket("PLN-l5", "done", { blocked_by: ["PLN-p1"] }),
+          ],
+        }),
+        stream("Act", {
+          after: ["Up"],
+          state: "active",
+          current: "PLN-c1",
+          tickets: [
+            ticket("PLN-c1", "todo", { blocked_by: ["PLN-u1"] }),
+            ticket("PLN-c2", "todo", { blocked_by: ["PLN-c1"] }),
+          ],
+        }),
+      ],
+      waves: [],
+      unplanned: [],
+    };
+    const order = planOrder(data);
+    const shown = (name: string, index: number) => {
+      const of = data.streams.find((s) => s.name === name)!;
+      return shownBlockers(order, of, of.tickets[index]!);
+    };
+    expect(shown("Low", 0)).toEqual({ outOfOrder: [], inOrder: [] });
+    expect(shown("Low", 1)).toEqual({
+      outOfOrder: [
+        { where: "Par", ids: ["PLN-p1", "PLN-p2"] },
+        { where: "no stream", ids: ["PLN-zzzz"] },
+        { where: "later in this stream", ids: ["PLN-l3"] },
+      ],
+      inOrder: [],
+    });
+    // A doing ticket keeps its implied blockers; a closed one shows none.
+    expect(shown("Low", 3)).toEqual({ outOfOrder: [], inOrder: ["PLN-l3", "PLN-u1"] });
+    expect(shown("Low", 4)).toEqual({ outOfOrder: [], inOrder: [] });
+    // The current ticket of a ready/active stream keeps them; the next does not.
+    expect(shown("Act", 0)).toEqual({ outOfOrder: [], inOrder: ["PLN-u1"] });
+    expect(shown("Act", 1)).toEqual({ outOfOrder: [], inOrder: [] });
+    expect(shown("Par", 0).outOfOrder).toEqual([{ where: "later in this stream", ids: ["PLN-p2"] }]);
+  });
 });
 
 describe("the Plan route", () => {
@@ -165,7 +224,9 @@ describe("the Plan route", () => {
     expect(cards[1]!.getAttribute("aria-current")).toBe("step");
     expect(cards[1]!.querySelector('[data-testid="plan-card-next"]')).not.toBeNull();
     expect(cards[1]!.querySelector('[data-testid="plan-card-assignee"]')?.textContent).toBe("assignee: agent-a");
-    expect(cards[2]!.textContent).toContain("blocked by PLN-zzzz");
+    expect(cards[2]!.querySelector('[data-testid="plan-card-out-of-order"]')?.textContent?.trim()).toBe(
+      "blocked by PLN-zzzz (no stream) · not in plan order",
+    );
     expect(cards[1]!.getAttribute("href")).toBe("/PLN/t/PLN-b2b2");
     // A waiting stream: plain "Waiting" (the deps in its after list, the
     // transitive set in the tooltip), compact rows, no "Next".

@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-ecm6 — Plan page: only the blockers that matter.** A long
+  "blocked by" list no longer hides the ticket's title or makes the page
+  scroll sideways. Blockers the plan order already implies are gone, so
+  the rest stand out: they name their stream and say "not in plan order".
+  A ticket being worked on keeps showing every open blocker.
 - **TCK-ej25 — `ticket serve` starts outside a project.** It used to exit
   1 with "no Ticket project found" although a running server reaches every
   registered project. Started anywhere else it now serves them all:

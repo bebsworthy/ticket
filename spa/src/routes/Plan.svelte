@@ -5,8 +5,9 @@
   // layer of the waiting streams, then the finished streams folded into
   // one closed "Done" block. Streams wrap in a grid. Ready/active streams
   // show full ticket cards with the current one marked "Next"; waiting and
-  // done streams show compact rows. The unplanned todo tickets sit in a
-  // side list. Plans are written on the CLI (`ticket plan set`).
+  // done streams show compact rows. A blocker shows only when the plan
+  // order does not imply it, or it matters now (TCK-ecm6). The unplanned
+  // todo tickets sit in a side list. Plans are written on the CLI (`ticket plan set`).
   //
   // One fetch (`GET /api/plan`, every state computed server-side); SSE
   // `plan` events and every `task`/`link` event invalidate it
@@ -18,14 +19,17 @@
   import {
     afterDeps,
     planLayout,
+    planOrder,
     progressLabel,
     progressRatio,
+    shownBlockers,
     startable,
     stateCounts,
     stateLabel,
     stateTitle,
     ticketCount,
     unblocks,
+    type ShownBlockers,
   } from "../lib/plan.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import type { PlanData, PlanStream } from "../api/types.ts";
@@ -42,6 +46,7 @@
   });
 
   const layout = $derived(plan.data ? planLayout(plan.data) : { steps: [], done: [] });
+  const order = $derived(plan.data ? planOrder(plan.data) : { at: new Map(), upstream: new Map() });
   const counts = $derived(plan.data ? stateCounts(plan.data) : null);
 
   function open(event: MouseEvent, id: string): void {
@@ -53,6 +58,17 @@
   const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
   const href = (id: string) => `/${projectCode}/t/${encodeURIComponent(id)}`;
 </script>
+
+{#snippet blockers(shown: ShownBlockers)}
+  {#if shown.inOrder.length > 0}
+    <span class="blocked" data-testid="plan-card-blocked">blocked by {shown.inOrder.join(", ")}</span>
+  {/if}
+  {#if shown.outOfOrder.length > 0}
+    <span class="blocked" data-testid="plan-card-out-of-order">
+      blocked by {shown.outOfOrder.map((g) => `${g.ids.join(", ")} (${g.where})`).join(", ")} · not in plan order
+    </span>
+  {/if}
+{/snippet}
 
 {#snippet streamCard(data: PlanData, stream: PlanStream)}
   {@const full = startable(stream)}
@@ -108,7 +124,7 @@
     <ol class={full ? "cards" : "rows"}>
       {#each stream.tickets as ticket (ticket.id)}
         {@const isNext = full && ticket.id === stream.current}
-        {@const blocked = ticket.blocked_by.length > 0 && !ticket.closed}
+        {@const shown = shownBlockers(order, stream, ticket)}
         <li>
           <a
             class="card"
@@ -130,10 +146,10 @@
                 {#if isNext}<span class="next" data-testid="plan-card-next">Next</span>{/if}
               </span>
               <span class="title">{ticket.title}</span>
-              {#if ticket.assignee || blocked}
+              {#if ticket.assignee || shown.inOrder.length > 0 || shown.outOfOrder.length > 0}
                 <span class="flags">
                   {#if ticket.assignee}<span data-testid="plan-card-assignee">assignee: {ticket.assignee}</span>{/if}
-                  {#if blocked}<span class="blocked">blocked by {ticket.blocked_by.join(", ")}</span>{/if}
+                  {@render blockers(shown)}
                 </span>
               {/if}
             {:else}
@@ -141,7 +157,7 @@
               <span class="id mono">{ticket.id}</span>
               <span class="title" title={ticket.title}>{ticket.title}</span>
               {#if ticket.assignee}<span class="who" data-testid="plan-card-assignee">assignee: {ticket.assignee}</span>{/if}
-              {#if blocked}<span class="blocked">blocked by {ticket.blocked_by.join(", ")}</span>{/if}
+              {@render blockers(shown)}
             {/if}
           </a>
         </li>
@@ -309,7 +325,7 @@
   .grid {
     display: grid;
     gap: var(--tk-space-3);
-    grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
   }
   .stream {
     border: 1px solid var(--tk-border);
@@ -367,6 +383,7 @@
     font-size: var(--tk-font-size-xs);
     gap: var(--tk-space-1);
     margin: 0;
+    overflow-wrap: anywhere;
   }
   .deps {
     align-items: center;
@@ -438,8 +455,9 @@
     background: none;
     border: none;
     flex-direction: row;
+    flex-wrap: wrap;
     font-size: var(--tk-font-size-xs);
-    gap: var(--tk-space-1);
+    gap: 0 var(--tk-space-1);
     min-width: 0;
     padding: 1px 0;
   }
@@ -450,7 +468,10 @@
     color: var(--tk-text-muted);
     flex: none;
   }
+  /* TCK-ecm6: the zero basis keeps the title on the id's line however long
+     it is; the blockers take the next line, under the id, and wrap. */
   .card.compact .title {
+    flex: 1 1 0;
     font-size: var(--tk-font-size-xs);
     min-width: 0;
     overflow: hidden;
@@ -458,12 +479,18 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .card.compact .who,
-  .card.compact .blocked {
-    flex: none;
-  }
   .card.compact .who {
     color: var(--tk-text-muted);
+    flex: none;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card.compact .blocked {
+    box-sizing: border-box;
+    flex: 0 0 100%;
+    padding-left: calc(8px + var(--tk-space-1));
   }
   .card.closed .title {
     color: var(--tk-text-muted);
@@ -503,8 +530,13 @@
     flex-wrap: wrap;
     gap: var(--tk-space-2);
   }
+  .flags > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .blocked {
     color: var(--tk-danger);
+    overflow-wrap: anywhere;
   }
   .title {
     font-size: var(--tk-font-size-sm);

@@ -68,3 +68,60 @@ test.describe("plan view (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("plan-empty")).toBeVisible({ timeout: 5000 });
   });
 });
+
+// TCK-ecm6: long blocker lists squeezed a compact row's title to nothing
+// and ran out of the card; blockers the plan order implies are not shown.
+test.describe("plan blockers (spawned server, hermetic temp project)", () => {
+  const p = useProject("PLB", () => {
+    for (let n = 1; n <= 10; n += 1) cli(["task", "new", `Ticket number ${n} with a fairly long title to cut`, "--status", "todo"]);
+    cli(["plan", "set"], {
+      input: [
+        "## base",
+        "- PLB-0001",
+        "## a-parallel-stream-with-a-rather-long-name-of-its-own",
+        ...[2, 3, 4, 5, 6, 7, 8].map((n) => `- PLB-000${n}`),
+        "## late after base",
+        "- PLB-0009",
+        "- PLB-0010",
+        "",
+      ].join("\n"),
+    });
+    for (const n of [2, 3, 4, 5, 6, 7, 8]) cli(["task", "PLB-0009", "link", "add", "blocked-by", `PLB-000${n}`]);
+    cli(["task", "PLB-0010", "link", "add", "blocked-by", "PLB-0001"]);
+    cli(["task", "PLB-0010", "link", "add", "blocked-by", "PLB-0009"]);
+    cli(["task", "PLB-0010", "update"], { input: JSON.stringify({ assignee: "an-agent-with-a-very-long-name-indeed" }) });
+  });
+  const { cli, r } = p;
+
+  for (const width of [320, 375, 1440]) {
+    test(`titles keep their line and nothing leaves the card at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${p.base}/PLB/plan`);
+      const late = page.locator('[data-testid="plan-stream"][data-stream="late"]');
+      const gaps = late.locator(r('[data-id="PLB-0009"]')).getByTestId("plan-card-out-of-order");
+      for (const n of [2, 3, 4, 5, 6, 7, 8]) await expect(gaps).toContainText(r(`PLB-000${n}`));
+      await expect(gaps).toContainText(" (a-parallel-stream-with-a-rather-long-name-of-its-own) · not in plan order");
+      // Implied by the plan (upstream stream, earlier ticket): not shown.
+      await expect(late.locator(r('[data-id="PLB-0010"]'))).not.toContainText("blocked by");
+      const boxes = await late.evaluate((article) => {
+        const right = article.getBoundingClientRect().right;
+        return [...article.querySelectorAll<HTMLElement>('[data-testid="plan-card"]')].map((card) => ({
+          title: card.querySelector(".title")!.getBoundingClientRect().width,
+          sameLine:
+            Math.abs(card.querySelector(".title")!.getBoundingClientRect().top - card.querySelector(".id")!.getBoundingClientRect().top) < 6,
+          over: Math.max(...[...card.querySelectorAll("span")].map((el) => el.getBoundingClientRect().right)) - right,
+          scrolls: card.scrollWidth - card.clientWidth,
+        }));
+      });
+      expect(boxes).toHaveLength(2);
+      for (const box of boxes) {
+        expect(box.title).toBeGreaterThan(40);
+        expect(box.sameLine).toBe(true);
+        expect(box.over).toBeLessThanOrEqual(0);
+        expect(box.scrolls).toBeLessThanOrEqual(0);
+      }
+      // Against the set width: innerWidth grows with the overflow on a phone.
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    });
+  }
+});

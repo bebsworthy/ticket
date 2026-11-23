@@ -2,7 +2,7 @@
 // unfinished work, the done block, the dependency and progress labels.
 // The server computes every state; this module only arranges and words it.
 
-import type { PlanData, PlanStream } from "../api/types.ts";
+import type { PlanData, PlanStream, PlanTicket } from "../api/types.ts";
 
 /** The view's layout: `steps[0]` is "Ready now" (every ready or active
  * stream), each later step the waiting streams one dependency layer
@@ -71,6 +71,67 @@ export function unblocks(data: PlanData, stream: PlanStream): string[] {
   return data.streams
     .filter((other) => other.state !== "done" && other.after.includes(stream.name))
     .map((other) => other.name);
+}
+
+/** Where each planned ticket sits, and every stream's transitive `after`
+ * set — what `shownBlockers` needs, computed once per plan. */
+export interface PlanOrder {
+  at: Map<string, { stream: string; index: number }>;
+  upstream: Map<string, Set<string>>;
+}
+
+export function planOrder(data: PlanData): PlanOrder {
+  const at: PlanOrder["at"] = new Map();
+  const after = new Map(data.streams.map((stream) => [stream.name, stream.after]));
+  const upstream: PlanOrder["upstream"] = new Map();
+  for (const stream of data.streams) {
+    stream.tickets.forEach((ticket, index) => at.set(ticket.id, { stream: stream.name, index }));
+    const seen = new Set<string>();
+    const queue = [...stream.after];
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      queue.push(...(after.get(name) ?? []));
+    }
+    upstream.set(stream.name, seen);
+  }
+  return { at, upstream };
+}
+
+/** The blockers a plan card shows (TCK-ecm6). */
+export interface ShownBlockers {
+  /** Blockers the plan does not put first (a gap in the plan), grouped by
+   * `where`: their stream, `later in this stream`, or `no stream`. */
+  outOfOrder: { where: string; ids: string[] }[];
+  /** Blockers the plan order implies (an earlier ticket of the stream, or
+   * any ticket of a stream it comes after) — kept only where they matter
+   * now: the ticket is `doing`, or is the current ticket of a ready/active
+   * stream. Empty otherwise: the order already says it. */
+  inOrder: string[];
+}
+
+export function shownBlockers(order: PlanOrder, stream: PlanStream, ticket: PlanTicket): ShownBlockers {
+  const shown: ShownBlockers = { outOfOrder: [], inOrder: [] };
+  if (ticket.closed) return shown;
+  const mine = order.at.get(ticket.id)?.index ?? 0;
+  const upstream = order.upstream.get(stream.name);
+  const live = ticket.status === "doing" || (startable(stream) && ticket.id === stream.current);
+  const gap = (where: string, id: string) => {
+    const group = shown.outOfOrder.find((g) => g.where === where);
+    if (group) group.ids.push(id);
+    else shown.outOfOrder.push({ where, ids: [id] });
+  };
+  for (const id of ticket.blocked_by) {
+    const at = order.at.get(id);
+    if (at === undefined) {
+      gap("no stream", id);
+    } else if (at.stream === stream.name ? at.index < mine : upstream?.has(at.stream)) {
+      if (live) shown.inOrder.push(id);
+    } else {
+      gap(at.stream === stream.name ? "later in this stream" : at.stream, id);
+    }
+  }
+  return shown;
 }
 
 /** Whether the stream's current ticket is work to pick up now. */
