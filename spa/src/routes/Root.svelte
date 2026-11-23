@@ -2,10 +2,11 @@
   // Root route (/) — no project in the URL: read the project the server
   // booted in (GET /api/health `served`) and redirect to its board, so
   // every later API call names it in the path (TCK-nmah: the API itself
-  // has no default project). Q2 (TCK-0036): when a
-  // human lands here (fresh install, or server restarted) the picker is
-  // a welcome panel — project cards with counts, the init hint for new
-  // ones. A failed health check falls back to this listing too.
+  // has no default project). A server started outside any project serves
+  // none (`served: null`, TCK-ej25): no redirect, this page IS the answer.
+  // Q2 (TCK-0036): when a human lands here the picker is a welcome panel —
+  // project cards with counts, the init hint for new ones. A failed health
+  // check falls back to this listing too.
   import { health, projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -25,8 +26,9 @@
     };
   });
 
-  // Redirect once the primary resolves (replace, not push — "/" is not a
-  // state the user should be able to go "back" into mid-redirect).
+  // Redirect once the primary resolves, when there is one (replace, not
+  // push — "/" is not a state the user should be able to go "back" into
+  // mid-redirect).
   $effect(() => {
     if (status.data?.served) router.replace(`/${status.data.served}`);
   });
@@ -39,7 +41,7 @@
 <section class="root" data-testid="root">
   <h1 class="tk-page-title">ticket</h1>
   <p class="tagline" data-testid="root-tagline">Pick a project</p>
-  {#if status.data}
+  {#if status.data?.served}
     {@const served = (projects.data ?? []).find((row) => row.shortcode === status.data?.served)}
     <p class="primary-note" data-testid="root-primary">
       Serving <strong>{status.data.served}</strong>{#if served && served.tickets !== null}{" "}· {served.tickets} tickets{/if}
@@ -59,7 +61,10 @@
       </li>
     {/each}
   </ul>
-  {#if (projects.data ?? []).length === 0 && !projects.loading}
+  {#if projects.error}
+    <!-- An unreadable registry is not an empty one (TCK-ej25). -->
+    <p class="error" data-testid="projects-error">{(projects.error as Error).message}</p>
+  {:else if (projects.data ?? []).length === 0 && !projects.loading}
     <p class="hint">
       None yet — create one with
       <code>ticket init CODE --path ./your-repo</code>

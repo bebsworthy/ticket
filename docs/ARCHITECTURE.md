@@ -221,8 +221,9 @@ is in the URL: every project-scoped route, SSE included, is
 `/api/projects/{CODE}/…`, resolved once by the `ProjectPath` extractor
 (`server/api.rs`) into `AppState::project`'s per-shortcode cache; only
 `/api/health` and `/api/projects` are global. There is no project header
-and no default project — the boot project is just the first cache entry —
-so browser-loaded URLs (`<img src>`, links, new tabs) reach the right
+and no default project — the boot project is just the first cache entry,
+and outside any project there is none (`resolution::resolve_optional`;
+`/` is then the picker) — so browser-loaded URLs (`<img src>`, links, new tabs) reach the right
 project like every `fetch`. Handlers run
 the cores on `spawn_blocking` under a per-project mutex. In-process writes
 publish to the project's event hub; a watcher also reconciles cheap

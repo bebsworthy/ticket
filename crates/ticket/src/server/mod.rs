@@ -16,9 +16,13 @@
 //!              .layer(guard)
 //! ```
 //!
-//! Lifecycle: startup log (`ticket serve · TCK · http://127.0.0.1:7878` +
-//! a registry summary line) on **stderr** — stdout stays clean for the
-//! `--json` envelope; browser open via a plain `Command` (`open` /
+//! Started outside any project it still runs (TCK-ej25): nothing is
+//! `served`, every registered project is reachable, `/` is the picker.
+//!
+//! Lifecycle: startup log (`ticket serve · TCK · http://127.0.0.1:7878`,
+//! or `… · all · …` without a boot project, + a registry summary line) on
+//! **stderr** — stdout stays clean for the `--json` envelope; browser open
+//! via a plain `Command` (`open` /
 //! `xdg-open`, `$TICKET_BROWSER` override), suppressed by `--no-open` or
 //! an absent session, and a failure is a warning, never fatal; graceful
 //! shutdown on ctrl_c/SIGTERM with a hard 2 s deadline, then clean exit 0.
@@ -38,7 +42,6 @@ mod guard;
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,25 +81,23 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 ///
 /// Every project-scoped route names its project in the path,
 /// `/api/projects/{CODE}/…` ([`api`]'s `ProjectPath` extractor →
-/// [`AppState::project`]). The boot project (CWD-resolved) is inserted
-/// into the cache at startup but is **not a default**: no route answers
-/// from it unless the URL names it. Other registry projects open on
-/// demand through the normal resolution rules (`resolution::resolve_with`
-/// — registry entry must be backed by a matching config) and are cached
-/// per shortcode. Cross-project writes are allowed (single human, local).
+/// [`AppState::project`]). The boot project (CWD-resolved), when there is
+/// one, is inserted into the cache at startup — what makes an unregistered
+/// project servable — but is **not a default**: no route answers from it
+/// unless the URL names it. Other registry projects open on demand through
+/// the normal resolution rules (`resolution::resolve_code` — registry
+/// entry must be backed by a matching config) and are cached per
+/// shortcode. Cross-project writes are allowed (single human, local).
 /// Opening a project reads the registry the way every reader does
 /// (lock-free; only registry writers flock).
 #[derive(Debug, Clone)]
 pub struct AppState {
     /// Per-shortcode cache of open projects, each with its one connection.
     projects: Arc<Mutex<HashMap<String, Arc<Mutex<ResolvedProject>>>>>,
-    /// The boot project's shortcode (CWD-resolved). Informational only
+    /// The boot project's shortcode (CWD-resolved); `None` when serve
+    /// started outside any project (TCK-ej25). Informational only
     /// (`GET /api/health` `served`); never a default selection.
-    served: String,
-    /// The boot working directory — the resolution start point when a
-    /// request selects another project by code (the code path ignores it,
-    /// but it keeps [`AppState`] self-contained for tests).
-    boot_cwd: PathBuf,
+    served: Option<String>,
     /// SPA asset source (embedded folder or `$TICKET_SPA_DIR`).
     pub assets: Assets,
     /// `$TICKET_SERVE_SLOW_MS` graceful-drain test hook (see
@@ -109,21 +110,21 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Build the state around the boot-resolved primary project.
+    /// Build the state around the boot-resolved primary project, if any.
     pub(crate) fn new(
-        primary: ResolvedProject,
-        boot_cwd: PathBuf,
+        primary: Option<ResolvedProject>,
         assets: Assets,
         stub_delay: Option<Duration>,
         shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
-        let code = primary.shortcode.clone();
-        let mut cache = HashMap::new();
-        cache.insert(code.clone(), Arc::new(Mutex::new(primary)));
+        let served = primary.as_ref().map(|project| project.shortcode.clone());
+        let cache: HashMap<_, _> = primary
+            .into_iter()
+            .map(|project| (project.shortcode.clone(), Arc::new(Mutex::new(project))))
+            .collect();
         Self {
             projects: Arc::new(Mutex::new(cache)),
-            served: code,
-            boot_cwd,
+            served,
             assets,
             stub_delay,
             shutdown,
@@ -135,9 +136,9 @@ impl AppState {
         self.shutdown.clone()
     }
 
-    /// The boot project's shortcode (`GET /api/health` `served`).
-    pub(crate) fn served(&self) -> &str {
-        &self.served
+    /// The boot project's shortcode (`GET /api/health` `served`), if any.
+    pub(crate) fn served(&self) -> Option<&str> {
+        self.served.as_deref()
     }
 
     /// The project a request names: `code` from the
@@ -163,7 +164,7 @@ impl AppState {
         // Open through the normal resolution rules: registry lookup +
         // config backing + Store::open (WAL, busy timeout, migrations).
         let registry = Registry::load_default()?;
-        let mut resolved = resolution::resolve_with(Some(code), &self.boot_cwd, &registry)?;
+        let mut resolved = resolution::resolve_code(code, &registry)?;
         // TCK-0137: served writes take the process's actor, like the CLI.
         resolved.actor = crate::actor::ActorSource::Process;
         let shared = Arc::new(Mutex::new(resolved));
@@ -225,8 +226,8 @@ fn asset_response(body: Vec<u8>, mime: &str, cache: &'static str) -> Response {
 
 /// `ticket serve` entry point: run the server to completion on a fresh
 /// multi-thread tokio runtime (the CLI itself stays sync). Returns the
-/// stopped-confirmation output on a clean shutdown; errors (no project,
-/// port in use, …) take the standard `TicketError` exit paths.
+/// stopped-confirmation output on a clean shutdown; errors (unknown
+/// `--project`, port in use, …) take the standard `TicketError` exit paths.
 pub fn cmd_serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, TicketError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -241,11 +242,11 @@ pub fn cmd_serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, T
 }
 
 /// Resolve the project (same rules as every other command: `--project` /
-/// `TICKET_PROJECT` → registry, else walk-up; none → the standard
-/// resolution error, exit 1), bind loopback, log, open the browser, serve
-/// until ctrl_c/SIGTERM.
+/// `TICKET_PROJECT` → registry, else walk-up), except that a walk-up which
+/// finds none serves without a boot project instead of failing (TCK-ej25);
+/// then bind loopback, log, open the browser, serve until ctrl_c/SIGTERM.
 async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, TicketError> {
-    let resolved = resolution::resolve(ctx)?;
+    let resolved = resolution::resolve_optional(ctx)?;
     let listener = bind_listener(port).await?;
     let addr = listener.local_addr().map_err(|err| {
         TicketError::new(ErrorKind::Io, format!("bound socket has no address: {err}"))
@@ -281,12 +282,15 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     // logged in the TCK-0019 journal). Line 2 lists the OTHER known
     // projects: the SPA switcher needs them (TCK-0020 exposes them via
     // API). Registry unreadability is warn-only — resolution already
-    // validated what serve needs.
-    logln(&format!("ticket serve · {} · {url}", resolved.shortcode));
+    // validated what serve needs. `all` (no boot project, line 2 then lists
+    // every project) is one lowercase word: it cannot be a shortcode, and
+    // the test harnesses parse this line.
+    let served = resolved.as_ref().map(|project| project.shortcode.as_str());
     logln(&format!(
-        "registry: {}",
-        registry_summary(&resolved.shortcode)
+        "ticket serve · {} · {url}",
+        served.unwrap_or("all")
     ));
+    logln(&format!("registry: {}", registry_summary(served)));
     // TCK-n1kg: a binary built without the SPA serves a placeholder page —
     // say so once, on stderr (stdout stays the envelope's).
     let assets = Assets::from_env();
@@ -296,14 +300,7 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         );
     }
 
-    let boot_cwd = std::env::current_dir().unwrap_or_else(|_| resolved.root.clone());
-    let state = AppState::new(
-        resolved,
-        boot_cwd,
-        assets,
-        api::stub_delay_from_env(),
-        shutdown_rx,
-    );
+    let state = AppState::new(resolved, assets, api::stub_delay_from_env(), shutdown_rx);
     let app = router(state);
 
     if !no_open {
@@ -412,10 +409,10 @@ pub(crate) async fn bind_listener(port: u16) -> Result<tokio::net::TcpListener, 
     }
 }
 
-/// The registry summary line: other known projects (`SHORTCODE (path), …`),
-/// `none`, or `unavailable (…)` when the registry cannot be read
-/// (warn-only — see [`serve`]).
-fn registry_summary(current_shortcode: &str) -> String {
+/// The registry summary line: other known projects (`SHORTCODE (path), …`;
+/// every one without a current project), `none`, or `unavailable (…)` when
+/// the registry cannot be read (warn-only — see [`serve`]).
+fn registry_summary(current_shortcode: Option<&str>) -> String {
     match Registry::load_default() {
         Ok(registry) => registry_summary_with(current_shortcode, &registry),
         Err(err) => format!("unavailable ({err})"),
@@ -423,12 +420,12 @@ fn registry_summary(current_shortcode: &str) -> String {
 }
 
 /// The injectable summary core (unit-tested): everything EXCEPT the
-/// current project — the SPA switcher's raw material (TCK-0020).
-fn registry_summary_with(current_shortcode: &str, registry: &Registry) -> String {
+/// current project, if any — the SPA switcher's raw material (TCK-0020).
+fn registry_summary_with(current_shortcode: Option<&str>, registry: &Registry) -> String {
     let others: Vec<String> = registry
         .entries()
         .iter()
-        .filter(|entry| entry.shortcode != current_shortcode)
+        .filter(|entry| Some(entry.shortcode.as_str()) != current_shortcode)
         .map(|entry| format!("{} ({})", entry.shortcode, entry.path.display()))
         .collect();
     if others.is_empty() {
@@ -663,7 +660,8 @@ mod tests {
     fn registry_summary_lists_only_other_projects() {
         let dir = tempfile::tempdir().expect("tempdir");
         let registry = Registry::at(dir.path().join("projects.toml")).expect("empty registry");
-        assert_eq!(registry_summary_with("TCK", &registry), "none");
+        assert_eq!(registry_summary_with(Some("TCK"), &registry), "none");
+        assert_eq!(registry_summary_with(None, &registry), "none");
 
         // Two entries (TCK + ALP): the served project is filtered out.
         let mut registry = registry;
@@ -679,10 +677,14 @@ mod tests {
             task_dir: dir.path().join("alp").join("docs").join("tasks"),
             registered_at: "2026-08-24T00:00:00Z".to_string(),
         });
-        let summary = registry_summary_with("TCK", &registry);
+        let summary = registry_summary_with(Some("TCK"), &registry);
+        let alp = format!("ALP ({})", dir.path().join("alp").display());
+        assert_eq!(summary, alp);
+
+        // TCK-ej25: without a boot project, every entry is listed.
         assert_eq!(
-            summary,
-            format!("ALP ({})", dir.path().join("alp").display())
+            registry_summary_with(None, &registry),
+            format!("TCK ({}), {alp}", dir.path().join("tck").display())
         );
     }
 }

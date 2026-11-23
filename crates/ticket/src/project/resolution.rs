@@ -4,7 +4,8 @@
 //! `TICKET_PROJECT` env — it is the single source, no double lookup) →
 //! registry lookup; else walk up from the **canonicalized** CWD to the
 //! nearest `.ticket/config.toml`; else fail listing the registered
-//! projects and hinting at `ticket init`.
+//! projects and hinting at `ticket init` ([`resolve_optional`], for
+//! `ticket serve`, answers `None` instead — TCK-ej25).
 //!
 //! ## Git worktrees (TCK-0104)
 //!
@@ -171,12 +172,7 @@ pub fn resolve_quiet(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
     let identity = match cached {
         Some(hit) => hit,
         None => {
-            let cwd = std::env::current_dir().map_err(|err| {
-                TicketError::new(
-                    ErrorKind::Io,
-                    format!("cannot determine the current directory: {err}"),
-                )
-            })?;
+            let cwd = current_dir()?;
             let registry = Registry::load_default()?;
             let computed = Arc::new(resolve_identity(
                 ctx.project.as_deref(),
@@ -207,6 +203,39 @@ pub fn resolve_quiet(ctx: &CliContext) -> Result<ResolvedProject, TicketError> {
         store,
         via_worktree: identity.via_worktree.clone(),
         actor: crate::actor::ActorSource::Process,
+    })
+}
+
+/// [`resolve`], with `None` when no project was named and the walk-up from
+/// the working directory simply finds none (TCK-ej25: `ticket serve` starts
+/// anyway). Deliberately narrow — every other failure stays an error: an
+/// unknown code, an unreadable working directory, a project that is there
+/// but cannot be opened, an invalid [`WORKTREE_ENV`]. The registry plays no
+/// part in the walk-up, so an unreadable one does not turn "none here" into
+/// an error.
+pub fn resolve_optional(ctx: &CliContext) -> Result<Option<ResolvedProject>, TicketError> {
+    if ctx.project.is_none() {
+        if let WalkUp::NoProject(none) = walk_up(&current_dir()?, &WorktreeMode::from_env())? {
+            return match none.denied {
+                // Not "none here": a project may be behind it.
+                Some(config) => Err(TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot read {}: permission denied", config.display()),
+                )),
+                None => Ok(None),
+            };
+        }
+    }
+    resolve(ctx).map(Some)
+}
+
+/// The process working directory.
+fn current_dir() -> Result<PathBuf, TicketError> {
+    std::env::current_dir().map_err(|err| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot determine the current directory: {err}"),
+        )
     })
 }
 
@@ -249,7 +278,19 @@ pub fn resolve_with_mode(
     registry: &Registry,
     mode: &WorktreeMode,
 ) -> Result<ResolvedProject, TicketError> {
-    let identity = resolve_identity(project_arg, start_dir, registry, mode)?;
+    open_unattributed(resolve_identity(project_arg, start_dir, registry, mode)?)
+}
+
+/// Resolve a registered project by its code alone (the server: a request
+/// names its project, the working directory never matters). Same rules as
+/// `--project CODE`.
+pub fn resolve_code(code: &str, registry: &Registry) -> Result<ResolvedProject, TicketError> {
+    open_unattributed(resolve_by_code(code, registry)?)
+}
+
+/// Open the store of a resolved identity, with no actor (see
+/// [`ResolvedProject::actor`]).
+fn open_unattributed(identity: ProjectIdentity) -> Result<ResolvedProject, TicketError> {
     let store = Store::open(&identity.root)?;
     Ok(ResolvedProject {
         shortcode: identity.shortcode,
@@ -269,7 +310,43 @@ fn resolve_identity(
 ) -> Result<ProjectIdentity, TicketError> {
     match project_arg {
         Some(code) => resolve_by_code(code, registry),
-        None => walk_up(start_dir, registry, mode),
+        None => match walk_up(start_dir, mode)? {
+            WalkUp::Found(identity) => Ok(identity),
+            WalkUp::NoProject(none) => Err(none.into_error(registry)),
+        },
+    }
+}
+
+/// What the walk-up answers when nothing went wrong.
+enum WalkUp {
+    Found(ProjectIdentity),
+    NoProject(NoProject),
+}
+
+/// The walk-up found no project (resolution order 4).
+struct NoProject {
+    /// The canonical directory the walk started from.
+    start: PathBuf,
+    /// The linked git worktree root the walk refused to climb past
+    /// (TCK-0104).
+    stopped_at: Option<PathBuf>,
+    /// The first config path the walk was not permitted to look at, so it
+    /// read as absent.
+    denied: Option<PathBuf>,
+}
+
+/// Whether `dir` holds a `.ticket/config.toml`; a path the process may not
+/// look at counts as absent and is noted in `denied`.
+fn has_config(dir: &std::path::Path, denied: &mut Option<PathBuf>) -> bool {
+    let path = config_path(dir);
+    match std::fs::metadata(&path) {
+        Ok(meta) => meta.is_file(),
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::PermissionDenied {
+                denied.get_or_insert(path);
+            }
+            false
+        }
     }
 }
 
@@ -349,11 +426,7 @@ fn not_registered_config_error(entry: &crate::project::registry::RegistryEntry) 
 /// Per level: one stat for the config and one for `.git`; a `.git` FILE
 /// adds a small read plus one `commondir` read (see
 /// [`crate::project::worktree`]).
-fn walk_up(
-    start_dir: &std::path::Path,
-    registry: &Registry,
-    mode: &WorktreeMode,
-) -> Result<ProjectIdentity, TicketError> {
+fn walk_up(start_dir: &std::path::Path, mode: &WorktreeMode) -> Result<WalkUp, TicketError> {
     let canonical_start = start_dir.canonicalize().map_err(|err| {
         TicketError::new(
             ErrorKind::Invalid,
@@ -363,50 +436,58 @@ fn walk_up(
             ),
         )
     })?;
+    let mut denied = None;
     let mut dir = canonical_start.as_path();
+    let mut stopped_at = None;
     loop {
-        let has_config = config_path(dir).is_file();
+        let has_config = has_config(dir, &mut denied);
         if let Some(worktree) = detect_linked_worktree(dir) {
-            return worktree_identity(
+            let found = worktree_identity(
                 &worktree.root,
                 has_config,
                 &worktree.main_root,
                 mode,
-                &canonical_start,
-                registry,
-            );
+                &mut denied,
+            )?;
+            if let Some(identity) = found {
+                return Ok(WalkUp::Found(identity));
+            }
+            stopped_at = Some(worktree.root);
+            break;
         }
         if has_config {
-            return identity_at(dir);
+            return Ok(WalkUp::Found(identity_at(dir)?));
         }
         match dir.parent() {
             Some(parent) => dir = parent,
             None => break,
         }
     }
-    Err(no_project_error(&canonical_start, None, registry))
+    Ok(WalkUp::NoProject(NoProject {
+        start: canonical_start,
+        stopped_at,
+        denied,
+    }))
 }
 
 /// The walk reached the linked worktree root `worktree` of the main
 /// checkout `main` (TCK-0104 redirect rules, module docs). Never walks
-/// further up: with no project here, the answer is "no project".
+/// further up: with no project here, the answer is "no project" (`None`).
 fn worktree_identity(
     worktree: &std::path::Path,
-    has_config: bool,
+    local_config: bool,
     main: &std::path::Path,
     mode: &WorktreeMode,
-    start: &std::path::Path,
-    registry: &Registry,
-) -> Result<ProjectIdentity, TicketError> {
-    let local = if has_config {
+    denied: &mut Option<PathBuf>,
+) -> Result<Option<ProjectIdentity>, TicketError> {
+    let local = if local_config {
         Some(identity_at(worktree)?)
     } else {
         None
     };
-    let no_project = || no_project_error(start, Some(worktree), registry);
     match mode {
         WorktreeMode::Redirect => {}
-        WorktreeMode::Local => return local.ok_or_else(no_project),
+        WorktreeMode::Local => return Ok(local),
         WorktreeMode::Invalid(value) => {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
@@ -419,19 +500,19 @@ fn worktree_identity(
             .with_details(json!({ "variable": WORKTREE_ENV, "value": value })));
         }
     }
-    if !config_path(main).is_file() {
-        return local.ok_or_else(no_project);
+    if !has_config(main, denied) {
+        return Ok(local);
     }
     let canonical = identity_at(main)?;
-    match local {
+    Ok(Some(match local {
         // A different shortcode: a genuinely different project that
         // happens to live in a worktree — resolve it as itself.
-        Some(local) if local.shortcode != canonical.shortcode => Ok(local),
-        _ => Ok(ProjectIdentity {
+        Some(local) if local.shortcode != canonical.shortcode => local,
+        _ => ProjectIdentity {
             via_worktree: Some(worktree.to_path_buf()),
             ..canonical
-        }),
-    }
+        },
+    }))
 }
 
 /// The identity of the project whose `.ticket/config.toml` is at `dir`.
@@ -455,38 +536,37 @@ fn identity_at(dir: &std::path::Path) -> Result<ProjectIdentity, TicketError> {
     })
 }
 
-/// Resolution-order-4 failure: list registered projects, hint at init.
-/// `stopped_at` is the linked git worktree root the walk refused to climb
-/// past (TCK-0104).
-fn no_project_error(
-    cwd: &std::path::Path,
-    stopped_at: Option<&std::path::Path>,
-    registry: &Registry,
-) -> TicketError {
-    let boundary = stopped_at
-        .map(|root| {
+impl NoProject {
+    /// The resolution-order-4 failure: list registered projects, hint at
+    /// init.
+    fn into_error(self, registry: &Registry) -> TicketError {
+        let boundary = self
+            .stopped_at
+            .as_ref()
+            .map(|root| {
+                format!(
+                    " (stopped at the git worktree root {} — the walk never climbs past it)",
+                    root.display()
+                )
+            })
+            .unwrap_or_default();
+        let mut details = json!({
+            "walked_up_from": self.start,
+            "registered": registry.entries(),
+        });
+        if let (Some(root), Some(map)) = (&self.stopped_at, details.as_object_mut()) {
+            map.insert("stopped_at_worktree".to_string(), json!(root));
+        }
+        TicketError::new(
+            ErrorKind::NotFound,
             format!(
-                " (stopped at the git worktree root {} — the walk never climbs past it)",
-                root.display()
-            )
-        })
-        .unwrap_or_default();
-    let mut details = json!({
-        "walked_up_from": cwd,
-        "registered": registry.entries(),
-    });
-    if let (Some(root), Some(map)) = (stopped_at, details.as_object_mut()) {
-        map.insert("stopped_at_worktree".to_string(), json!(root));
+                "no Ticket project found: walked up from {} without finding a \
+                 .ticket/config.toml{boundary}; registered projects: {} — run `ticket init \
+                 <shortcode>` inside a project directory, or `ticket project register <path>`",
+                self.start.display(),
+                summarize_entries(registry.entries())
+            ),
+        )
+        .with_details(details)
     }
-    TicketError::new(
-        ErrorKind::NotFound,
-        format!(
-            "no Ticket project found: walked up from {} without finding a \
-             .ticket/config.toml{boundary}; registered projects: {} — run `ticket init \
-             <shortcode>` inside a project directory, or `ticket project register <path>`",
-            cwd.display(),
-            summarize_entries(registry.entries())
-        ),
-    )
-    .with_details(details)
 }

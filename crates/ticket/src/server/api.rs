@@ -582,7 +582,8 @@ fn query_uint(value: &str, name: &str) -> Result<usize, TicketError> {
 // --- health / projects ---------------------------------------------------------------
 
 /// `GET /api/health` — global (TCK-nmah): the version pair plus
-/// `served`, the shortcode `ticket serve` booted in. `served` is
+/// `served`, the shortcode `ticket serve` booted in (`null` outside any
+/// project, TCK-ej25; the key is always present). `served` is
 /// informational only; no route defaults to it. Project identity and
 /// counts moved to `GET /api/projects/{code}` ([`project_info`]).
 async fn health(State(state): State<AppState>) -> Response {

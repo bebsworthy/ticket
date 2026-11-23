@@ -9,9 +9,10 @@
 // system / light / dark theme choice (persisted; "system" follows
 // prefers-color-scheme LIVE), the 404 rendered inside the shell with a way
 // back, the `/:code/:id` alias replacing the URL with `/:code/t/:id`, and
-// the switcher showing the served-but-unregistered project.
+// the switcher showing the served-but-unregistered project. A second server,
+// started outside any project, covers the root picker (TCK-ej25).
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { useProject } from "./fixture.ts";
@@ -153,5 +154,60 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(page.getByTestId("themes")).toBeVisible();
     await page.goto(`${p.base}/SHL/q`);
     await expect(page.getByTestId("questions-inbox")).toBeVisible();
+  });
+});
+
+// TCK-ej25: `ticket serve` started outside any project — `/` is the picker.
+test.describe("root picker (server with no boot project)", () => {
+  const p = useProject("PKR", (p) => {
+    p.cli(["task", "new", "Picker fixture", "--status", "todo"]);
+    const other = join(p.world, "other");
+    mkdirSync(other, { recursive: true });
+    p.cli(["init", "OTH", "--path", other]);
+  }, { serveFrom: (p) => p.world });
+
+  test("/ lists the registered projects and a card opens its board", async ({ page }) => {
+    const health = await (await fetch(`${p.base}/api/health`)).json();
+    expect(health.data.served).toBeNull(); // the precondition
+    await page.goto(`${p.base}/`);
+    await expect(page.getByTestId("project-card")).toHaveText([/PKR/, /OTH/]);
+    await expect(page.getByTestId("root-primary")).toHaveCount(0);
+    await expect(page.getByText("None yet")).toHaveCount(0);
+    expect(new URL(page.url()).pathname).toBe("/");
+
+    await page.getByTestId("project-card").filter({ hasText: "PKR" }).click();
+    await expect(page.getByTestId("board")).toBeVisible();
+    await expect(page.getByTestId("ticket-card")).toHaveText(/Picker fixture/);
+    await expect(page.getByTestId("project-switcher")).toHaveValue("PKR");
+    expect(new URL(page.url()).pathname).toBe("/PKR");
+    // "/" is a real page here, so Back returns to it.
+    await page.goBack();
+    await expect(page.getByTestId("project-card")).toHaveCount(2);
+  });
+
+  test("an unreadable registry is an error, not an empty list", async ({ page }) => {
+    const registry = join(p.world, "registry");
+    const intact = readFileSync(registry);
+    try {
+      writeFileSync(registry, "not = [toml");
+      await page.goto(`${p.base}/`);
+      await expect(page.getByTestId("projects-error")).toContainText("registry");
+      await expect(page.getByText("None yet")).toHaveCount(0);
+    } finally {
+      writeFileSync(registry, intact);
+    }
+  });
+
+  test("an empty registry shows the init hint", async ({ page }) => {
+    const registry = join(p.world, "registry");
+    const intact = readFileSync(registry);
+    try {
+      writeFileSync(registry, "");
+      await page.goto(`${p.base}/`);
+      await expect(page.getByText("None yet")).toBeVisible();
+      await expect(page.getByTestId("projects-error")).toHaveCount(0);
+    } finally {
+      writeFileSync(registry, intact);
+    }
   });
 });

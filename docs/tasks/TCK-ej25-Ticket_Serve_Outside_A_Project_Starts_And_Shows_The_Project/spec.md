@@ -26,3 +26,11 @@ SPEC §7 (serve, "Routes and project selection") with a version bump and a CHANG
 
 ## Done
 `just check`, `cargo test --features embeddings` and `just e2e` green.
+
+
+## As built (2026-11-23)
+- `resolution::resolve_optional` / `WalkUp::NoProject` carry the typed "nothing here"; `resolve_code` replaces the server's cwd-carrying lookup.
+- A `.ticket/config.toml` the process may not read is **not** "nothing here": exit 1 (a project may be behind it). A `.ticket/` directory without `config.toml` still counts as no project.
+- An unreadable registry inside a project still exits 1, as before; outside one the server starts and the picker shows the error.
+- SPEC 0.9.37 (0.9.36 belongs to TCK-ecm6). Help text, goldens and `MD_FMT_VERSION` unchanged.
+- Verified: `just check`, embeddings leg, e2e (182 passed, 4 skipped), server suite (103), perf leg (11).

@@ -148,6 +148,9 @@ checkout's project (`TICKET_WORKTREE=local` opts out).
 ticket serve            # http://127.0.0.1:7878 — opens the browser; --no-open, --port N
 ```
 
+Run it anywhere: inside a project it opens that board, elsewhere a picker of
+the registered projects.
+
 Board (drag or keyboard between and within columns), ticket detail with
 markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents, themes, a status-history timeline, the work

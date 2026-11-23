@@ -3,9 +3,9 @@ id: TCK-ej25
 
 title: ticket serve outside a project starts and shows the project picker
 
-status: todo
-closed:
-status_changed: 2026-11-23T09:14:03Z
+status: done
+closed: 2026-11-23T10:13:07Z
+status_changed: 2026-11-23T10:13:07Z
 
 theme: core
 
@@ -19,7 +19,9 @@ related: [TCK-nmah, TCK-s46e, TCK-st5d]
 
 parent:
 
-rank: 131072
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

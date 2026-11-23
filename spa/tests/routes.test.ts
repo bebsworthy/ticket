@@ -94,6 +94,10 @@ const DETAIL_MARKDOWN = [
 ].join("\n");
 
 let healthFails = false;
+// TCK-ej25: the server's boot project (null = started outside any), and
+// what `/api/projects` answers instead of the two-project listing.
+let served: string | null = "TCK";
+let projectsOverride: (() => Response) | null = null;
 // TCK-0055: every /api/search call the palette makes, in order — the
 // full-text fallback contract (title first; "all" only on a 3+-char miss).
 const searchCalls: Array<{ q: string | null; scope: string | null }> = [];
@@ -112,9 +116,10 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         jsonResponse({ ok: false, error: { code: "storage", message: "registry unavailable", details: null } }, 500),
       );
     }
-    return respond({ served: "TCK", versions: { app: "0.4.0", md_fmt: 2 } });
+    return respond({ served, versions: { app: "0.4.0", md_fmt: 2 } });
   }
   if (path === "/api/projects") {
+    if (projectsOverride) return Promise.resolve(projectsOverride());
     return respond([
       { shortcode: "TCK", path: "/tmp/hermetic-x", task_dir: "/tmp/hermetic-x/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: 4 },
       { shortcode: "ALP", path: "/tmp/alpine", task_dir: "/tmp/alpine/docs/tasks", registered_at: "2026-08-24T18:00:00Z", tickets: null },
@@ -277,6 +282,8 @@ beforeEach(() => {
   resetQueries();
   navigate("/");
   healthFails = false;
+  served = "TCK";
+  projectsOverride = null;
   searchCalls.length = 0;
   showCalls.length = 0;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
@@ -314,6 +321,42 @@ describe("App route smoke (jsdom)", () => {
     expect(labels.join()).toContain("TCK");
     expect(labels.join()).toContain("ALP");
     expect(labels.join()).toContain("unavailable"); // ALP is closed (null count)
+  });
+
+  it("no boot project (served: null): the picker, no redirect, no Serving note; a card opens its board", async () => {
+    served = null;
+    await goto("/");
+    const target = mountApp();
+    await waitForCount('[data-testid="project-list"]', '[data-testid="project-card"]', 2);
+    expect(location.pathname).toBe("/");
+    expect(target.querySelector('[data-testid="root-primary"]')).toBeNull();
+    expect(target.querySelector('[data-testid="root-error"]')).toBeNull();
+    expect(target.textContent).not.toContain("Serving");
+    expect(target.textContent).not.toContain("None yet");
+    target.querySelector<HTMLButtonElement>('[data-testid="project-card"]')!.click();
+    await waitForNode('[data-testid="board"]');
+    expect(location.pathname).toBe("/TCK");
+  });
+
+  it("no boot project and an empty registry: the init hint", async () => {
+    served = null;
+    projectsOverride = () => ok([]);
+    await goto("/");
+    const target = mountApp();
+    const hint = await waitForNode(".hint");
+    expect(hint.textContent).toContain("ticket init");
+    expect(target.querySelector('[data-testid="projects-error"]')).toBeNull();
+    expect(target.textContent).not.toContain("Serving");
+  });
+
+  it("a failed project listing shows its error instead of the empty hint", async () => {
+    served = null;
+    projectsOverride = () => envelopeError(500, "storage", "cannot parse /tmp/hermetic-x/projects.toml");
+    await goto("/");
+    const target = mountApp();
+    const error = await waitForNode('[data-testid="projects-error"]');
+    expect(error.textContent).toContain("cannot parse /tmp/hermetic-x/projects.toml");
+    expect(target.textContent).not.toContain("None yet");
   });
 
   it("the board groups the canonical columns and folds unknown statuses", async () => {

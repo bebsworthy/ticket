@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tempfile::{tempdir, TempDir};
 
-use common::serve::{http_get, request, sigterm, Reply, ServeOpts, Server, Spa};
+use common::serve::{http_get, request, sigterm, Reply, ServeOpts, ServeProcess, Server, Spa};
 use common::World;
 const PLACEHOLDER_MARKER: &str = "SPA lands in TCK-0023";
 
@@ -75,11 +75,31 @@ fn serve_to_completion(
         command.env("TICKET_SPA_DIR", spa);
     }
     command.current_dir(dir).args(["serve"]).args(args);
-    let output = command.output().expect("spawn ticket serve");
-    (
-        output.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    run_to_completion(command)
+}
+
+/// [`serve_to_completion`] for a prepared command. A server that starts
+/// anyway is killed at the deadline, so a regression fails instead of
+/// hanging the suite.
+fn run_to_completion(mut command: std::process::Command) -> (i32, String) {
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ticket serve");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut timed_out = false;
+    while child.try_wait().expect("try_wait").is_none() {
+        if Instant::now() > deadline {
+            timed_out = true;
+            child.kill().expect("kill serve");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().expect("serve output");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!timed_out, "serve kept running; stderr: {stderr}");
+    (output.status.code().unwrap_or(-1), stderr)
 }
 
 // --- static + SPA fallback -------------------------------------------------
@@ -252,16 +272,266 @@ fn registry_summary_lists_other_known_projects() {
     );
 }
 
+// --- TCK-ej25: serve outside a project ---------------------------------------
+
+/// `ticket serve` in `cwd`, which holds no project: the startup line must
+/// read `ticket serve · all · …` ([`ServeProcess::start`] asserts it).
+fn serve_all(world: &World, cwd: &Path) -> ServeProcess {
+    serve_opts(world, cwd, &ServeOpts::new("all"))
+}
+
+fn serve_opts(world: &World, cwd: &Path, opts: &ServeOpts) -> ServeProcess {
+    let spa = world.dir("spa");
+    write_spa(&spa);
+    ServeProcess::start(world, cwd, &spa, opts)
+}
+
+/// `/api/health` data; `served` must be present even when it is null.
+fn served(port: u16) -> Value {
+    let health = http_get(port, "/api/health");
+    assert_eq!(health.status, 200);
+    let body = health.json();
+    body["data"]
+        .get("served")
+        .unwrap_or_else(|| panic!("no `served` in {body}"))
+        .clone()
+}
+
+/// The shortcodes `/api/projects` lists.
+fn listed(port: u16) -> Vec<String> {
+    let reply = http_get(port, "/api/projects");
+    assert_eq!(reply.status, 200, "{}", reply.body_str());
+    reply.json()["data"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["shortcode"].as_str().expect("code").to_string())
+        .collect()
+}
+
 #[test]
-fn serve_without_a_project_is_the_standard_resolution_error() {
+fn serve_outside_a_project_serves_every_registered_project() {
     let world = World::new();
-    let nowhere = world.dir("nowhere");
-    let (code, stderr) = serve_to_completion(&world, None, &nowhere, &["--port", "0"]);
-    assert_eq!(code, 1);
+    let alpine = world.dir("alpine");
+    let kite = world.dir("kite");
+    init_project(&world, &alpine, "ALP");
+    init_project(&world, &kite, "KITE");
+    let mut server = serve_all(&world, &world.dir("nowhere"));
+    let port = server.port;
+
+    assert_eq!(served(port), Value::Null);
+    assert_eq!(listed(port), ["ALP", "KITE"]);
+    // With no boot project the registry line leaves nothing out.
+    for (code, root) in [("ALP", &alpine), ("KITE", &kite)] {
+        let entry = format!("{code} ({})", root.canonicalize().unwrap().display());
+        assert!(
+            server.registry_line.contains(&entry),
+            "{code} missing from: {:?}",
+            server.registry_line
+        );
+        // Reads and writes reach each project by its code…
+        let reply = http_get(port, &format!("/api/projects/{code}"));
+        assert_eq!(reply.status, 200, "{}", reply.body_str());
+        assert_eq!(reply.json()["data"]["project"], Value::from(code));
+        let created = request(
+            port,
+            "POST",
+            &format!("/api/projects/{code}/tasks"),
+            &[],
+            Some(r#"{"title":"From nowhere"}"#),
+        );
+        assert_eq!(created.status, 200, "{}", created.body_str());
+    }
+    // …an unknown code is still a 404, and `all` is not a project.
+    for code in ["NOPE", "all"] {
+        let reply = http_get(port, &format!("/api/projects/{code}"));
+        assert_eq!(reply.status, 404, "{code}: {}", reply.body_str());
+    }
+    assert_eq!(http_get(port, "/").status, 200);
+
+    server.sigterm();
+    assert_eq!(server.wait_within(Duration::from_secs(5)), 0);
+}
+
+#[test]
+fn serve_outside_a_project_starts_with_an_empty_registry() {
+    let world = World::new();
+    let server = serve_all(&world, &world.dir("nowhere"));
+    assert_eq!(served(server.port), Value::Null);
+    assert_eq!(listed(server.port), [] as [&str; 0]);
+    assert_eq!(server.registry_line, "registry: none\n");
+
+    // A project initialized afterwards needs no restart.
+    init_project(&world, &world.dir("late"), "LATE");
+    assert_eq!(listed(server.port), ["LATE"]);
+    assert_eq!(http_get(server.port, "/api/projects/LATE").status, 200);
+}
+
+/// A linked git worktree whose main checkout has no project is the same
+/// "nothing here" — even inside an enclosing project, which the walk-up
+/// never adopts. An invalid `TICKET_WORKTREE` stays an error there.
+#[test]
+fn serve_in_a_git_worktree_without_a_project_starts() {
+    let world = World::new();
+    let outer = world.dir("outer");
+    init_project(&world, &outer, "OUT");
+    let gitdir = world.dir("main/.git/worktrees/wt");
+    std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    let worktree = world.dir("outer/wt");
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    let sub = world.dir("outer/wt/src");
+
+    let server = serve_all(&world, &sub);
+    assert_eq!(served(server.port), Value::Null);
+    assert_eq!(listed(server.port), ["OUT"]);
+    drop(server);
+
+    let local = ServeOpts::new("all").env("TICKET_WORKTREE", "local");
+    let server = serve_opts(&world, &sub, &local);
+    assert_eq!(served(server.port), Value::Null);
+    drop(server);
+
+    let mut command = world.ticket();
+    command
+        .env("TICKET_WORKTREE", "bogus")
+        .current_dir(&sub)
+        .args(["serve", "--port", "0", "--no-open"]);
+    let (code, stderr) = run_to_completion(command);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert!(stderr.contains("TICKET_WORKTREE"), "stderr: {stderr}");
+}
+
+#[test]
+fn serve_outside_a_project_starts_with_an_unreadable_registry() {
+    let world = World::new();
+    let project = world.dir("project");
+    init_project(&world, &project, "TCK");
+    std::fs::write(world.registry_path(), "not = [toml").unwrap();
+
+    let server = serve_all(&world, &world.dir("nowhere"));
+    assert_eq!(served(server.port), Value::Null);
     assert!(
-        stderr.contains("no Ticket project found"),
-        "stderr: {stderr}"
+        server.registry_line.starts_with("registry: unavailable ("),
+        "{:?}",
+        server.registry_line
     );
+    // The error reaches the picker; it is not an empty list.
+    let reply = http_get(server.port, "/api/projects");
+    assert_eq!(reply.status, 500, "{}", reply.body_str());
+    let body = reply.json();
+    assert_eq!(body["ok"], Value::Bool(false));
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("projects.toml"),
+        "{body}"
+    );
+    drop(server);
+
+    // Inside a project it is the error it always was.
+    let (code, stderr) = serve_to_completion(&world, None, &project, &["--port", "0", "--no-open"]);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert!(stderr.contains("projects.toml"), "stderr: {stderr}");
+}
+
+#[test]
+fn an_unregistered_boot_project_is_still_served() {
+    let world = World::new();
+    let project = world.dir("project");
+    init_project(&world, &project, "TCK");
+    let empty = world.root().join("empty.toml");
+    let opts = ServeOpts::new("TCK").env("TICKET_REGISTRY", empty.to_str().unwrap());
+    let server = serve_opts(&world, &project, &opts);
+    assert_eq!(served(server.port), Value::from("TCK"));
+    assert_eq!(listed(server.port), [] as [&str; 0]);
+    assert_eq!(http_get(server.port, "/api/projects/TCK").status, 200);
+}
+
+/// Only "nothing here" starts without a project; every other resolution
+/// failure still exits 1.
+#[test]
+fn every_other_resolution_failure_still_exits_1() {
+    let world = World::new();
+    init_project(&world, &world.dir("good"), "GOOD");
+    let nowhere = world.dir("nowhere");
+    let fails = |cwd: &Path, args: &[&str], project_env: Option<&str>, needle: &str| {
+        let mut command = world.ticket();
+        command
+            .current_dir(cwd)
+            .args(["serve", "--port", "0", "--no-open"])
+            .args(args);
+        if let Some(code) = project_env {
+            command.env("TICKET_PROJECT", code);
+        }
+        let (code, stderr) = run_to_completion(command);
+        assert_eq!(code, 1, "{args:?} {project_env:?}: {stderr}");
+        assert!(stderr.contains(needle), "{needle:?} not in {stderr}");
+    };
+
+    // A named project that is unknown, from anywhere.
+    fails(&nowhere, &["--project", "NOPE"], None, "unknown project");
+    fails(&nowhere, &[], Some("NOPE"), "unknown project");
+    fails(&nowhere, &[], Some(""), "unknown project");
+
+    // A named project whose files are gone (also `not-found`).
+    let gone = world.dir("gone");
+    init_project(&world, &gone, "GONE");
+    std::fs::remove_dir_all(gone.join(".ticket")).unwrap();
+    fails(&nowhere, &["--project", "GONE"], None, "is registered at");
+
+    // A project in the working directory that cannot be opened.
+    let broken = world.dir("broken");
+    init_project(&world, &broken, "BRK");
+    std::fs::write(broken.join(".ticket/config.toml"), "not = [toml").unwrap();
+    fails(&broken, &[], None, "config.toml");
+
+    let corrupt = world.dir("corrupt");
+    init_project(&world, &corrupt, "COR");
+    for name in ["ticket.db-wal", "ticket.db-shm"] {
+        let _ = std::fs::remove_file(corrupt.join(".ticket").join(name));
+    }
+    std::fs::write(corrupt.join(".ticket/ticket.db"), "x".repeat(8192)).unwrap();
+    fails(&corrupt, &[], None, "not a database");
+
+    let newer = world.dir("newer");
+    init_project(&world, &newer, "NEW");
+    rusqlite::Connection::open(newer.join(".ticket/ticket.db"))
+        .and_then(|conn| conn.pragma_update(None, "user_version", 9999))
+        .expect("bump the schema version");
+    fails(&newer, &[], None, "schema version");
+}
+
+/// A `.ticket` the process may not look into is not "nothing here".
+#[cfg(unix)]
+#[test]
+fn an_unreadable_project_directory_exits_1() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let project = world.dir("project");
+    init_project(&world, &project, "TCK");
+    let hidden = project.join(".ticket");
+    let mode = |bits| {
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    mode(0o000);
+    if std::fs::metadata(hidden.join("config.toml")).is_ok() {
+        eprintln!("skipping: permissions do not bind this user (root)");
+        mode(0o755);
+        return;
+    }
+    let mut command = world.ticket();
+    command
+        .current_dir(&project)
+        .args(["serve", "--port", "0", "--no-open"]);
+    let (code, stderr) = run_to_completion(command);
+    mode(0o755);
+    assert_eq!(code, 1, "stderr: {stderr}");
+    assert!(stderr.contains("permission denied"), "stderr: {stderr}");
 }
 
 #[test]

@@ -89,6 +89,9 @@ export interface Project {
 export interface UseProjectOptions {
   /** Spawn `ticket serve` after the seed (default true). */
   serve?: boolean;
+  /** The server's working directory (default: the project). Outside it the
+   * server has no boot project (`all` in its startup line, TCK-ej25). */
+  serveFrom?: (p: Project) => string;
   /** Extra env for the SERVER only (e.g. an empty TICKET_REGISTRY); a
    * function is called with the handle at spawn time (`p.world` is set). */
   env?: Record<string, string> | ((p: Project) => Record<string, string>);
@@ -127,7 +130,7 @@ export function useProject(
 
   const start = async (wanted: number): Promise<void> => {
     const child = spawn(BIN, ["serve", "--port", String(wanted), "--no-open"], {
-      cwd: join(world, "proj"),
+      cwd: opts.serveFrom?.(project) ?? join(world, "proj"),
       env: hermeticEnv(world, typeof opts.env === "function" ? opts.env(project) : opts.env),
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -143,7 +146,7 @@ export function useProject(
       const timer = setTimeout(() => fail("printed no startup line in 30 s"), 30_000);
       const onData = (chunk: Buffer): void => {
         buffered += chunk.toString("utf8");
-        // `ticket serve · <CODE> · http://127.0.0.1:<port>` (server/mod.rs).
+        // `ticket serve · <CODE|all> · http://127.0.0.1:<port>` (server/mod.rs).
         const match = /^ticket serve · \S+ · http:\/\/127\.0\.0\.1:(\d+)\s*$/m.exec(buffered);
         if (!match) return;
         clearTimeout(timer);

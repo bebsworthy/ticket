@@ -49,7 +49,8 @@ pub enum Spa {
 /// What [`Server::spawn`] builds and how it starts the process.
 #[derive(Clone)]
 pub struct ServeOpts {
-    /// The primary (served) project's shortcode.
+    /// The primary (served) project's shortcode, as the startup line names
+    /// it (`all` for a [`ServeProcess`] outside any project, TCK-ej25).
     pub shortcode: String,
     /// Further projects in the same registry: `(shortcode, world dir)`.
     pub extra_projects: Vec<(String, String)>,
@@ -115,6 +116,8 @@ impl ServeOpts {
 /// owns (which must outlive it). `Drop` hard-kills the child.
 pub struct ServeProcess {
     pub port: u16,
+    /// Startup line 2: `registry: …`.
+    pub registry_line: String,
     pub child: Child,
     _stderr: BufReader<ChildStderr>,
 }
@@ -166,6 +169,7 @@ impl ServeProcess {
         );
         ServeProcess {
             port,
+            registry_line,
             child,
             _stderr: reader,
         }

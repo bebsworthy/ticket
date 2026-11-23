@@ -422,11 +422,11 @@ export interface ProjectRow {
 }
 
 /** `GET /api/health` data — global since TCK-nmah: the versions plus
- * `served`, the project `ticket serve` booted in (informational; the API
- * never defaults to it). Per-project identity and counts are
- * `GET /api/projects/{CODE}`. */
+ * `served`, the project `ticket serve` booted in, `null` when it started
+ * outside any project (TCK-ej25; informational, the API never defaults to
+ * it). Per-project identity and counts are `GET /api/projects/{CODE}`. */
 export interface HealthData {
-  served: string;
+  served: string | null;
   versions: { app: string; md_fmt: number };
 }
 

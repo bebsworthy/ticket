@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-ej25 — `ticket serve` starts outside a project.** It used to exit
+  1 with "no Ticket project found" although a running server reaches every
+  registered project. Started anywhere else it now serves them all:
+  `/` shows the project picker (with the `ticket init` hint when nothing is
+  registered, or the error when the registry cannot be read), the startup
+  line reads `ticket serve · all · <url>`, and `/api/health` answers
+  `served: null`. Inside a project nothing changes, and an unknown
+  `--project` or a project that cannot be opened is still an error.
 - **TCK-s46e — `ticket serve` refuses cross-site requests.** The server
   has no auth, so a web page open in your browser could create tickets
   through a cross-site POST, or read and change everything through DNS
