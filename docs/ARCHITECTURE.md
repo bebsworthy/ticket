@@ -103,7 +103,9 @@ Invariants:
   `q-…`).
 - **Themes** — a managed registry of slugs; tickets reference them.
 - **Assets** — files attached to a ticket. The bytes live only in the
-  mirror (`<dir>/assets/`); the database holds metadata and the sha256.
+  mirror (`<dir>/assets/`); the metadata (id, name, caption, sha256 of every
+  version) is an event log like the discussion's (`asset_log.rs`), and the
+  database row a cache of its fold. The mime is local, detected from the bytes.
 - **Actor** — who made a write (`actor.rs`): `TICKET_ACTOR`, else `git
   config user.name` (suffixed with the worktree name in a linked worktree).
   An agent's write reads `agent:<name> for <that human>`: the name comes
@@ -127,7 +129,8 @@ Rust, `crates/ticket/src/`:
 | `ids.rs` | ticket-id rules: suffix length, shapes, case, directory names |
 | `hashes.rs` | document hashes and the composite revision |
 | `actor.rs` | actor resolution and validation |
-| `discussion.rs` | the comment/question event log: line codec, content-addressed `eid`, hybrid clock, the fold |
+| `eventlog.rs` | the event-log core both logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
+| `discussion.rs` · `asset_log.rs` | the comment/question log · the asset log: their ops and folds, pure |
 | `model/` | typed entities, the status-history fold |
 | `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
@@ -137,7 +140,7 @@ Rust, `crates/ticket/src/`:
 | `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` and `<task_dir>/.gitignore` blocks); `git_driver.rs` (merge-driver registration) |
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
 | `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`, decide import vs conflict |
-| `mirror/discussion.rs` | `discussion.jsonl` on disk: set comparison, replay, append |
+| `mirror/eventlog.rs` | `discussion.jsonl` and `assets.jsonl` on disk (one generic over the op type): set comparison, replay, append |
 | `mirror/themes.rs` · `mirror/purged.rs` · `mirror/assets.rs` | `_themes/<slug>.toml` · `_purged.log` · asset reconcile |
 | `mirror/checkout.rs` | branch switches and pulls: the pre-mutation check, the pause |
 | `mirror/merge.rs` | the `ticket.md` git merge driver |
@@ -196,11 +199,12 @@ conflict: mutations exit 2 and `ticket sync --keep-file` / `--keep-db`
 resolves it (`--keep-db` archives the file to `.ticket/lost+found/`).
 `ticket.md` and `history.log` import as one unit. `blocks:`, `related:`
 and `deleted:` import as a three-way merge against the values last
-generated (`mirror_lines`). `discussion.jsonl` is judged by its set of
-events: events only in the file are replayed, events only in the database
-are appended. `questions.md` is generated, never imported and local to
+generated (`mirror_lines`). `discussion.jsonl` and `assets.jsonl` are judged
+by their set of events: events only in the file are replayed, events only in
+the database are appended. They replay in that order after `ticket.md` and
+`spec.md`, and the asset byte reconcile runs last. `questions.md` is generated, never imported and local to
 each clone (git-ignored, never committed: absent is normal and regenerated
-quietly; only `discussion.jsonl` travels). Theme files
+quietly; only the logs travel). Theme files
 merge per field; purges propagate through the union-merged `_purged.log`.
 
 **Git moves the mirror.** Each mutation's import pass starts with a
@@ -230,7 +234,7 @@ clone's git config and a `merge=ticket` line in `.gitattributes`. git runs
 the hidden `ticket merge-file` with no project and no database: it merges
 `ticket.md` field by field and renders canonical bytes, so the merged file
 is just a hand edit the next import applies. `history.log`,
-`discussion.jsonl` and `_purged.log` use git's built-in `merge=union`.
+`discussion.jsonl`, `assets.jsonl` and `_purged.log` use git's built-in `merge=union`.
 
 **Serve and live updates.** `ticket serve` binds 127.0.0.1, and
 `server/guard.rs` refuses a foreign `Host` or a foreign `Origin` on a
@@ -271,7 +275,7 @@ chunk cosine above a fixed floor.
 <root>/.ticket/ticket.db-mirror.lock  cross-process mirror lock; never deleted   (ignore)
 <root>/.ticket/lost+found/            files archived by --keep-db
 <task_dir>/<ID>-<Title_slug>/         ticket.md · spec.md · history.log ·
-                                      discussion.jsonl · assets/                 (commit)
+                                      discussion.jsonl · assets.jsonl · assets/  (commit)
                                       questions.md — generated, local view       (ignore)
 <task_dir>/.gitignore                 managed block: ignore `questions.md`       (commit)
 <task_dir>/_themes/<slug>.toml        theme registry, one file per theme

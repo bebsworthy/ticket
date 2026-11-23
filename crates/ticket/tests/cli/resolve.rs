@@ -283,6 +283,17 @@ fn keep_file_on_deleted_file_points_at_keep_db() {
 
 // --- --keep-db -------------------------------------------------------------------------
 
+/// The one live asset's id (ids are random, TCK-5yyv).
+fn live_asset(project: &TempDir) -> String {
+    db(project)
+        .query_row(
+            "SELECT id FROM assets WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 /// TCK-payc: with a live and a removed asset on one filename, `--keep-db`
 /// acts on the LIVE one — whose missing-file conflict it cannot honor — so
 /// it refuses (exit 1) and writes nothing. It used to find the tombstone
@@ -300,9 +311,10 @@ fn keep_db_on_a_name_shared_with_a_removed_asset_acts_on_the_live_one() {
     };
     std::fs::write(project.path().join("x.txt"), b"first bytes").unwrap();
     run(&["task", &id, "asset", "add", "x.txt"], 0);
-    run(&["task", &id, "asset", "remove", "a-000001"], 0);
+    run(&["task", &id, "asset", "remove", &live_asset(&project)], 0);
     std::fs::write(project.path().join("x.txt"), b"second bytes").unwrap();
     run(&["task", &id, "asset", "add", "x.txt"], 0);
+    let live = live_asset(&project);
     let dir = owned_dir_in(&task_dir(&project), &id);
     let live_file = dir.join("assets/x.txt");
     let rel = live_file
@@ -312,7 +324,7 @@ fn keep_db_on_a_name_shared_with_a_removed_asset_acts_on_the_live_one() {
         .into_owned();
     // The live asset's file goes missing: its conflict is the only one.
     std::fs::remove_file(&live_file).unwrap();
-    run(&["sync"], 2).stdout(contains("row a-000002 records it"));
+    run(&["sync"], 2).stdout(contains(format!("row {live} records it")));
     let state_rows = |project: &TempDir| -> i64 {
         db(project)
             .query_row(
@@ -323,7 +335,7 @@ fn keep_db_on_a_name_shared_with_a_removed_asset_acts_on_the_live_one() {
             .unwrap()
     };
     let before = state_rows(&project);
-    run(&["sync", "--keep-db", &rel], 1).stderr(contains("asset a-000002 of"));
+    run(&["sync", "--keep-db", &rel], 1).stderr(contains(format!("asset {live} of")));
     assert_eq!(
         state_rows(&project),
         before,

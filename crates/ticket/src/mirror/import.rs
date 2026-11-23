@@ -2547,9 +2547,10 @@ pub(crate) fn finish_adoption(
                 for name in ["spec.md", "questions.md", super::HISTORY_LOG] {
                     super::regenerate_file_forced(resolved, &note.id, name)?;
                 }
-                // TCK-0131: the adopted log replays and lands like on a
+                // TCK-0131/5yyv: the adopted logs replay and land like on a
                 // clean adoption.
                 let mut records = super::regenerate_discussion(resolved, &note.id)?.conflicts;
+                records.extend(super::regenerate_assets(resolved, &note.id)?.conflicts);
                 super::assets::reconcile_ticket(resolved, &note.id)?;
                 records.insert(
                     0,

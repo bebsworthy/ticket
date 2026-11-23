@@ -35,10 +35,12 @@
 /// `default_option`, `blocking`, `multiple`, `suggestions.detail`); `20`
 /// since TCK-sydn (`questions.edited_at`, `edited_by` — the question edit);
 /// `21` since TCK-6cbv (`questions.clarify_at`, `clarify_note`,
-/// `clarify_by` — the clarify flag);
+/// `clarify_by` — the clarify flag); `22` since TCK-5yyv (the
+/// `asset_events` log, `asset_aliases`, `asset_names`, the asset version and
+/// update columns + the legacy-id backfill);
 /// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 21;
+pub const STORAGE_SCHEMA_VERSION: u32 = 22;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

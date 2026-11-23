@@ -668,6 +668,92 @@ fn discussion_log_crash_window_heals_on_the_next_sync() {
     common::assert_fts_consistent_at(&w.root);
 }
 
+/// TCK-5yyv — the two kill points of an asset write. Between the file and
+/// the row (`TICKET_TEST_POISON_ASSET_ROW`): no row, no event, and the next
+/// sync adopts the file under its derived id and logs it. Between the row
+/// and its log line (`TICKET_TEST_POISON_MIRROR=assets.jsonl`): the log
+/// keeps its previous whole bytes, behind the database and never a
+/// conflict, and the next sync appends the missing event.
+#[test]
+fn asset_log_crash_windows_heal_on_the_next_sync() {
+    let w = world("KP9");
+    let out = run(&w, &[], &["task", "new", "Crash probe assets"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let id = w.ids.real("KP9-0001");
+    let log = first_ticket_md(&w).with_file_name("assets.jsonl");
+    for (name, bytes) in [
+        ("one.txt", "one"),
+        ("two.txt", "two"),
+        ("three.txt", "three"),
+    ] {
+        std::fs::write(w.root.join(name), bytes).unwrap();
+    }
+    let counts = |w: &World| -> (i64, i64) {
+        db(w)
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM assets), (SELECT COUNT(*) FROM asset_events)",
+                (),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+
+    // File landed, row did not.
+    let out = run(
+        &w,
+        &[("TICKET_TEST_POISON_ASSET_ROW", "one.txt")],
+        &["task", &id, "asset", "add", "one.txt"],
+    );
+    assert_aborted(&out, "poisoned add must abort");
+    assert_lock_free(&w);
+    assert_eq!(counts(&w), (0, 0));
+    assert!(!log.exists());
+    sync_clean(&w);
+    assert_eq!(counts(&w), (1, 1));
+    let adopted = std::fs::read_to_string(&log).expect("the adoption is logged");
+    let derived =
+        ticket::asset_log::derive_id(&id, "one.txt", &ticket::hashes::file_hash(b"one"), &|_| {
+            false
+        });
+    assert!(adopted.contains(&derived), "{adopted}");
+
+    // Row and event landed, the log line did not.
+    let out = run(
+        &w,
+        &[("TICKET_TEST_POISON_MIRROR", "assets.jsonl")],
+        &["task", &id, "asset", "add", "two.txt"],
+    );
+    assert_aborted(&out, "poisoned log write must abort");
+    assert_lock_free(&w);
+    assert_eq!(counts(&w), (2, 2), "row and event commit together");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), adopted);
+    let report = sync_clean(&w);
+    assert!(report.contains("reformatted: 1"), "{report}");
+    let healed = std::fs::read_to_string(&log).unwrap();
+    assert!(healed.starts_with(&adopted), "appended, not rewritten");
+    assert_eq!(healed.lines().count(), 2, "{healed}");
+    let report = sync_clean(&w);
+    assert!(!report.contains("reformatted"), "converged: {report}");
+
+    // The removal: the row commits before its file goes; a later write
+    // catches the log up as well as a sync does.
+    let out = run(
+        &w,
+        &[("TICKET_TEST_POISON_MIRROR", "assets.jsonl")],
+        &["task", &id, "asset", "remove", &derived],
+    );
+    assert_aborted(&out, "poisoned remove must abort");
+    let out = run(&w, &[], &["task", &id, "asset", "add", "three.txt"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with(&healed), "{text}");
+    assert_eq!(text.lines().count(), 4, "the remove and the add: {text}");
+    assert!(text.contains("\"op\":\"asset.remove\""), "{text}");
+    assert!(!log.with_file_name("assets").join("one.txt").exists());
+    sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
+}
+
 // --- row 8: the mutation pre-flight (TCK-0134) --------------------------------------
 
 /// A fabricated repository at the world's root (HEAD on `main` at `sha`).

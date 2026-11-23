@@ -404,6 +404,8 @@ not committed (git-ignored; it may be absent — use `question list`). Comment a
 are random (`c-7k2m9xq`, `q-7k2m9xq`): take them from the command output
 (`comment add` prints the new id on its first line; `question add` lists
 the inserted ids) — never guess them. Old `c-000123`/`q-000045` ids still
+resolve. Asset ids (`a-7k2m9xq`, printed by `asset add`), captions and
+removals travel the same way in `assets.jsonl`; old `a-000012` ids still
 resolve. The theme registry travels as `<task_dir>/_themes/<slug>.toml`
 and purges as `<task_dir>/_purged.log` — commit both with the rest of the
 mirror; never hand-edit `_purged.log`.

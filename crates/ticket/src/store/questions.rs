@@ -50,7 +50,7 @@ use crate::model::{Asset, Question, Suggestion};
 
 use crate::discussion::{Op, OptionBody, QuestionBody};
 
-use super::assets::{add_asset_tx, require_asset, NewAsset};
+use super::assets::{require_asset, NewAsset};
 use super::comments::bump_modified_at;
 use super::discussion::{
     append_batch_tx, append_local_tx, backfill_ticket_tx, draw_id_tx, fold_tx, resolve_id_tx,
@@ -183,7 +183,7 @@ impl Store {
             }
             let mut created = Vec::with_capacity(assets.len());
             for file in assets {
-                let id = add_asset_tx(conn, ticket_id, &file.asset, &file.generated_at)?;
+                let id = self.add_asset_tx(ticket_id, &file.asset)?;
                 self.mirror_record(
                     &file.mirror_path,
                     &file.asset.sha256,
@@ -278,7 +278,7 @@ impl Store {
             }
             let mut created = Vec::with_capacity(assets.len());
             for file in assets {
-                let id = add_asset_tx(conn, ticket_id, &file.asset, &file.generated_at)?;
+                let id = self.add_asset_tx(ticket_id, &file.asset)?;
                 self.mirror_record(
                     &file.mirror_path,
                     &file.asset.sha256,

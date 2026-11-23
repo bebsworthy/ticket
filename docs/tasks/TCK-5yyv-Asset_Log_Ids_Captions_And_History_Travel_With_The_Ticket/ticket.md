@@ -3,9 +3,9 @@ id: TCK-5yyv
 
 title: 'Asset log — ids, captions and history travel with the ticket'
 
-status: backlog
-closed:
-status_changed: 2026-11-23T17:58:30Z
+status: done
+closed: 2026-11-23T20:08:45Z
+status_changed: 2026-11-23T20:08:45Z
 
 theme: core
 
@@ -19,7 +19,9 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 6356992
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

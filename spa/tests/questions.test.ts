@@ -308,7 +308,10 @@ function assetRow(id: string, filename: string, ticket = ID): AssetRow {
     sha256: "0".repeat(64),
     caption: null,
     reference: `![${filename}](assets/${filename})`,
+    version: 1,
+    former_names: [],
     created_at: "2026-08-24T12:00:00Z",
+    updated_at: "2026-08-24T12:00:00Z",
     deleted_at: null,
   };
 }

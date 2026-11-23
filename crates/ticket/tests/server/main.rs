@@ -2,7 +2,7 @@
 //! end through a spawned hermetic `ticket serve` (`common::serve::Server`).
 //! One binary, one module per area:
 //!
-//! - `api::{tasks, discussion, relations, sync, routing}` — TCK-0020's
+//! - `api::{tasks, assets, discussion, relations, sync, routing}` — TCK-0020's
 //!   route matrix (CRUD + content + comments + questions + links +
 //!   themes + list + search, the error mapping, strict bodies, project
 //!   selection by path, the purge rule, sync GET purity and the

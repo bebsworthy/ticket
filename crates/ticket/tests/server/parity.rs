@@ -76,7 +76,9 @@ fn request(
     }
     let path_only = path.split('?').next().unwrap_or(path);
     if method == "POST"
-        && (path_only.ends_with("/comments") || path_only.ends_with("/questions"))
+        && ["/comments", "/questions", "/assets"]
+            .iter()
+            .any(|tail| path_only.ends_with(tail))
         && reply.status == 200
     {
         API_IDS.with(|ids| ids.learn_new_ids(&reply.body_str()));
@@ -91,7 +93,11 @@ fn request_bytes(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Reply {
-    common::api::request_bytes(port, method, &api_r(path), headers, body)
+    let reply = common::api::request_bytes(port, method, &api_r(path), headers, body);
+    if method == "POST" && reply.status == 200 {
+        API_IDS.with(|ids| ids.learn_new_ids(&reply.body_str()));
+    }
+    reply
 }
 
 /// One CLI step as [`ACTOR`] (the API twin runs as the same actor).
@@ -115,10 +121,11 @@ where
             ids.learn_output(&out.stdout);
         });
     }
-    // TCK-0131: comment/question ids are random — learn them on add.
-    let adds = args
-        .windows(2)
-        .any(|pair| (pair[0] == "comment" || pair[0] == "question") && pair[1] == "add");
+    // TCK-0131/TCK-5yyv: comment, question and asset ids are random —
+    // learn them on add.
+    let adds = args.windows(2).any(|pair| {
+        ["comment", "question", "asset"].contains(&pair[0].as_str()) && pair[1] == "add"
+    });
     if adds && out.code == 0 {
         CLI_IDS.with(|ids| ids.learn_new_ids(&out.stdout));
     }

@@ -66,6 +66,7 @@ impl<'s> TwoClonesBuilder<'s> {
         for rule in [
             "docs/tasks/**/history.log merge=union",
             "docs/tasks/**/discussion.jsonl merge=union",
+            "docs/tasks/**/assets.jsonl merge=union",
             "docs/tasks/_purged.log merge=union",
         ] {
             assert!(attrs.contains(rule), "{rule} missing: {attrs}");

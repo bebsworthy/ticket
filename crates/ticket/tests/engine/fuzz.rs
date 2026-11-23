@@ -9,8 +9,8 @@
 //! and `fuzz/seeds/` input to its cargo-fuzz target's property.
 //!
 //! Budget: [`iterations`] per property — `TICKET_FUZZ_ITERS` (test-only
-//! env), default 100 000; the costly properties (merge, discussion) take a
-//! quarter. A long soak: `TICKET_FUZZ_ITERS=1000000 cargo test --release
+//! env), default 100 000; the costly properties (merge, the event logs) take
+//! a quarter. A long soak: `TICKET_FUZZ_ITERS=1000000 cargo test --release
 //! --test fuzz_parsers`.
 //!
 //! Inputs are built three ways: token-soup assembly from a
@@ -25,7 +25,7 @@
 //!   or one enumerated semantic verdict — and its kind is `Invalid` or
 //!   `Conflict`, never `Io`/`Storage`;
 //! - what a renderer writes, its parser reads back: `ticket.md`
-//!   ([`md_projection`]), `history.log`, the discussion log, theme files,
+//!   ([`md_projection`]), `history.log`, the two event logs, theme files,
 //!   patches and plans round-trip; accepted inputs are fixed points.
 //!
 //! The private parsers (`questions::parse_batch`, `search::title_query`,
@@ -526,6 +526,44 @@ fn seed_log(index: u64) -> Vec<u8> {
         .into_bytes()
 }
 
+/// A small valid `assets.jsonl` (TCK-5yyv) — the mutation seed.
+fn seed_asset_log(index: u64) -> Vec<u8> {
+    use ticket::asset_log::{Event, Op};
+    let at = format!("2026-11-{:02}T10:00:00Z", 1 + index % 28);
+    let sha = |n: u64| ticket::hashes::file_hash(&n.to_le_bytes());
+    let ops = [
+        Op::Add {
+            file: format!("shot {index}.png"),
+            sha256: sha(index),
+            size: index as i64,
+            caption: Some("A \"quoted\"\ncaption".into()),
+        },
+        Op::Replace {
+            sha256: sha(index + 1),
+            size: 12,
+            base: sha(index),
+        },
+        Op::Rename {
+            file: "renamed.png".into(),
+            from: format!("shot {index}.png"),
+        },
+        Op::Caption { caption: None },
+        Op::Remove,
+        Op::Restore {
+            sha256: sha(index + 2),
+            size: 13,
+        },
+    ];
+    ops.into_iter()
+        .enumerate()
+        .map(|(n, op)| {
+            let by = (n % 2 == 0).then(|| "Boyd".to_string());
+            Event::new(&at, n as i64, "a-7k2m9xq", by, op).line()
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
 /// A `ticket.md`-shaped fuzz input: soup, a generated render, or a
 /// mutation of one; bounded to 4 KiB.
 fn md_input(rng: &mut Rng, index: u64, vocab: &[&str]) -> Vec<u8> {
@@ -902,6 +940,49 @@ fn discussion_log_fixed_point() {
                     assert_eq!(
                         ticket::discussion::sort_dedupe(again.events),
                         ticket::discussion::sort_dedupe(parsed.events),
+                        "iteration {index}: log render is a fixed point"
+                    );
+                }
+                Err(message) => assert!(
+                    message.contains("line ")
+                        || message.contains("trailing newline")
+                        || message.contains("UTF-8"),
+                    "iteration {index}: log error without a line: {message}"
+                ),
+            }
+        }
+    }
+}
+
+/// TCK-5yyv: the asset log's twin of [`discussion_log_fixed_point`]; and
+/// whatever it accepts names a file a ticket's `assets/` can hold.
+#[test]
+fn asset_log_fixed_point() {
+    use ticket::asset_log::{fold, is_safe_name, parse_log, Event};
+    use ticket::eventlog::sort_dedupe;
+    let mut rng = Rng::new(0x5CC5_2026_1123_0001);
+    let vocab = text_tokens();
+    for index in 0..iterations() / 4 {
+        let mut log = seed_asset_log(index);
+        if rng.chance(2) {
+            mutate(&mut rng, &mut log);
+        }
+        let other = md_input(&mut rng, index, &vocab);
+        for input in [&log, &other] {
+            match parse_log(input) {
+                Ok(parsed) => {
+                    if let Ok(state) = fold(&parsed.events) {
+                        for asset in &state.assets {
+                            assert!(is_safe_name(&asset.file), "{index}: {}", asset.file);
+                            assert!(asset.version >= 1 && asset.size >= 0);
+                        }
+                    }
+                    let events = sort_dedupe(parsed.events);
+                    let rendered: String = events.iter().map(Event::line).collect();
+                    let again = parse_log(rendered.as_bytes()).expect("re-parse");
+                    assert_eq!(
+                        sort_dedupe(again.events),
+                        events,
                         "iteration {index}: log render is a fixed point"
                     );
                 }

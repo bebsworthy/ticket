@@ -1,39 +1,160 @@
-//! `discussion.jsonl` on disk (TCK-0131, SPEC §5.2/§5.2.1): the per-ticket
-//! event log the comment and question ops append to, union-merged by git
-//! (`merge=union`, init's `.gitattributes` block).
+//! The per-ticket event logs on disk (TCK-0131, SPEC §5.2/§5.2.1):
+//! `discussion.jsonl`, which the comment and question ops append to, and
+//! `assets.jsonl` (TCK-5yyv), which the asset ops and the asset reconcile
+//! append to. Git union-merges both (`merge=union`, init's `.gitattributes`
+//! block).
 //!
-//! The log is a **grow-only set**, so its file policy is set-based, not
+//! A log is a **grow-only set**, so its file policy is set-based, not
 //! the hash/revision guard the other mirror files use:
 //!
 //! - a file whose event set equals the database's is **clean** whatever its
 //!   line order (a union merge reorders) — its hash is recorded, it is not
 //!   rewritten;
 //! - file events the database lacks are **replayed** ([`import`], the
-//!   import pass and `ticket sync` — after `ticket.md`/`spec.md`, so a
-//!   comment anchored to a pulled document lands exactly);
+//!   import pass and `ticket sync`): `ticket.md`/`spec.md` first (so a
+//!   comment anchored to a pulled document lands exactly), then
+//!   `discussion.jsonl`, then `assets.jsonl`, then the asset byte reconcile
+//!   (so a pulled asset keeps its id instead of being adopted again);
 //! - database events the file lacks are **appended** to its existing bytes
 //!   in fold order (temp file + rename) — local writes append exactly one
 //!   line, and a replayed event is never re-emitted;
 //! - an absent file is fine while the ticket has no events; with events it
 //!   is (re)written — a deletion cannot remove events;
-//! - unparseable bytes, a bad eid, a newer format or an id collision make
+//! - unparseable bytes, a bad eid, a newer format or a fold conflict make
 //!   the file a **conflict**, preserved byte for byte: `--keep-db` archives
 //!   it and rewrites it from the database, `--keep-file` replays it once
 //!   fixed. Conflict-marker lines (a merge without the attribute) are
 //!   skipped, keeping both sides, and the file is rewritten without them.
 //!
-//! Discussion drift never makes `ticket.md` conflict, and vice versa.
+//! Log drift never makes `ticket.md` (or the other log) conflict, and vice
+//! versa.
 
 use std::collections::HashSet;
 
+use crate::asset_log;
+use crate::assets::ASSET_DIR;
 use crate::clock::now_utc;
-use crate::discussion::{parse_log, Event, ParsedLog, DISCUSSION_LOG};
+use crate::discussion;
 use crate::error::{ErrorKind, TicketError};
+use crate::eventlog::{parse_log, render_log, Event, LogOp, ParsedLog};
 use crate::hashes::file_hash;
 use crate::model::Ticket;
 use crate::project::resolution::ResolvedProject;
+use crate::store::Store;
 
 use super::{ConflictRecord, ImportNote, RegenReport, TicketMirror};
+
+/// Every event log of a ticket directory, replay order.
+pub const EVENT_LOGS: [&str; 2] = [discussion::DISCUSSION_LOG, asset_log::ASSET_LOG];
+
+/// Is this basename an event log (judged by its event set, never by the
+/// hash/revision guard)?
+pub fn is_event_log(name: &str) -> bool {
+    EVENT_LOGS.contains(&name)
+}
+
+/// What one replay did: how many events were new, and the notes a human
+/// should read.
+#[derive(Debug, Default)]
+pub struct Replayed {
+    pub inserted: usize,
+    pub notes: Vec<String>,
+}
+
+/// One log's storage half.
+pub trait MirrorLog: LogOp {
+    /// What the import note calls it (`discussion (+3 events)`).
+    const NOUN: &'static str;
+
+    /// The ticket's events in the database, fold order.
+    fn events(store: &Store, ticket: &str) -> Result<Vec<Event<Self>>, TicketError>;
+
+    /// Insert the unknown ones of `events` and re-apply the fold; a fold
+    /// conflict is [`ErrorKind::Conflict`] with nothing written.
+    fn replay(
+        resolved: &ResolvedProject,
+        ticket: &Ticket,
+        rel_dir: &str,
+        events: &[Event<Self>],
+    ) -> Result<Replayed, TicketError>;
+}
+
+impl MirrorLog for discussion::Op {
+    const NOUN: &'static str = "discussion";
+
+    fn events(store: &Store, ticket: &str) -> Result<Vec<Event<Self>>, TicketError> {
+        store.discussion_events(ticket)
+    }
+
+    fn replay(
+        resolved: &ResolvedProject,
+        ticket: &Ticket,
+        _rel_dir: &str,
+        events: &[Event<Self>],
+    ) -> Result<Replayed, TicketError> {
+        let report = resolved.store.replay_discussion(&ticket.id, events)?;
+        let notes = report
+            .stale_resolves
+            .iter()
+            .map(|(qid, eid)| {
+                format!(
+                    "{} {qid}: a resolve from another clone (event {eid}) was ignored — it \
+                     predates a decision it never saw, so the question stays answered; \
+                     re-resolve it once acted on",
+                    ticket.id
+                )
+            })
+            .chain(report.stale_edits.iter().map(|(qid, _)| {
+                format!(
+                    "{} {qid}: an edit from another clone was ignored — the question was \
+                     already resolved",
+                    ticket.id
+                )
+            }))
+            .collect();
+        Ok(Replayed {
+            inserted: report.inserted,
+            notes,
+        })
+    }
+}
+
+impl MirrorLog for asset_log::Op {
+    const NOUN: &'static str = "assets";
+
+    fn events(store: &Store, ticket: &str) -> Result<Vec<Event<Self>>, TicketError> {
+        store.asset_events(ticket)
+    }
+
+    fn replay(
+        resolved: &ResolvedProject,
+        ticket: &Ticket,
+        rel_dir: &str,
+        events: &[Event<Self>],
+    ) -> Result<Replayed, TicketError> {
+        let assets_rel = format!("{rel_dir}/{ASSET_DIR}");
+        // The mime is never logged: it is detected from the bytes the pull
+        // brought (an unreadable file is the byte reconcile's to report).
+        let mime_of = |asset: &asset_log::FoldAsset| {
+            let path = resolved.root.join(format!("{assets_rel}/{}", asset.file));
+            let bytes = std::fs::read(path).unwrap_or_default();
+            crate::assets::detect_mime(&asset.file, &bytes).to_string()
+        };
+        let report = resolved.store.replay_assets(&ticket.id, events, &mime_of)?;
+        // A removal another clone made: git deletes its file. One still on
+        // disk here was kept on purpose (a modify/delete merge), so drop the
+        // recorded hash — the reconcile must ask, not finish the removal.
+        for file in &report.removed_files {
+            resolved
+                .store
+                .mirror_delete_path(&format!("{assets_rel}/{file}"))?;
+        }
+        Ok(Replayed {
+            inserted: report.inserted,
+            notes: Vec::new(),
+        })
+    }
+}
 
 /// The log's verdict against the database's event set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +177,16 @@ pub enum LogState {
 }
 
 impl LogState {
+    /// The file holds something the import must replay or report.
+    pub fn needs_import(&self) -> bool {
+        matches!(self, LogState::Ahead | LogState::Conflict(_))
+    }
+
+    /// The file holds exactly the database's events.
+    pub fn is_clean(&self) -> bool {
+        matches!(self, LogState::Clean | LogState::CleanUnrecorded)
+    }
+
     /// The file-level audit spelling: `Ahead`/`Conflict` are drift, an
     /// absent `Behind` file is missing, everything else is clean.
     pub fn file_audit(&self, present: bool) -> super::FileAudit {
@@ -72,7 +203,7 @@ impl LogState {
 /// sync audit's parallel workers call it). Fast path: recorded bytes with
 /// as many lines as the database has events are clean without a parse
 /// (recorded bytes only ever hold database events).
-pub fn classify_bytes(
+pub fn classify_bytes<O: LogOp>(
     bytes: Option<&[u8]>,
     recorded: &[&str],
     db_eids: Option<&HashSet<String>>,
@@ -90,7 +221,7 @@ pub fn classify_bytes(
     if is_recorded && bytecount_lines(bytes) == db_count {
         return LogState::Clean;
     }
-    let parsed = match parse_log(bytes) {
+    let parsed = match parse_log::<O>(bytes) {
         Ok(parsed) => parsed,
         Err(reason) => return LogState::Conflict(reason),
     };
@@ -115,8 +246,8 @@ fn bytecount_lines(bytes: &[u8]) -> usize {
 }
 
 /// The recorded hashes of the log among a located ticket's rows.
-pub fn recorded_hashes(mirror: &TicketMirror) -> Vec<&str> {
-    let suffix = format!("/{DISCUSSION_LOG}");
+pub fn recorded_hashes<O: LogOp>(mirror: &TicketMirror) -> Vec<&str> {
+    let suffix = format!("/{}", O::FILE);
     mirror
         .states
         .iter()
@@ -125,9 +256,16 @@ pub fn recorded_hashes(mirror: &TicketMirror) -> Vec<&str> {
         .collect()
 }
 
+fn eids<O: MirrorLog>(store: &Store, ticket: &str) -> Result<HashSet<String>, TicketError> {
+    Ok(O::events(store, ticket)?
+        .into_iter()
+        .map(|event| event.eid)
+        .collect())
+}
+
 /// Classify one ticket's log in place (reads the file and the ticket's
 /// eids).
-pub fn classify(
+pub fn classify<O: MirrorLog>(
     resolved: &ResolvedProject,
     mirror: &TicketMirror,
     id: &str,
@@ -135,31 +273,21 @@ pub fn classify(
     let Some(rel_dir) = &mirror.rel_dir else {
         return Ok(LogState::Absent);
     };
-    let bytes = read(resolved, rel_dir)?;
-    let eids: HashSet<String> = resolved
-        .store
-        .discussion_events(id)?
-        .into_iter()
-        .map(|event| event.eid)
-        .collect();
-    Ok(classify_bytes(
+    let bytes = read::<O>(resolved, rel_dir)?;
+    let eids = eids::<O>(&resolved.store, id)?;
+    Ok(classify_bytes::<O>(
         bytes.as_deref(),
-        &recorded_hashes(mirror),
+        &recorded_hashes::<O>(mirror),
         Some(&eids),
     ))
 }
 
-/// The whole log rendered from events (fold order, one line each).
-pub fn render_log(events: &[Event]) -> String {
-    events.iter().map(Event::line).collect()
-}
-
 /// The file's bytes, `None` when absent.
-pub(crate) fn read(
+pub(crate) fn read<O: LogOp>(
     resolved: &ResolvedProject,
     rel_dir: &str,
 ) -> Result<Option<Vec<u8>>, TicketError> {
-    let abs = resolved.root.join(format!("{rel_dir}/{DISCUSSION_LOG}"));
+    let abs = resolved.root.join(log_path::<O>(rel_dir));
     match std::fs::read(&abs) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -168,6 +296,11 @@ pub(crate) fn read(
             format!("cannot read the mirror file {}: {err}", abs.display()),
         )),
     }
+}
+
+/// The log's path in its ticket directory.
+fn log_path<O: LogOp>(rel_dir: &str) -> String {
+    format!("{rel_dir}/{}", O::FILE)
 }
 
 /// What [`import`] did.
@@ -183,15 +316,15 @@ pub(crate) enum LogImport {
 
 /// Replay the file's events the database lacks (the import pass / sync
 /// arm). Conflicts (unparseable, collision) write nothing.
-pub(crate) fn import(
+pub(crate) fn import<O: MirrorLog>(
     resolved: &ResolvedProject,
     ticket: &Ticket,
     rel_dir: &str,
 ) -> Result<LogImport, TicketError> {
-    let Some(bytes) = read(resolved, rel_dir)? else {
+    let Some(bytes) = read::<O>(resolved, rel_dir)? else {
         return Ok(LogImport::Nothing);
     };
-    let rel_path = format!("{rel_dir}/{DISCUSSION_LOG}");
+    let rel_path = log_path::<O>(rel_dir);
     let record = |reason: String| ConflictRecord {
         path: rel_path.clone(),
         file_hash: file_hash(&bytes),
@@ -200,11 +333,11 @@ pub(crate) fn import(
         duplicate: None,
         regressed: None,
     };
-    let parsed = match parse_log(&bytes) {
+    let parsed = match parse_log::<O>(&bytes) {
         Ok(parsed) => parsed,
         Err(reason) => return Ok(LogImport::Conflict(record(reason))),
     };
-    match replay(resolved, ticket, &rel_path, &parsed)? {
+    match replay(resolved, ticket, rel_dir, &parsed)? {
         Ok(Some(imported)) => Ok(LogImport::Imported(imported.0, imported.1)),
         Ok(None) => Ok(LogImport::Nothing),
         Err(reason) => Ok(LogImport::Conflict(record(reason))),
@@ -214,22 +347,17 @@ pub(crate) fn import(
 /// Replay a parsed file: `Ok(Ok(None))` when nothing was new, a reason in
 /// the inner `Err` for a fold conflict.
 #[allow(clippy::type_complexity)]
-fn replay(
+fn replay<O: MirrorLog>(
     resolved: &ResolvedProject,
     ticket: &Ticket,
-    rel_path: &str,
-    parsed: &ParsedLog,
+    rel_dir: &str,
+    parsed: &ParsedLog<O>,
 ) -> Result<Result<Option<(ImportNote, Vec<String>)>, String>, TicketError> {
-    let known: HashSet<String> = resolved
-        .store
-        .discussion_events(&ticket.id)?
-        .into_iter()
-        .map(|event| event.eid)
-        .collect();
+    let known = eids::<O>(&resolved.store, &ticket.id)?;
     if parsed.events.iter().all(|event| known.contains(&event.eid)) {
         return Ok(Ok(None));
     }
-    let report = match resolved.store.replay_discussion(&ticket.id, &parsed.events) {
+    let report = match O::replay(resolved, ticket, rel_dir, &parsed.events) {
         Ok(report) => report,
         Err(err) if err.kind == ErrorKind::Conflict => return Ok(Err(err.message)),
         Err(err) => return Err(err),
@@ -237,82 +365,63 @@ fn replay(
     if report.inserted == 0 {
         return Ok(Ok(None));
     }
-    let notes: Vec<String> = report
-        .stale_resolves
-        .iter()
-        .map(|(qid, eid)| {
-            format!(
-                "{} {qid}: a resolve from another clone (event {eid}) was ignored — it \
-                 predates a decision it never saw, so the question stays answered; re-resolve \
-                 it once acted on",
-                ticket.id
-            )
-        })
-        .chain(report.stale_edits.iter().map(|(qid, _)| {
-            format!(
-                "{} {qid}: an edit from another clone was ignored — the question was already \
-                 resolved",
-                ticket.id
-            )
-        }))
-        .collect();
-    let note = ImportNote {
-        path: rel_path.to_string(),
-        fields: vec![format!(
-            "discussion (+{} event{})",
+    let note = import_note::<O>(
+        rel_dir,
+        format!(
+            "{} (+{} event{})",
+            O::NOUN,
             report.inserted,
             if report.inserted == 1 { "" } else { "s" }
-        )],
+        ),
+    );
+    Ok(Ok(Some((note, report.notes))))
+}
+
+/// The import note of a log.
+fn import_note<O: LogOp>(rel_dir: &str, field: String) -> ImportNote {
+    ImportNote {
+        path: log_path::<O>(rel_dir),
+        fields: vec![field],
         desc_lines: None,
         spec_lines: None,
         reanchored: 0,
         reanchor_fuzzy: 0,
         reanchor_drifted: 0,
         ..ImportNote::default()
-    };
-    Ok(Ok(Some((note, notes))))
+    }
 }
 
 /// `--keep-file` for the log: parse (a hard error while it is still
 /// broken), replay, then land the appended bytes. Returns the note.
-pub(crate) fn force_import(
+pub(crate) fn force_import<O: MirrorLog>(
     resolved: &ResolvedProject,
     ticket: &Ticket,
     rel_dir: &str,
 ) -> Result<ImportNote, TicketError> {
-    let rel_path = format!("{rel_dir}/{DISCUSSION_LOG}");
+    let rel_path = log_path::<O>(rel_dir);
     let hard = |message: String| {
         TicketError::new(ErrorKind::Invalid, message).with_details(serde_json::json!({
             "path": rel_path,
             "applied": false,
         }))
     };
-    let Some(bytes) = read(resolved, rel_dir)? else {
+    let Some(bytes) = read::<O>(resolved, rel_dir)? else {
         return Err(TicketError::new(
             ErrorKind::Conflict,
             format!("{rel_path} is absent — there is nothing to import"),
         ));
     };
-    let parsed = parse_log(&bytes).map_err(hard)?;
-    let note = match replay(resolved, ticket, &rel_path, &parsed)? {
+    let parsed = parse_log::<O>(&bytes).map_err(hard)?;
+    let note = match replay(resolved, ticket, rel_dir, &parsed)? {
         Ok(Some((note, _))) => note,
-        Ok(None) => ImportNote {
-            path: rel_path.clone(),
-            fields: vec!["discussion".to_string()],
-            desc_lines: None,
-            spec_lines: None,
-            reanchored: 0,
-            reanchor_fuzzy: 0,
-            reanchor_drifted: 0,
-            ..ImportNote::default()
-        },
+        Ok(None) => import_note::<O>(rel_dir, O::NOUN.to_string()),
         Err(reason) => return Err(hard(reason)),
     };
     let ticket = resolved
         .store
         .get_ticket(&ticket.id)?
         .unwrap_or_else(|| ticket.clone());
-    write(resolved, rel_dir, &ticket)?;
+    write::<O>(resolved, rel_dir, &ticket)?;
     Ok(note)
 }
 
@@ -323,41 +432,41 @@ pub(crate) fn force_import(
 /// the file then holds exactly the database's set. Returns the written
 /// path, `None` when the bytes were left alone. The caller has already
 /// ruled out a conflict (see [`write_checked`]).
-pub(crate) fn write(
+pub(crate) fn write<O: MirrorLog>(
     resolved: &ResolvedProject,
     rel_dir: &str,
     ticket: &Ticket,
 ) -> Result<Option<String>, TicketError> {
-    write_impl(resolved, rel_dir, ticket, true)
+    write_impl::<O>(resolved, rel_dir, ticket, true)
 }
 
-/// [`write`] with the hash record optional: the comment/question ops'
+/// [`write`] with the hash record optional: the ops'
 /// post-commit append (`record = false`) writes no database row after the
 /// op's commit, so the SSE watcher never sees a bookkeeping-only commit it
 /// cannot attribute (an unattributed `gap`). The recorded hash is only the
 /// audit's fast path — an unrecorded clean log parses as clean, and the
 /// next mutating `ticket sync` records it quietly.
-fn write_impl(
+fn write_impl<O: MirrorLog>(
     resolved: &ResolvedProject,
     rel_dir: &str,
     ticket: &Ticket,
     record_hash: bool,
 ) -> Result<Option<String>, TicketError> {
-    let rel_path = format!("{rel_dir}/{DISCUSSION_LOG}");
-    let db_events = resolved.store.discussion_events(&ticket.id)?;
-    let existing = read(resolved, rel_dir)?;
+    let rel_path = log_path::<O>(rel_dir);
+    let db_events = O::events(&resolved.store, &ticket.id)?;
+    let existing = read::<O>(resolved, rel_dir)?;
     let (bytes, file_eids): (Vec<u8>, HashSet<String>) = match existing {
         None => {
             if db_events.is_empty() {
                 resolved.store.mirror_delete_path(&rel_path)?;
                 return Ok(None);
             }
-            let text = super::discussion::render_log(&db_events);
+            let text = render_log(&db_events);
             let eids = db_events.iter().map(|e| e.eid.clone()).collect();
             (text.into_bytes(), eids)
         }
         Some(bytes) => {
-            let parsed = parse_log(&bytes).map_err(|reason| {
+            let parsed = parse_log::<O>(&bytes).map_err(|reason| {
                 TicketError::new(ErrorKind::Conflict, format!("{rel_path}: {reason}"))
             })?;
             let mut seen: HashSet<String> = HashSet::new();
@@ -375,7 +484,7 @@ fn write_impl(
                 seen = parsed.events.iter().map(|e| e.eid.clone()).collect();
                 bytes.clone()
             };
-            let missing: Vec<&Event> = db_events
+            let missing: Vec<&Event<O>> = db_events
                 .iter()
                 .filter(|e| !seen.contains(&e.eid))
                 .collect();
@@ -394,7 +503,7 @@ fn write_impl(
             (out, seen)
         }
     };
-    super::write_mirror_file_unrecorded(resolved, rel_dir, DISCUSSION_LOG, &bytes)?;
+    super::write_mirror_file_unrecorded(resolved, rel_dir, O::FILE, &bytes)?;
     let db_eids: HashSet<String> = db_events.iter().map(|e| e.eid.clone()).collect();
     if record_hash && file_eids == db_eids {
         record(resolved, &rel_path, &bytes, ticket)?;
@@ -429,18 +538,18 @@ fn record(
 }
 
 /// [`write`] behind the parse check: a present file that is not a log is a
-/// conflict record (nothing written). The comment/question ops' post-commit
+/// conflict record (nothing written). The ops' post-commit
 /// append — it records no hash (see [`write_impl`]).
-pub(crate) fn write_checked(
+pub(crate) fn write_checked<O: MirrorLog>(
     resolved: &ResolvedProject,
     rel_dir: &str,
     ticket: &Ticket,
 ) -> Result<RegenReport, TicketError> {
     let mut report = RegenReport::default();
-    if let Some(bytes) = read(resolved, rel_dir)? {
-        if let Err(reason) = parse_log(&bytes) {
+    if let Some(bytes) = read::<O>(resolved, rel_dir)? {
+        if let Err(reason) = parse_log::<O>(&bytes) {
             report.conflicts.push(ConflictRecord {
-                path: format!("{rel_dir}/{DISCUSSION_LOG}"),
+                path: log_path::<O>(rel_dir),
                 file_hash: file_hash(&bytes),
                 db_rev: ticket.revision.clone(),
                 reason,
@@ -450,7 +559,7 @@ pub(crate) fn write_checked(
             return Ok(report);
         }
     }
-    if let Some(path) = write_impl(resolved, rel_dir, ticket, false)? {
+    if let Some(path) = write_impl::<O>(resolved, rel_dir, ticket, false)? {
         report.written.push(path);
     }
     Ok(report)
@@ -458,13 +567,13 @@ pub(crate) fn write_checked(
 
 /// The `--keep-db` landing: the whole log rendered from the database
 /// (removed when there are no events).
-pub(crate) fn write_forced(
+pub(crate) fn write_forced<O: MirrorLog>(
     resolved: &ResolvedProject,
     rel_dir: &str,
     ticket: &Ticket,
 ) -> Result<String, TicketError> {
-    let rel_path = format!("{rel_dir}/{DISCUSSION_LOG}");
-    let events = resolved.store.discussion_events(&ticket.id)?;
+    let rel_path = log_path::<O>(rel_dir);
+    let events = O::events(&resolved.store, &ticket.id)?;
     if events.is_empty() {
         match std::fs::remove_file(resolved.root.join(&rel_path)) {
             Ok(()) => {}
@@ -480,7 +589,70 @@ pub(crate) fn write_forced(
         return Ok(rel_path);
     }
     let bytes = render_log(&events).into_bytes();
-    super::write_mirror_file_unrecorded(resolved, rel_dir, DISCUSSION_LOG, &bytes)?;
+    super::write_mirror_file_unrecorded(resolved, rel_dir, O::FILE, &bytes)?;
     record(resolved, &rel_path, &bytes, ticket)?;
     Ok(rel_path)
+}
+
+/// [`classify_bytes`] for the event log `name` ([`is_event_log`]) against
+/// `ticket`'s events.
+pub(crate) fn classify_named(
+    resolved: &ResolvedProject,
+    ticket: &str,
+    name: &str,
+    bytes: &[u8],
+    recorded: &[&str],
+) -> Result<LogState, TicketError> {
+    fn classify<O: MirrorLog>(
+        store: &Store,
+        ticket: &str,
+        bytes: &[u8],
+        recorded: &[&str],
+    ) -> Result<LogState, TicketError> {
+        let eids = eids::<O>(store, ticket)?;
+        Ok(classify_bytes::<O>(Some(bytes), recorded, Some(&eids)))
+    }
+    let store = &resolved.store;
+    if name == asset_log::ASSET_LOG {
+        classify::<asset_log::Op>(store, ticket, bytes, recorded)
+    } else {
+        classify::<discussion::Op>(store, ticket, bytes, recorded)
+    }
+}
+
+/// [`force_import`] for the event log `name` ([`is_event_log`]).
+pub(crate) fn force_import_named(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    rel_dir: &str,
+    name: &str,
+) -> Result<ImportNote, TicketError> {
+    if name == asset_log::ASSET_LOG {
+        force_import::<asset_log::Op>(resolved, ticket, rel_dir)
+    } else {
+        force_import::<discussion::Op>(resolved, ticket, rel_dir)
+    }
+}
+
+/// [`write_forced`] for the event log `name` ([`is_event_log`]).
+pub(crate) fn write_forced_named(
+    resolved: &ResolvedProject,
+    rel_dir: &str,
+    ticket: &Ticket,
+    name: &str,
+) -> Result<String, TicketError> {
+    if name == asset_log::ASSET_LOG {
+        write_forced::<asset_log::Op>(resolved, rel_dir, ticket)
+    } else {
+        write_forced::<discussion::Op>(resolved, rel_dir, ticket)
+    }
+}
+
+/// The event log `name` rendered from the database.
+pub(crate) fn render_named(store: &Store, ticket: &str, name: &str) -> Result<String, TicketError> {
+    Ok(if name == asset_log::ASSET_LOG {
+        render_log(&store.asset_events(ticket)?)
+    } else {
+        render_log(&store.discussion_events(ticket)?)
+    })
 }

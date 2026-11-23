@@ -75,15 +75,10 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
         .into_iter()
         .filter(|comment| comment.status == "open")
         .collect();
-    // TCK-5kha: the live assets, newest first (ties: the later id first),
-    // so the latest agreed version leads — never id order alone, since
-    // ids need not sort by age.
+    // TCK-5kha: the live assets, newest first, so the latest agreed version
+    // leads (the list is in creation order; ids do not sort by age).
     let mut assets = resolved.store.list_assets(id, false)?;
-    assets.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then_with(|| b.id.cmp(&a.id))
-    });
+    assets.reverse();
     // The mirror line: project-relative task dir + the `<ID>-<slug>` name
     // regeneration would create — sync's logic, never re-derived.
     let mirror_dir = format!(

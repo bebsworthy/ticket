@@ -44,7 +44,7 @@ use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
-pub use assets::{format_asset_id, NewAsset};
+pub use assets::{AssetReplay, MimeOf, NewAsset};
 pub use comments::CommentFilter;
 pub use discussion::ReplayReport;
 #[cfg(feature = "embeddings")]
@@ -93,8 +93,8 @@ pub enum CounterKind {
     Comment,
     /// Question numbers: `q-000045` ← counter 45.
     Question,
-    /// Asset numbers: `a-000012` ← counter 12 (TCK-0086). Deliberately NOT
-    /// in [`CounterKind::ALL`]: that array is what the SHIPPED v1 seed hook
+    /// Asset numbers (`a-000012`, TCK-0086) — no longer drawn from since
+    /// TCK-5yyv (hash ids); the row stays. Deliberately NOT in [`CounterKind::ALL`]: that array is what the SHIPPED v1 seed hook
     /// iterates, and shipped migration hooks never change (append-only
     /// rules) — the asset counter seeds in the v6 step instead, and every
     /// write path ensure-seeds before allocating (the comment pattern).
@@ -155,6 +155,9 @@ pub struct Store {
     /// the same seed), so a seeded test's ticket ids do not depend on how
     /// many comments it drew in between.
     discussion_seed: std::cell::Cell<Option<u64>>,
+    /// TCK-5yyv: the asset ids' own seeded stream, so it never shifts the
+    /// other two.
+    asset_seed: std::cell::Cell<Option<u64>>,
     /// TCK-0137: the actor local writes record (status-history entries,
     /// discussion events' `by`) — set by the command cores through
     /// [`crate::project::resolution::ResolvedProject::stamp_actor`];
@@ -189,6 +192,7 @@ impl Store {
             conn,
             id_seed: std::cell::Cell::new(None),
             discussion_seed: std::cell::Cell::new(None),
+            asset_seed: std::cell::Cell::new(None),
             actor: std::cell::RefCell::new(None),
             pending_meta: std::cell::RefCell::new(Vec::new()),
         }
@@ -209,6 +213,7 @@ impl Store {
     pub fn set_id_seed(&self, seed: u64) {
         self.id_seed.set(Some(seed));
         self.discussion_seed.set(Some(seed ^ 0xD15C_0551_0000_0131));
+        self.asset_seed.set(Some(seed ^ 0xA55E_7109_0000_0022));
     }
 
     /// [`Store::draw_id_bits`] for comment/question ids (TCK-0131): the
@@ -217,6 +222,17 @@ impl Store {
         if let Some(state) = self.discussion_seed.get() {
             let next = crate::ids::splitmix64(state);
             self.discussion_seed.set(Some(next));
+            return Ok(next);
+        }
+        self.draw_id_bits()
+    }
+
+    /// [`Store::draw_id_bits`] for asset ids (TCK-5yyv): the same
+    /// `randomblob(8)`, or the seeded asset stream.
+    pub(crate) fn draw_asset_bits(&self) -> Result<u64, TicketError> {
+        if let Some(state) = self.asset_seed.get() {
+            let next = crate::ids::splitmix64(state);
+            self.asset_seed.set(Some(next));
             return Ok(next);
         }
         self.draw_id_bits()

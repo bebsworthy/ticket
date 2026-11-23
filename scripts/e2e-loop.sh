@@ -223,17 +223,22 @@ out=$(t 0 "$BIN" sync)
 assert_in "$out" "conflicts: 0"
 
 # --- 11b. assets: add → reference → hand-replace imports → clone-adopt --------------------------
+# Asset ids are random (TCK-5yyv): the id `asset add` printed.
+asset_id() {
+    printf '%s\n' "$1" | sed -n 's/^asset \(a-[0-9a-z]*\) ·.*/\1/p' | sed -n 1p
+}
 step "asset add + reference"
 printf '\211PNG\r\n\032\nfake-png-bytes' > "$WORK/shot.png"
 out=$(t 0 "$BIN" task "$ID" asset add "$WORK/shot.png" --caption "Loop test shot")
-assert_in "$out" "asset a-000001 · shot.png · image · image/png"
+SHOT=$(asset_id "$out")
+assert_in "$out" "asset $SHOT · shot.png · image · image/png"
 assert_in "$out" "reference: ![Loop test shot](assets/shot.png)"
 step "asset flows through show / list / search"
 out=$(t 0 "$BIN" task "$ID")
 assert_in "$out" "## Assets"
-assert_in "$out" "- a-000001 · shot.png · image · image/png"
+assert_in "$out" "- $SHOT · shot.png · image · image/png"
 out=$(t 0 "$BIN" task "$ID" asset list)
-assert_in "$out" "| a-000001 | shot.png | image | image/png |"
+assert_in "$out" "| $SHOT | shot.png | image | image/png |"
 out=$(t 0 "$BIN" search "loop shot" --scope assets)
 assert_in "$out" "$ID"
 step "asset byte drift: the file wins, caption stays"
@@ -246,14 +251,15 @@ assert_in "$out" "conflicts: 0"
 step "asset types: detected by name, a link reference for non-images"
 printf '<!doctype html><p>mock' > "$WORK/mock.html"
 out=$(t 0 "$BIN" task "$ID" asset add "$WORK/mock.html")
-assert_in "$out" "asset a-000002 · mock.html · html · text/html ·"
+MOCK=$(asset_id "$out")
+assert_in "$out" "asset $MOCK · mock.html · html · text/html ·"
 assert_in "$out" "reference: [mock.html](assets/mock.html)"
-out=$(t 0 "$BIN" task "$ID" asset remove a-000002)
-assert_in "$out" "asset a-000002 removed"
+out=$(t 0 "$BIN" task "$ID" asset remove $MOCK)
+assert_in "$out" "asset $MOCK removed"
 step "asset remove leaves no trace (and refuses a bogus id)"
 t 1 "$BIN" task "$ID" asset remove a-009999 >/dev/null
-out=$(t 0 "$BIN" task "$ID" asset remove a-000001)
-assert_in "$out" "asset a-000001 removed"
+out=$(t 0 "$BIN" task "$ID" asset remove $SHOT)
+assert_in "$out" "asset $SHOT removed"
 [ -f "$DIR/assets/shot.png" ] && die "asset file should be gone"
 out=$(t 0 "$BIN" sync)
 assert_in "$out" "conflicts: 0"
@@ -267,6 +273,7 @@ STRAYS=$(find docs/tasks -type f -name '.tmp*' | LC_ALL=C sort | wc -l | tr -d '
 [ "$STRAYS" = "1" ] || die "expected exactly one crash-artifact temp file, got $STRAYS"
 TREE=$(find docs/tasks -type f ! -name '.tmp*' | LC_ALL=C sort)
 EXPECTED="docs/tasks/.gitignore
+docs/tasks/$ID-Loop_Test/assets.jsonl
 docs/tasks/$ID-Loop_Test/discussion.jsonl
 docs/tasks/$ID-Loop_Test/history.log
 docs/tasks/$ID-Loop_Test/questions.md
@@ -536,6 +543,14 @@ if command -v git >/dev/null 2>&1; then
     out=$(printf '{"question":"Ship it?"}\n' | t 0 TA task "$CX" question add)
     CQ=$(printf '%s\n' "$out" | grep -o 'q-[0-9a-z]\{7,\}' | head -1)
     [ -n "$CQ" ] || die "no question id: $out"
+    # TCK-5yyv: an asset removed before the clone must not shift the ids.
+    printf 'first\n' > "$WORK/first.txt"
+    out=$(t 0 TA task "$CX" asset add "$WORK/first.txt")
+    t 0 TA task "$CX" asset remove "$(asset_id "$out")" >/dev/null
+    printf 'shared\n' > "$WORK/shared.txt"
+    out=$(t 0 run_as ann TA task "$CX" asset add "$WORK/shared.txt" --caption "Agreed in A")
+    CAS=$(asset_id "$out")
+    [ -n "$CAS" ] || die "no asset id: $out"
     out=$(t 0 TA sync)
     assert_in "$out" "conflicts: 0"
     G add -A
@@ -551,6 +566,18 @@ if command -v git >/dev/null 2>&1; then
     assert_in "$out" "$CX-"
     assert_in "$out" "$CY-"
     assert_in "$out" "conflicts: 0"
+    step "two clones: asset ids and captions arrive with the clone"
+    out=$(t 0 TB task "$CX" asset list)
+    assert_in "$out" "| $CAS | shared.txt | text | text/plain | 7 B | Agreed in A |"
+    BAS=$(t 0 TB --json task "$CX" asset list)
+    cd "$CA" || die "cannot enter $CA"
+    AAS=$(t 0 TA --json task "$CX" asset list)
+    [ "$AAS" = "$BAS" ] || die "asset lists differ:
+A: $AAS
+B: $BAS"
+    grep -q '"op":"asset.add","id":"'"$CAS"'","by":"ann"' \
+        "$CB/docs/tasks/$CX-Shared_one/assets.jsonl" \
+        || die "the add does not name its actor"
     step "two clones: A comments and rewords the question while bob answers in B"
     cd "$CA" || die "cannot enter $CA"
     printf 'Comment from clone A.\n' \
@@ -566,6 +593,17 @@ if command -v git >/dev/null 2>&1; then
     assert_in "$out" "by bob"
     G add -A
     G commit -q -m "b: answer"
+    # TCK-5yyv: both clones add an asset to the same ticket.
+    printf 'from b\n' > "$WORK/from-b.txt"
+    t 0 run_as bob TB task "$CX" asset add "$WORK/from-b.txt" --caption "From B" >/dev/null
+    G add -A
+    G commit -q -m "b: asset"
+    cd "$CA" || die "cannot enter $CA"
+    printf 'from a\n' > "$WORK/from-a.txt"
+    t 0 run_as ann TA task "$CX" asset add "$WORK/from-a.txt" >/dev/null
+    t 0 TA task "$CX" asset remove "$CAS" >/dev/null
+    G add -A
+    G commit -q -m "a: assets"
     step "two clones: A pushes, B pulls (union) + pushes, A pulls"
     cd "$CA" || die "cannot enter $CA"
     G push -q origin HEAD:main
@@ -585,9 +623,18 @@ if command -v git >/dev/null 2>&1; then
     step "two clones: converged discussion, no markers"
     grep -r '<<<<<<<' "$CA/docs" "$CB/docs" >> "$LOG" 2>&1 && die "conflict markers in a clone"
     cd "$CA" || die "cannot enter $CA"
+    AAS=$(t 0 TA --json task "$CX" asset list)
     ACOM=$(t 0 TA --json task "$CX" comment list)
     AQ=$(t 0 TA --json task "$CX" question list --status answered)
     cd "$CB" || die "cannot enter $CB"
+    BAS=$(t 0 TB --json task "$CX" asset list)
+    [ "$AAS" = "$BAS" ] || die "merged asset lists differ:
+A: $AAS
+B: $BAS"
+    assert_in "$AAS" '"caption":"From B"'
+    assert_in "$AAS" '"filename":"from-a.txt"'
+    case "$AAS" in *"$CAS"*) die "A's removal did not travel: $AAS" ;; esac
+    [ -f "$CB/docs/tasks/$CX-Shared_one/assets/shared.txt" ] && die "the removed file is back in B"
     BCOM=$(t 0 TB --json task "$CX" comment list)
     BQ=$(t 0 TB --json task "$CX" question list --status answered)
     assert_in "$ACOM" "Comment from clone A."

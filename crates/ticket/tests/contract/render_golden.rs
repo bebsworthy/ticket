@@ -118,6 +118,7 @@ fn show_with_assets_is_pinned_additively() {
     // section renders id/filename/mime/size/sha8 — no clock reads.
     let fx = Fixture::new();
     let mut resolved = fx.resolved();
+    resolved.store.set_id_seed(common::FIXTURE_ID_SEED ^ 0x0e5a);
     let png: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
         b'R', 1, 2, 3, 4,
@@ -150,6 +151,7 @@ fn show_with_assets_is_pinned_additively() {
 fn asset_list_table_is_pinned() {
     let fx = Fixture::new();
     let mut resolved = fx.resolved();
+    resolved.store.set_id_seed(common::FIXTURE_ID_SEED ^ 0x0e5a);
     let png: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
         b'R', 1, 2, 3, 4,
@@ -590,14 +592,15 @@ fn family_renders_are_pinned() {
 }
 
 /// TCK-5kha: the brief's `## Assets` section — after `## Spec`, newest
-/// first by `created_at` (the later-stamped a-000001 leads a-000002, so
-/// the order is not id order), `linked from spec` on the one the spec
+/// first by `created_at` (the later-stamped first add leads the second), `linked from spec` on the one the spec
 /// references, the caption on a continuation line.
 #[test]
 fn brief_with_assets_is_pinned() {
     let fx = Fixture::new();
     let mut resolved = fx.resolved();
+    resolved.store.set_id_seed(common::FIXTURE_ID_SEED ^ 0x0e5a);
     let id = fx.ids.real("TCK-0005");
+    let mut assets = Vec::new();
     for (bytes, name, caption) in [
         (
             &b"<!doctype html><title>v2</title><p>agreed</p>"[..],
@@ -610,7 +613,7 @@ fn brief_with_assets_is_pinned() {
             "First draft (superseded)",
         ),
     ] {
-        ticket::assets::add_with(
+        let out = ticket::assets::add_with(
             &mut resolved,
             &id,
             std::io::Cursor::new(bytes),
@@ -618,6 +621,7 @@ fn brief_with_assets_is_pinned() {
             Some(caption),
         )
         .expect("add");
+        assets.push(out.data["asset"]["id"].as_str().expect("id").to_string());
     }
     ticket::task::content_with(
         &mut resolved,
@@ -632,19 +636,27 @@ fn brief_with_assets_is_pinned() {
     // created_at are not hashed, so no recomputes).
     let conn = resolved.store.conn();
     for sql in [
-        "UPDATE tickets SET modified_at = '2026-08-20T09:25:00Z' WHERE id = 'TCK-0005'",
-        "UPDATE assets SET created_at = '2026-11-14T10:00:00Z' WHERE id = 'a-000001'",
-        "UPDATE assets SET created_at = '2026-11-13T10:00:00Z' WHERE id = 'a-000002'",
+        fx.ids
+            .real("UPDATE tickets SET modified_at = '2026-08-20T09:25:00Z' WHERE id = 'TCK-0005'"),
+        format!(
+            "UPDATE assets SET created_at = '2026-11-14T10:00:00Z' WHERE id = '{}'",
+            assets[0]
+        ),
+        format!(
+            "UPDATE assets SET created_at = '2026-11-13T10:00:00Z' WHERE id = '{}'",
+            assets[1]
+        ),
     ] {
-        conn.execute(&fx.ids.real(sql), ()).expect("fixture stamp");
+        conn.execute(&sql, ()).expect("fixture stamp");
     }
     let out = ticket::brief::brief_with(&mut resolved, &id).expect("brief");
     let spec_at = out.markdown.find("## Spec").expect("spec");
     let assets_at = out.markdown.find("## Assets").expect("assets");
     assert!(spec_at < assets_at);
-    assert!(out.markdown.contains(
-        "\n- a-000001 · question-page-v2.html · html · 45 B · linked from spec\n  Question page mockup — agreed 2026-11-14\n- a-000002 · question-page-v1.html · html · 32 B\n  First draft (superseded)\n"
-    ), "{}", out.markdown);
+    assert!(out.markdown.contains(&format!(
+        "\n- {} · question-page-v2.html · html · 45 B · linked from spec\n  Question page mockup — agreed 2026-11-14\n- {} · question-page-v1.html · html · 32 B\n  First draft (superseded)\n",
+        assets[0], assets[1]
+    )), "{}", out.markdown);
     check_or_bless("brief-assets.md", &out.markdown);
 }
 

@@ -490,7 +490,12 @@ export interface AssetRow {
    * images and SVG, `[…](assets/…)` otherwise) — the server is its single
    * source; read it through `lib/assetRefs.ts`. */
   reference: string;
+  /** TCK-5yyv: 1, plus one per byte replacement (from the asset log). */
+  version: number;
+  /** TCK-5yyv: the names before a rename, oldest first. */
+  former_names: string[];
   created_at: string;
+  updated_at: string;
   deleted_at: string | null;
 }
 

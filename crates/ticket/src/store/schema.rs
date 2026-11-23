@@ -478,6 +478,52 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ALTER TABLE questions ADD COLUMN clarify_by TEXT;",
             post_fn: None,
         },
+        Migration {
+            // TCK-5yyv: the asset event log. `asset_events` is the
+            // per-ticket event SET mirrored as `assets.jsonl` (the canonical
+            // line kept verbatim, `entity` = the asset id); the asset rows
+            // become a cache of its fold, mime aside. `asset_aliases` maps
+            // the per-database counter ids (`a-000012`) to the hash ids;
+            // `asset_names` holds the names an asset had before a rename.
+            // `version` counts its byte versions, `updated_at`/`updated_by`
+            // are its last event, `created_n` the add's tie-break (with
+            // `created_at`, the order `ORDER BY id` used to give). The hook
+            // re-keys every row and synthesizes the events that fold back to
+            // it (`store::assets::backfill_v22`). No file is touched.
+            version: 22,
+            sql: "CREATE TABLE IF NOT EXISTS asset_events (\n\
+                  \x20 ticket TEXT NOT NULL,\n\
+                  \x20 eid TEXT NOT NULL,\n\
+                  \x20 entity TEXT NOT NULL,\n\
+                  \x20 at TEXT NOT NULL,\n\
+                  \x20 n INTEGER NOT NULL,\n\
+                  \x20 op TEXT NOT NULL,\n\
+                  \x20 line TEXT NOT NULL,\n\
+                  \x20 PRIMARY KEY (ticket, eid)\n\
+                  );\n\
+                  CREATE INDEX IF NOT EXISTS idx_asset_events_order \
+                  ON asset_events(ticket, at, n, eid);\n\
+                  CREATE INDEX IF NOT EXISTS idx_asset_events_entity \
+                  ON asset_events(entity);\n\
+                  CREATE TABLE IF NOT EXISTS asset_aliases (\n\
+                  \x20 alias TEXT PRIMARY KEY,\n\
+                  \x20 id TEXT NOT NULL\n\
+                  );\n\
+                  CREATE INDEX IF NOT EXISTS idx_asset_aliases_id ON asset_aliases(id);\n\
+                  CREATE TABLE IF NOT EXISTS asset_names (\n\
+                  \x20 ticket TEXT NOT NULL,\n\
+                  \x20 name TEXT NOT NULL,\n\
+                  \x20 asset TEXT NOT NULL,\n\
+                  \x20 since TEXT NOT NULL,\n\
+                  \x20 PRIMARY KEY (ticket, name, asset)\n\
+                  );\n\
+                  CREATE INDEX IF NOT EXISTS idx_asset_names_asset ON asset_names(asset);\n\
+                  ALTER TABLE assets ADD COLUMN version INTEGER NOT NULL DEFAULT 1;\n\
+                  ALTER TABLE assets ADD COLUMN updated_at TEXT;\n\
+                  ALTER TABLE assets ADD COLUMN updated_by TEXT;\n\
+                  ALTER TABLE assets ADD COLUMN created_n INTEGER NOT NULL DEFAULT 0;",
+            post_fn: Some(super::assets::backfill_v22),
+        },
     ]
 }
 
@@ -1001,12 +1047,38 @@ mod tests {
             // question's option `yes` joined its index row.
             assert_eq!(matching(conn, "yes"), [open], "v19 option texts, n={n}");
         }
+        if (6..22).contains(&n) {
+            let (id, caption): (String, String) = conn
+                .query_row("SELECT id, caption FROM assets", (), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .expect("asset");
+            assert!(crate::asset_log::is_hash_id(&id), "v22 {id}, n={n}");
+            assert_eq!(caption, "Flubber diagram", "v22 caption, n={n}");
+            let alias: String = conn
+                .query_row(
+                    "SELECT id FROM asset_aliases WHERE alias = 'a-000001'",
+                    (),
+                    |row| row.get(0),
+                )
+                .expect("alias");
+            assert_eq!(alias, id, "v22 alias, n={n}");
+            let ops: String = conn
+                .query_row(
+                    "SELECT group_concat(op) FROM (SELECT op FROM asset_events \
+                     WHERE entity = ?1 ORDER BY at, n)",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .expect("events");
+            assert_eq!(ops, "asset.add,asset.caption", "v22 events, n={n}");
+        }
     }
 
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 21);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 22);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

@@ -5,6 +5,17 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-5yyv — Asset ids and captions travel with the ticket.** An asset's
+  id, caption and history are recorded in a per-ticket `assets.jsonl` and
+  arrive with a clone or a pull. Before, a fresh clone renumbered the assets
+  and lost every caption. Ids are hash ids now (`a-7k2m9xq`); an old
+  `a-000012` still resolves in the clone that numbered it. Two clones that
+  find the same committed file give it the same id.
+  **Upgrade:** the database moves to schema 22, which older binaries cannot
+  open: install, then restart `ticket serve`. Re-run `ticket init` in each
+  project for the new `.gitattributes` line, then `ticket sync` and commit
+  the `assets.jsonl` files it writes. Re-run `ticket skill install` to
+  refresh the skill.
 - **TCK-rcvp — Agents are recorded as agents.** A write made by an agent
   (a question, an answer, a claim, a status move) is recorded as
   `agent:claude for Ada` instead of `Ada`, and the web UI shows

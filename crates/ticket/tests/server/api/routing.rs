@@ -59,6 +59,7 @@ fn the_path_selects_the_project_with_no_header_and_no_default() {
         .as_str()
         .expect("sha")
         .to_string();
+    common::learn::learn(upload.json()["data"]["asset"]["id"].as_str().expect("id"));
 
     // The bytes route with NO headers at all → ALP's bytes.
     let bytes = common::api::request(
@@ -87,7 +88,7 @@ fn the_path_selects_the_project_with_no_header_and_no_default() {
     let (code, _) = status(
         port,
         "GET",
-        "/api/projects/TCK/tasks/ALP-0001/assets/a-000001",
+        &r("/api/projects/TCK/tasks/ALP-0001/assets/a-000001"),
         None,
     );
     assert_eq!(code, 404);

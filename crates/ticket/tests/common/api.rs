@@ -272,6 +272,7 @@ fn dump_db_cells(project_root: &Path, normalize: bool) -> String {
                         path.ends_with("/ticket.md")
                             || path.ends_with("/questions.md")
                             || path.ends_with("/discussion.jsonl")
+                            || path.ends_with("/assets.jsonl")
                             || path.ends_with("/history.log")
                     });
             let mut cells = Vec::with_capacity(columns.len());

@@ -8,8 +8,8 @@
 //!   the record never did), and refresh the row's mime when detection now
 //!   disagrees with it (TCK-4wqq's type refresh — a note, no bump);
 //! - **byte drift** (file present, hash differs) → **the file wins**:
-//!   re-import sha/size/mime into the live row (filename and caption are
-//!   kept — the edits touch disjoint fields) and re-record. A single byte
+//!   re-import sha/size/mime as the live asset's next version (filename and
+//!   caption are kept — the edits touch disjoint fields) and re-record. A single byte
 //!   copy cannot half-change, so there is no "both sides changed" here;
 //! - **missing** (live row, no file) → a CONFLICT, never a fabrication:
 //!   `--repair` cannot invent bytes, and git history is the recovery path;
@@ -17,13 +17,21 @@
 //! - **tombstoned row whose filename a live row holds** → skipped: the
 //!   file is the live asset's (TCK-payc — pairing is by name, live first);
 //! - **tombstoned row with a file still on disk** → the removal's crash
-//!   window when the bytes still match the recorded hash (finish the
-//!   removal — the regenerate direction), a genuine existential CONFLICT
-//!   when the file was hand-replaced after the removal (`--keep-file`
-//!   re-registers the new bytes, `--keep-db` archives and stays removed);
-//! - **orphans** (disk files with no row at all) → ADOPTED: detect, hash,
-//!   register. This is what makes a fresh clone self-sufficient and what
-//!   heals `asset add`'s file-before-row crash window.
+//!   window when the bytes match the recorded hash (finish the removal —
+//!   the regenerate direction), a genuine existential CONFLICT otherwise:
+//!   the file was hand-replaced after the removal, or the removal came from
+//!   another clone and this one kept the file (`--keep-file` re-registers
+//!   the bytes, `--keep-db` archives and stays removed);
+//! - **orphans** (disk files with no row at all) → ADOPTED under the
+//!   content-derived id: detect, hash, register. This is what heals `asset
+//!   add`'s file-before-row crash window, and the fallback for files whose
+//!   `assets.jsonl` another tool (or an older ticket) never wrote — the log
+//!   replays first, so a fresh clone's files already have their rows. Not
+//!   while the log holds events this clone could not replay: those files
+//!   may be theirs.
+//!
+//! What the pass registered is appended to `assets.jsonl` at its end
+//! (TCK-5yyv).
 //!
 //! Reconcile writes are bookkeeping, not user mutations: rows created or
 //! imported here never bump the ticket's `modified_at` (the mirror files
@@ -31,11 +39,12 @@
 
 use std::collections::HashSet;
 
+use crate::asset_log;
 use crate::assets::{detect_mime, ASSET_DIR};
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
 use crate::mirror::import::{ConflictRecord, ImportNote};
-use crate::mirror::{locate_ticket_in, DirIndex, RegenReport};
+use crate::mirror::{eventlog, locate_ticket_in, DirIndex, RegenReport};
 use crate::project::resolution::ResolvedProject;
 
 /// Reconcile one ticket's assets with its mirror directory. A ticket with
@@ -180,7 +189,7 @@ pub fn reconcile_one(
             (true, Ok(bytes)) => {
                 let hash = file_hash(&bytes);
                 let recorded = recorded_hash_for(&mirror.states, &rel_path);
-                if recorded.is_empty() || recorded == hash {
+                if recorded == hash {
                     std::fs::remove_file(&abs).map_err(|err| {
                         TicketError::new(
                             ErrorKind::Io,
@@ -193,8 +202,8 @@ pub fn reconcile_one(
                         path: rel_path.clone(),
                         file_hash: hash,
                         db_rev: ticket.revision.clone(),
-                        reason: "asset was removed in the database but its file was replaced \
-                                 on disk — resolve with ticket sync --keep-file (re-register \
+                        reason: "asset was removed but its file is still on disk with bytes \
+                                 this clone did not remove — resolve with ticket sync --keep-file (re-register \
                                  the new bytes) or --keep-db (keep it removed; the file is \
                                  archived)"
                             .to_string(),
@@ -216,12 +225,18 @@ pub fn reconcile_one(
         }
     }
 
-    // Orphans: on-disk asset files with no row at all (fresh clones, hand
-    // drops, and `asset add`'s file-before-row crash window). Strays
-    // (dotfiles, temp artifacts) are not assets.
-    for name in list_asset_files(resolved, &assets_rel)? {
-        if claimed.contains(&name) {
-            continue;
+    // Orphans: on-disk asset files with no row at all (hand drops, and
+    // `asset add`'s file-before-row crash window). Strays (dotfiles, temp
+    // artifacts) are not assets.
+    let orphans: Vec<String> = list_asset_files(resolved, &assets_rel)?
+        .into_iter()
+        .filter(|name| !claimed.contains(name) && asset_log::is_safe_name(name))
+        .collect();
+    let log_usable = (report.imported.is_empty() && orphans.is_empty())
+        || !eventlog::classify::<asset_log::Op>(resolved, mirror, id)?.needs_import();
+    for name in orphans {
+        if !log_usable {
+            break; // its record is the log's conflict, reported by the import
         }
         let rel_path = format!("{assets_rel}/{name}");
         let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
@@ -246,6 +261,13 @@ pub fn reconcile_one(
             reanchor_drifted: 0,
             ..ImportNote::default()
         });
+    }
+    // TCK-5yyv: what this pass registered travels in the log. A log the
+    // import could not read keeps its bytes (and its own record).
+    if log_usable && !report.imported.is_empty() {
+        report
+            .written
+            .extend(eventlog::write::<asset_log::Op>(resolved, rel_dir, ticket)?);
     }
     Ok(report)
 }

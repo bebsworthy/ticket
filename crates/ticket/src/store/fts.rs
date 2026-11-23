@@ -189,7 +189,7 @@ fn rows_at(
     // rule); soft delete/restore/purge reindex through the shared helpers.
     let mut stmt = conn.prepare(
         "SELECT filename, caption FROM assets WHERE ticket = ?1 AND deleted_at IS NULL \
-         ORDER BY id",
+         ORDER BY created_at, id",
     )?;
     let asset_bodies = stmt
         .query_map(params![ticket.id], |row| {

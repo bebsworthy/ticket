@@ -25,7 +25,10 @@ function asset(overrides: Partial<AssetRow> = {}): AssetRow {
     sha256: "ab".repeat(32),
     caption: "the bug",
     reference: "![the bug](assets/shot.png)",
+    version: 1,
+    former_names: [],
     created_at: "2026-09-09T00:00:00Z",
+    updated_at: "2026-09-09T00:00:00Z",
     deleted_at: null,
     ...overrides,
   };

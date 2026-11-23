@@ -103,8 +103,8 @@
 pub mod assets;
 pub mod board;
 pub mod checkout;
-pub mod discussion;
 pub mod duplicates;
+pub mod eventlog;
 pub mod git;
 pub mod import;
 pub mod lock;
@@ -126,9 +126,11 @@ use crate::project::resolution::ResolvedProject;
 use crate::render;
 use crate::store::{QuestionFilter, QuestionView};
 
+pub use crate::asset_log::ASSET_LOG;
 pub use crate::discussion::DISCUSSION_LOG;
 pub use board::{board_rel_path, BoardRetirement, BOARD_FILE};
 pub use duplicates::{duplicate_ids, duplicate_of, ensure_unique_dir, DuplicateId};
+pub use eventlog::{is_event_log, EVENT_LOGS};
 pub use import::{conflict_warning, AdoptionNote, ConflictRecord, ImportNote};
 
 /// Line 1 of every generated `questions.md` (spec-exact, Q-034).
@@ -151,7 +153,7 @@ pub const MIRROR_FILES: [&str; 4] = ["ticket.md", "spec.md", QUESTIONS_MD, HISTO
 
 /// The mirror files whose generations `mirror_history` remembers
 /// (TCK-0134): the importable ones. `questions.md` is a generated view
-/// (never imported) and `discussion.jsonl` is judged by its event set.
+/// (never imported) and the event logs are judged by their event sets.
 pub const REGRESSION_TRACKED: [&str; 3] = ["ticket.md", "spec.md", HISTORY_LOG];
 
 /// Is `name` a file this ticket's mirror carries? Everything but
@@ -1233,12 +1235,12 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
             classify_mirror_file(resolved, &mirror, name)
                 .is_ok_and(|state| state == FileAudit::Drifted)
                 && resolved.root.join(format!("{rel_dir}/{name}")).exists()
-        }) || matches!(
-            // TCK-0131: pulled discussion events replay before the op acts
-            // (a broken log reports its conflict through the same pass).
-            discussion::classify(resolved, &mirror, id)?,
-            discussion::LogState::Ahead | discussion::LogState::Conflict(_)
-        );
+            // TCK-0131/5yyv: pulled discussion and asset events replay before
+            // the op acts (a broken log reports its conflict through the same
+            // pass).
+        }) || eventlog::classify::<crate::discussion::Op>(resolved, &mirror, id)?
+            .needs_import()
+            || eventlog::classify::<crate::asset_log::Op>(resolved, &mirror, id)?.needs_import();
         if importable {
             // While paused, the guard inside holds the drift as conflicts.
             report.merge(&regenerate_ticket_impl(resolved, id, true, None)?);
@@ -1340,7 +1342,9 @@ pub fn regenerate_file_forced(
         }
         HISTORY_LOG => render_history_log(&ticket),
         // TCK-0131: the whole log from the database (keep-db's landing).
-        DISCUSSION_LOG => return discussion::write_forced(resolved, &rel_dir, &ticket),
+        log if is_event_log(log) => {
+            return eventlog::write_forced_named(resolved, &rel_dir, &ticket, log)
+        }
         other => {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
@@ -1618,35 +1622,26 @@ fn regenerate_ticket_impl(
         }
     }
 
-    // TCK-0131: the discussion log replays AFTER ticket.md/spec.md (a
-    // comment anchored to a pulled document then lands exactly) and BEFORE
-    // the renders (questions.md must show replayed questions). Forced mode
-    // (adoption) replays too — a fresh clone's discussion arrives here. A
-    // log that does not parse (or collides) is a conflict: never written.
+    // TCK-0131: the event logs replay AFTER ticket.md/spec.md (a comment
+    // anchored to a pulled document then lands exactly) and BEFORE the
+    // renders (questions.md must show replayed questions). Forced mode
+    // (adoption) replays too — a fresh clone's discussion and assets arrive
+    // here. A log that does not parse (or collides) is a conflict: never
+    // written.
     // TCK-0134: a regressed file (or drift the pause holds) keeps its
     // whole ticket as it is — no directory rename, no stale-row cleanup,
-    // no discussion replay or append, no rewrite of any file this pass did
+    // no log replay or append, no rewrite of any file this pass did
     // not import — so a checkout of an older branch is never dirtied and
     // checking the newer branch back out finds every file clean.
     let hold = report.conflicts.iter().any(ConflictRecord::holds);
-    let mut log_blocked = hold || pause.is_some();
-    if let (false, Some(current_dir)) = (log_blocked, &current) {
+    let log_hold = hold || pause.is_some();
+    let (mut discussion_blocked, mut assets_blocked) = (log_hold, log_hold);
+    if let (false, Some(current_dir)) = (log_hold, &current) {
         let current_rel = current_dir.to_string_lossy().into_owned();
-        match discussion::import(resolved, &ticket, &current_rel)? {
-            discussion::LogImport::Nothing => {}
-            discussion::LogImport::Imported(note, notes) => {
-                report.imported.push(note);
-                report.notes.extend(notes);
-                ticket = resolved
-                    .store
-                    .get_ticket(id)?
-                    .ok_or_else(|| not_found(resolved, id))?;
-            }
-            discussion::LogImport::Conflict(record) => {
-                report.conflicts.push(record);
-                log_blocked = true;
-            }
-        }
+        discussion_blocked =
+            import_log::<crate::discussion::Op>(resolved, &mut ticket, &current_rel, &mut report)?;
+        assets_blocked =
+            import_log::<crate::asset_log::Op>(resolved, &mut ticket, &current_rel, &mut report)?;
     }
     let questions = questions_for_render(resolved, id)?;
 
@@ -1856,12 +1851,21 @@ fn regenerate_ticket_impl(
             }
         }
     }
-    // TCK-0131: the log last — the database events it lacks are appended
+    // TCK-0131: the logs last — the database events one lacks are appended
     // (an absent one written whole); a conflicted log keeps its bytes.
-    if !log_blocked {
-        if let Some(path) = discussion::write(resolved, &rel_dir, &ticket)? {
-            report.written.push(path);
-        }
+    if !discussion_blocked {
+        report
+            .written
+            .extend(eventlog::write::<crate::discussion::Op>(
+                resolved, &rel_dir, &ticket,
+            )?);
+    }
+    if !assets_blocked {
+        report
+            .written
+            .extend(eventlog::write::<crate::asset_log::Op>(
+                resolved, &rel_dir, &ticket,
+            )?);
     }
     // TCK-0132: the other endpoints of imported `related` changes — guard
     // on (a pulled endpoint imports its own file first; a clean one is
@@ -1997,8 +2001,21 @@ pub fn regenerate_discussion(
     resolved: &ResolvedProject,
     id: &str,
 ) -> Result<RegenReport, TicketError> {
+    regenerate_log::<crate::discussion::Op>(resolved, id)
+}
+
+/// [`regenerate_discussion`] for `assets.jsonl` — the asset ops' post-commit
+/// write (TCK-5yyv).
+pub fn regenerate_assets(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
+    regenerate_log::<crate::asset_log::Op>(resolved, id)
+}
+
+fn regenerate_log<O: eventlog::MirrorLog>(
+    resolved: &ResolvedProject,
+    id: &str,
+) -> Result<RegenReport, TicketError> {
     let _lock = lock::acquire(resolved)?;
-    let ticket = resolved
+    let mut ticket = resolved
         .store
         .get_ticket(id)?
         .ok_or_else(|| not_found(resolved, id))?;
@@ -2015,23 +2032,36 @@ pub fn regenerate_discussion(
     // Replay first (a pulled event the import pass has not seen — a no-op
     // after it ran), then append.
     let mut report = RegenReport::default();
-    let ticket = match discussion::import(resolved, &ticket, rel_dir)? {
-        discussion::LogImport::Nothing => ticket,
-        discussion::LogImport::Imported(note, notes) => {
+    if !import_log::<O>(resolved, &mut ticket, rel_dir, &mut report)? {
+        report.merge(&eventlog::write_checked::<O>(resolved, rel_dir, &ticket)?);
+    }
+    Ok(report)
+}
+
+/// Replay one log's file into the database, re-reading `ticket` when it
+/// changed. `true`: the file is a conflict and must not be written.
+fn import_log<O: eventlog::MirrorLog>(
+    resolved: &ResolvedProject,
+    ticket: &mut Ticket,
+    rel_dir: &str,
+    report: &mut RegenReport,
+) -> Result<bool, TicketError> {
+    match eventlog::import::<O>(resolved, ticket, rel_dir)? {
+        eventlog::LogImport::Nothing => Ok(false),
+        eventlog::LogImport::Imported(note, notes) => {
             report.imported.push(note);
             report.notes.extend(notes);
-            resolved
+            *ticket = resolved
                 .store
-                .get_ticket(id)?
-                .ok_or_else(|| not_found(resolved, id))?
+                .get_ticket(&ticket.id)?
+                .ok_or_else(|| not_found(resolved, &ticket.id))?;
+            Ok(false)
         }
-        discussion::LogImport::Conflict(record) => {
+        eventlog::LogImport::Conflict(record) => {
             report.conflicts.push(record);
-            return Ok(report);
+            Ok(true)
         }
-    };
-    report.merge(&discussion::write_checked(resolved, rel_dir, &ticket)?);
-    Ok(report)
+    }
 }
 
 /// Repair the repairable half of an audit (TCK-0011 `ticket sync
@@ -2089,10 +2119,15 @@ pub fn repair_missing_files(
     }
     // TCK-0131: an absent log with events in the database is written whole
     // (a deletion cannot remove events); a present one is never touched.
-    if discussion::read(resolved, rel_dir)?.is_none() {
-        if let Some(path) = discussion::write(resolved, rel_dir, &ticket)? {
-            created.push(path);
-        }
+    if eventlog::read::<crate::discussion::Op>(resolved, rel_dir)?.is_none() {
+        created.extend(eventlog::write::<crate::discussion::Op>(
+            resolved, rel_dir, &ticket,
+        )?);
+    }
+    if eventlog::read::<crate::asset_log::Op>(resolved, rel_dir)?.is_none() {
+        created.extend(eventlog::write::<crate::asset_log::Op>(
+            resolved, rel_dir, &ticket,
+        )?);
     }
     Ok(created)
 }

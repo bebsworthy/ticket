@@ -167,6 +167,13 @@ discover a new gotcha, add it here under its area.
   `MIRROR_FILES`. Never write `comments`/`questions`/`suggestions` rows
   directly: append an event (`store::discussion::append_local_tx`) or replay
   (`Store::replay_discussion`). Anchors are local cache, never logged.
+- `assets.jsonl` is the same machinery (TCK-5yyv): write asset rows only
+  through `Store` (`append_tx` logs the event and re-applies the fold), and
+  never log a mime. A raw-SQL asset row in a test has no event until
+  `Store::backfill_assets` (or the next write on its ticket) gives it one.
+  Asset ids are random: take them from the output, or seed
+  `Store::set_id_seed` where a golden prints one. An adopted file's id is
+  `asset_log::derive_id`.
 - A ticket's first comment can trip git's `CONFLICT (file location)` when
   the other clone renamed the directory: git already moved the file; `git
   add` and commit is the fix.

@@ -479,7 +479,7 @@ pub struct RelatedLink {
 /// the sync engine verify/import bytes without the database holding a copy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Asset {
-    /// `a-000012`.
+    /// `a-7k2m9xq` — the same on every clone (TCK-5yyv).
     pub id: String,
     /// Owning ticket id.
     pub ticket: String,
@@ -505,8 +505,16 @@ pub struct Asset {
     /// `![label](assets/<file>)` for images and SVG, `[label](assets/<file>)`
     /// otherwise. Computed by the row mapper — never stored.
     pub reference: String,
+    /// 1 + how often the bytes were replaced (TCK-5yyv).
+    pub version: i64,
+    /// Names the asset had before, oldest first; never the current one.
+    /// Empty in the whole-project reads.
+    pub former_names: Vec<String>,
     /// Canonical UTC timestamp of the add.
     pub created_at: String,
+    /// When the asset last changed (bytes, name, caption, removal); the
+    /// add's stamp when never.
+    pub updated_at: String,
     /// Soft-delete tombstone (`asset remove`).
     pub deleted_at: Option<String>,
 }

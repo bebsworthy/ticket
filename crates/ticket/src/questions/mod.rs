@@ -257,11 +257,10 @@ pub fn add_with(
         };
     // TCK-0131: the file side lands BEFORE the emits (the SSE watcher's
     // commit↦emit grace then covers the whole batch).
-    let reports = [
-        pre,
-        mirror::regenerate_questions(resolved, id)?,
-        mirror::regenerate_discussion(resolved, id)?,
-    ];
+    let mut reports = file_side(resolved, id, pre)?.to_vec();
+    if !assets.is_empty() {
+        reports.push(mirror::regenerate_assets(resolved, id)?);
+    }
     for asset in &assets {
         events::emit(resolved, events::Change::asset("created", &asset.id, id));
     }
@@ -353,7 +352,10 @@ pub fn edit_with(
                 return Err(err);
             }
         };
-    let reports = file_side(resolved, id, pre)?;
+    let mut reports = file_side(resolved, id, pre)?.to_vec();
+    if !edited.assets.is_empty() {
+        reports.push(mirror::regenerate_assets(resolved, id)?);
+    }
     for asset in &edited.assets {
         events::emit(resolved, events::Change::asset("created", &asset.id, id));
     }

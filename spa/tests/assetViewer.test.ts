@@ -61,7 +61,10 @@ function row(kind: AssetKind, overrides: Partial<AssetRow> = {}): AssetRow {
     sha256: "ab".repeat(32),
     caption: null,
     reference: `[${filename}](assets/${filename})`,
+    version: 1,
+    former_names: [],
     created_at: "2026-11-17T00:00:00Z",
+    updated_at: "2026-11-17T00:00:00Z",
     deleted_at: null,
     ...overrides,
   };

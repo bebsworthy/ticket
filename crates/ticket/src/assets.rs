@@ -41,7 +41,8 @@ pub const ASSET_DIR: &str = "assets";
 
 /// The asset row a filename belongs to, live first (TCK-payc): a removed
 /// asset owns its filename only when no live asset holds it. Among
-/// tombstones, the most recently deleted wins (ties: the later id). The
+/// tombstones, the most recently deleted wins (ties: the later row — `rows`
+/// come in creation order). The
 /// resolution lookups (`--keep-file`, `--keep-db`, the picker) pair a
 /// conflicted path to its row through here.
 pub fn live_first_by_name<'a>(
@@ -50,11 +51,8 @@ pub fn live_first_by_name<'a>(
 ) -> Option<&'a crate::model::Asset> {
     let named = || rows.iter().filter(|row| row.filename == filename);
     named().find(|row| row.deleted_at.is_none()).or_else(|| {
-        named().max_by(|a, b| {
-            a.deleted_at
-                .cmp(&b.deleted_at)
-                .then_with(|| a.id.cmp(&b.id))
-        })
+        // `max_by` keeps the last of equals.
+        named().max_by(|a, b| a.deleted_at.cmp(&b.deleted_at))
     })
 }
 
@@ -153,6 +151,8 @@ pub fn add_with(
 
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-5yyv: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     // TCK-0103: the bytes need ONE directory — never pick between two
     // directories carrying this id.
     mirror::ensure_unique_dir(resolved, id)?;
@@ -240,6 +240,7 @@ pub fn add_with(
         return Err(err);
     }
     let asset = created?;
+    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
     let refreshed = crate::task::require(resolved, id)?;
     events::emit(resolved, events::Change::task("updated", &refreshed));
     events::emit(resolved, events::Change::asset("created", &asset.id, id));
@@ -263,10 +264,8 @@ pub fn add_with(
             "reference": reference,
         }),
     )
-    .with_warnings(crate::task::drift_warnings(std::slice::from_ref(
-        &pre_report,
-    )))
-    .with_notes(crate::task::import_notes(&[pre_report])))
+    .with_warnings(crate::task::drift_warnings(&reports))
+    .with_notes(crate::task::import_notes(&reports)))
 }
 
 // --- list ------------------------------------------------------------------------
@@ -406,12 +405,14 @@ pub fn remove_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-5yyv: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     // TCK-0103: refuse before the tombstone — the file to delete lives in
     // one of two directories carrying this id, and neither is picked.
     mirror::ensure_unique_dir(resolved, id)?;
     let pre_report = mirror::import_pass(resolved, id)?;
     let asset = resolved.store.get_asset(id, asset_id)?;
-    let removed = resolved.store.remove_asset(id, asset_id)?;
+    let removed = resolved.store.remove_asset(id, &asset.id)?;
     let mirror = mirror::locate_ticket(resolved, id)?;
     if let Some(rel_dir) = &mirror.rel_dir {
         let rel_path = format!("{rel_dir}/{ASSET_DIR}/{}", asset.filename);
@@ -433,9 +434,10 @@ pub fn remove_with(
             }
         }
     }
+    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
     let refreshed = crate::task::require(resolved, id)?;
     events::emit(resolved, events::Change::task("updated", &refreshed));
-    events::emit(resolved, events::Change::asset("deleted", asset_id, id));
+    events::emit(resolved, events::Change::asset("deleted", &removed.id, id));
     Ok(Output::new(
         format!(
             "asset {} removed ({}) — the mirror file is deleted; git history keeps the bytes \
@@ -444,10 +446,8 @@ pub fn remove_with(
         ),
         json!({ "asset": removed }),
     )
-    .with_warnings(crate::task::drift_warnings(std::slice::from_ref(
-        &pre_report,
-    )))
-    .with_notes(crate::task::import_notes(&[pre_report])))
+    .with_warnings(crate::task::drift_warnings(&reports))
+    .with_notes(crate::task::import_notes(&reports)))
 }
 
 // --- shared helpers ------------------------------------------------------------------
@@ -720,13 +720,16 @@ pub fn set_caption_with(
     let id: &str = id;
     // TCK-0136: the cross-process mirror lock, held for the whole batch.
     let _lock = mirror::lock::acquire(resolved)?;
+    // TCK-5yyv: the event records its actor (`by`).
+    resolved.stamp_actor()?;
     let pre_report = mirror::import_pass(resolved, id)?;
     let asset = resolved
         .store
         .set_asset_caption(id, asset_id, caption.as_deref())?;
+    let reports = [pre_report, mirror::regenerate_assets(resolved, id)?];
     let refreshed = crate::task::require(resolved, id)?;
     events::emit(resolved, events::Change::task("updated", &refreshed));
-    events::emit(resolved, events::Change::asset("updated", asset_id, id));
+    events::emit(resolved, events::Change::asset("updated", &asset.id, id));
     Ok(Output::new(
         format!(
             "asset {} caption: {}",
@@ -735,8 +738,6 @@ pub fn set_caption_with(
         ),
         json!({ "asset": asset }),
     )
-    .with_warnings(crate::task::drift_warnings(std::slice::from_ref(
-        &pre_report,
-    )))
-    .with_notes(crate::task::import_notes(&[pre_report])))
+    .with_warnings(crate::task::drift_warnings(&reports))
+    .with_notes(crate::task::import_notes(&reports)))
 }

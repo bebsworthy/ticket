@@ -306,6 +306,8 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
         }
         let rows = resolved.store.list_assets(&id, true)?;
         let row = crate::assets::live_first_by_name(&rows, &filename);
+        // TCK-5yyv: the restore event records who kept the file.
+        resolved.stamp_actor()?;
         let fields = match row {
             // Existential conflict resolved: the tombstone lifts and the
             // replacement bytes import.
@@ -349,6 +351,7 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
         resolved
             .store
             .mirror_record(path, &sha256, &now_utc(), &revision)?;
+        mirror::regenerate_assets(resolved, &id)?;
         return Ok(ImportNote {
             path: path.to_string(),
             fields,
@@ -368,10 +371,10 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
         )
     };
     let id = conflict_ticket_id(path).ok_or_else(invalid_path)?;
-    if !MIRROR_FILES.contains(&name) && name != mirror::DISCUSSION_LOG {
+    if !MIRROR_FILES.contains(&name) && !mirror::is_event_log(name) {
         return Err(invalid_path());
     }
-    if name == mirror::DISCUSSION_LOG {
+    if mirror::is_event_log(name) {
         // TCK-0131: the file side of a log is its events — replayed once
         // the file parses again (a still-broken file is a hard error), then
         // the database's own events are appended.
@@ -385,7 +388,7 @@ pub fn apply_keep_file(resolved: &ResolvedProject, path: &str) -> Result<ImportN
                 ),
             ));
         };
-        return mirror::discussion::force_import(resolved, &ticket, &rel_dir);
+        return mirror::eventlog::force_import_named(resolved, &ticket, &rel_dir, name);
     }
     if !resolved.root.join(path).exists() {
         return Err(TicketError::new(
@@ -506,7 +509,7 @@ pub fn apply_keep_db(resolved: &ResolvedProject, path: &str) -> Result<KeptDbNot
         )
     };
     let id = conflict_ticket_id(path).ok_or_else(invalid_path)?;
-    if !MIRROR_FILES.contains(&name) && name != mirror::DISCUSSION_LOG {
+    if !MIRROR_FILES.contains(&name) && !mirror::is_event_log(name) {
         return Err(invalid_path());
     }
     let archived = if resolved.root.join(path).is_file() {
@@ -614,7 +617,7 @@ fn keep_db_purged(
 ) -> Result<KeptDbNote, TicketError> {
     let mut archived_to = None;
     if let Some(rel_dir) = locate_ticket(resolved, id)?.rel_dir {
-        let names = MIRROR_FILES.iter().copied().chain([mirror::DISCUSSION_LOG]);
+        let names = MIRROR_FILES.iter().copied().chain(mirror::EVENT_LOGS);
         for name in names {
             let rel_path = format!("{rel_dir}/{name}");
             if let Ok(bytes) = std::fs::read(resolved.root.join(&rel_path)) {
@@ -729,10 +732,12 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
         },
         "spec.md" => mirror::render_spec_md(&ticket),
         mirror::HISTORY_LOG => mirror::render_history_log(&ticket),
-        mirror::DISCUSSION_LOG => match resolved.store.discussion_events(&id) {
-            Ok(events) => mirror::discussion::render_log(&events),
-            Err(_) => return format!("(cannot render the database side of {})", record.path),
-        },
+        log if mirror::is_event_log(log) => {
+            match mirror::eventlog::render_named(&resolved.store, &id, log) {
+                Ok(rendered) => rendered,
+                Err(_) => return format!("(cannot render the database side of {})", record.path),
+            }
+        }
         "questions.md" => match resolved
             .store
             .list_questions(&id, &QuestionFilter::default())

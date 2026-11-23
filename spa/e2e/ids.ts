@@ -36,12 +36,12 @@ export class Ids {
     return this.learn(text.split("\n")[0]!);
   }
 
-  /** TCK-0131: comment/question ids are random too (`q-7k2m9xq`) — learn
-   * every one `stdout` names (a `question add` table, a `comment add`
-   * block), in order, as the six-digit legacy-looking placeholders
+  /** TCK-0131/TCK-5yyv: comment, question and asset ids are random too
+   * (`q-7k2m9xq`) — learn every one `stdout` names (a `question add` table,
+   * a `comment add` block, an `asset add` line), in order, as the six-digit legacy-looking placeholders
    * (`q-000001` = the first question learned). */
   learnDiscussion(stdout: string): void {
-    for (const match of stdout.matchAll(/(?<![A-Za-z0-9-])([cq])-([0-9a-z]{7,})(?![0-9a-z])/g)) {
+    for (const match of stdout.matchAll(/(?<![A-Za-z0-9-])([acq])-([0-9a-z]{7,})(?![0-9a-z])/g)) {
       const id = match[0];
       if (/^[0-9]+$/.test(match[2]!)) continue;
       if (this.pairs.some(([, real]) => real === id)) continue;
@@ -74,10 +74,10 @@ export class Ids {
   }
 }
 
-/** Is `args` a `comment add` / `question add` invocation (TCK-0131)? */
+/** Is `args` a `comment add` / `question add` / `asset add` invocation? */
 export function isDiscussionAdd(args: string[]): boolean {
   return args.some(
-    (arg, index) => (arg === "comment" || arg === "question") && args[index + 1] === "add",
+    (arg, index) => ["comment", "question", "asset"].includes(arg) && args[index + 1] === "add",
   );
 }
 

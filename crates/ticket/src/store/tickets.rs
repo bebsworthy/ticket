@@ -841,7 +841,14 @@ impl Store {
             // TCK-0132: and its link/tombstone baseline.
             conn.execute("DELETE FROM mirror_lines WHERE ticket = ?1", params![id])?;
             // TCK-0086: the asset rows die with the ticket (their mirror
-            // files go with the task directory in `mirror::purge_ticket`).
+            // files go with the task directory in `mirror::purge_ticket`),
+            // and so do their log, former names and aliases (TCK-5yyv).
+            conn.execute(
+                "DELETE FROM asset_aliases WHERE id IN (SELECT id FROM assets WHERE ticket = ?1)",
+                params![id],
+            )?;
+            conn.execute("DELETE FROM asset_names WHERE ticket = ?1", params![id])?;
+            conn.execute("DELETE FROM asset_events WHERE ticket = ?1", params![id])?;
             let assets = conn.execute("DELETE FROM assets WHERE ticket = ?1", params![id])?;
             // TCK-0131: the discussion log and its aliases go too (the
             // `discussion.jsonl` file goes with the directory).

@@ -204,6 +204,7 @@ fn init_rerun_is_a_noop_and_config_is_never_rewritten() {
 
 const UNION_BLOCK: &str = "# >>> ticket\ndocs/tasks/**/history.log merge=union\n\
                            docs/tasks/**/discussion.jsonl merge=union\n\
+                           docs/tasks/**/assets.jsonl merge=union\n\
                            docs/tasks/_purged.log merge=union\n\
                            docs/tasks/**/ticket.md merge=ticket\n# <<< ticket\n";
 
@@ -447,7 +448,8 @@ fn init_with_a_custom_task_dir_lands_in_the_pattern() {
     assert_eq!(
         fs::read_to_string(proj.join(".gitattributes")).unwrap(),
         "# >>> ticket\nwork/tickets/**/history.log merge=union\n\
-         work/tickets/**/discussion.jsonl merge=union\nwork/tickets/_purged.log merge=union\n\
+         work/tickets/**/discussion.jsonl merge=union\n\
+         work/tickets/**/assets.jsonl merge=union\nwork/tickets/_purged.log merge=union\n\
          work/tickets/**/ticket.md merge=ticket\n# <<< ticket\n"
     );
     // TCK-h33c: the view's ignore block lives in the custom task dir.

@@ -20,6 +20,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod actor;
+pub mod asset_log;
 pub mod assets;
 pub mod brief;
 pub mod cli;
@@ -31,6 +32,7 @@ pub mod discussion;
 pub mod embed;
 pub mod envelope;
 pub mod error;
+pub mod eventlog;
 pub mod hashes;
 pub mod ids;
 pub mod mirror;

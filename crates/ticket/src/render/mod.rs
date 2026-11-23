@@ -215,7 +215,12 @@ use crate::store::{
 /// section per project with a `| Ticket | ID | Question | Suggestions |`
 /// table. No existing render changes; MD_FMT_VERSION moves to `18` with the
 /// new golden (project-questions.md).
-pub const MD_FMT_VERSION: u32 = 18;
+/// TCK-5yyv **re-keys assets**: `a-000012` becomes a hash id (`a-7k2m9xq`)
+/// everywhere an asset id renders, and the `asset get`/`asset remove` help
+/// examples follow (help-tree.txt). Same shapes, new ids: MD_FMT_VERSION
+/// moves to `19` with the re-pinned asset-list.md, show-assets.md,
+/// brief-assets.md and question-add-images.md.
+pub const MD_FMT_VERSION: u32 = 19;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -402,7 +407,7 @@ pub fn assets_section(assets: &[Asset]) -> String {
 /// ```text
 /// | ID | File | Kind | Type | Size | Caption |
 /// |---|---|---|---|---|---|
-/// | a-000012 | shot.png | image | image/png | 412.3 KiB | Safari overflow |
+/// | a-7k2m9xq | shot.png | image | image/png | 412.3 KiB | Safari overflow |
 /// ```
 ///
 /// Captions truncate at the comment preview width (the shared rule);

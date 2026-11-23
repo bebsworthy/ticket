@@ -64,8 +64,10 @@ fn add_file_first_lands_file_state_row_and_metadata() {
         Some("the bug"),
     )
     .expect("add");
+    let aid = out.data["asset"]["id"].as_str().expect("id");
+    assert!(ticket::asset_log::is_hash_id(aid), "{aid}");
     assert!(
-        out.markdown.contains("asset a-000001 · shot.png"),
+        out.markdown.contains(&format!("asset {aid} · shot.png")),
         "{}",
         out.markdown
     );
@@ -281,6 +283,9 @@ fn asset_reference_matches_the_shared_fixture() {
             sha256: String::new(),
             caption: row["caption"].as_str().map(str::to_string),
             reference: String::new(),
+            version: 1,
+            former_names: Vec::new(),
+            updated_at: "2026-08-29T00:00:00Z".into(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             deleted_at: None,
         };
@@ -335,6 +340,9 @@ fn doc_references_asset_edge_cases() {
         sha256: String::new(),
         caption: Some("agreed".to_string()),
         reference: String::new(),
+        version: 1,
+        former_names: Vec::new(),
+        updated_at: "2026-08-29T00:00:00Z".into(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
         deleted_at: None,
     };
@@ -596,11 +604,12 @@ fn list_get_and_remove_round_trip() {
     )
     .expect("add");
 
+    let aid = first_asset_id(&resolved, &fx.ids.real("TCK-0005"));
     let listed = list_with(&resolved, &fx.ids.real("TCK-0005")).expect("list");
     assert!(
         listed
             .markdown
-            .contains("| a-000001 | shot.png | image | image/png |"),
+            .contains(&format!("| {aid} | shot.png | image | image/png |")),
         "{}",
         listed.markdown
     );
@@ -609,21 +618,16 @@ fn list_get_and_remove_round_trip() {
     let dest =
         std::env::temp_dir().join(format!("ticket-asset-roundtrip-{}.png", std::process::id()));
     let _ = std::fs::remove_file(&dest);
-    let err = ticket::assets::get_with(&resolved, &fx.ids.real("TCK-0005"), "a-000001", None)
+    let err = ticket::assets::get_with(&resolved, &fx.ids.real("TCK-0005"), &aid, None)
         .expect_err("no -o");
     assert!(err.message.contains("-o"), "{}", err.message);
-    ticket::assets::get_with(
-        &resolved,
-        &fx.ids.real("TCK-0005"),
-        "a-000001",
-        dest.to_str(),
-    )
-    .expect("get");
+    ticket::assets::get_with(&resolved, &fx.ids.real("TCK-0005"), &aid, dest.to_str())
+        .expect("get");
     assert_eq!(std::fs::read(&dest).expect("bytes"), PNG_BYTES);
     let _ = std::fs::remove_file(&dest);
 
     // remove: tombstone + file gone + state row gone.
-    remove_with(&mut resolved, &fx.ids.real("TCK-0005"), "a-000001").expect("remove");
+    remove_with(&mut resolved, &fx.ids.real("TCK-0005"), &aid).expect("remove");
     assert!(resolved
         .store
         .list_assets(&fx.ids.real("TCK-0005"), false)
@@ -654,7 +658,7 @@ fn list_get_and_remove_round_trip() {
         1
     );
     // A second remove is NotFound (idempotent-error house rule).
-    assert!(remove_with(&mut resolved, &fx.ids.real("TCK-0005"), "a-000001").is_err());
+    assert!(remove_with(&mut resolved, &fx.ids.real("TCK-0005"), &aid).is_err());
     common::assert_fts_consistent(&fx.resolved().store);
 }
 
@@ -1015,6 +1019,9 @@ fn live_first_by_name_prefers_live_then_latest_tombstone() {
         sha256: String::new(),
         caption: None,
         reference: String::new(),
+        version: 1,
+        former_names: Vec::new(),
+        updated_at: "2026-08-29T00:00:00Z".into(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
         deleted_at: deleted_at.map(str::to_string),
     };
@@ -1118,9 +1125,10 @@ fn show_renders_assets_section_and_list_and_fts_find_them() {
     .expect("add");
     let out = show_with(&mut resolved, &fx.ids.real("TCK-0005")).expect("show");
     assert!(out.markdown.contains("## Assets"), "{}", out.markdown);
-    assert!(out
-        .markdown
-        .contains("- a-000001 · shot.png · image · image/png · 20 B · sha "));
+    let aid = first_asset_id(&resolved, &fx.ids.real("TCK-0005"));
+    assert!(out.markdown.contains(&format!(
+        "- {aid} · shot.png · image · image/png · 20 B · sha "
+    )));
     assert!(out.markdown.contains("\n  Safari overflow"));
     assert!(out.data["assets"].is_array());
 
@@ -1249,6 +1257,12 @@ fn spawned_poison_orphan_is_adopted_by_the_next_pass() {
         .expect("list");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("shot.png"), "{stdout}");
-    assert!(stdout.contains("a-000001"), "{stdout}");
+    let derived = ticket::asset_log::derive_id(
+        &id,
+        "shot.png",
+        &ticket::hashes::file_hash(PNG_BYTES),
+        &|_| false,
+    );
+    assert!(stdout.contains(&derived), "{stdout}");
     common::assert_fts_consistent_at(root);
 }

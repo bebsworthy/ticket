@@ -4,17 +4,8 @@
 //! `store/discussion.rs` persists, `mirror/discussion.rs` reads and writes
 //! the file.
 //!
-//! **One event per line**, a compact JSON object whose keys come in a fixed
-//! order — `v, eid, at, n, op, id, by`, then the op's payload keys — and
-//! that ends in `\n`. `eid` is the first 16 hex characters of sha256 over
-//! the canonical line with `"eid":""`, so the id is content-addressed: a
-//! union merge that keeps both sides' copy of one line collapses on it, a
-//! backfill re-run reproduces it, and a mangled line fails verification.
-//!
-//! **Ordering** is `(at, n, eid)` — a hybrid logical clock: a writer stamps
-//! `at = max(now, domain floor, newest at in the log)` and `n = 1 + max n`
-//! among the log's events at that `at` (0 when none), so every event written
-//! after seeing an event sorts after it. Concurrent events order by `eid`.
+//! The line format, the eid, the order and the parser's strictness are the
+//! shared [`crate::eventlog`] core's; this module brings the ops and the fold.
 //!
 //! **The fold** ([`fold`]) is a pure function of the event SET: replaying it
 //! twice, or over a union-merged file with duplicated or shuffled lines,
@@ -27,17 +18,13 @@
 //! preimage, so a v1 line re-renders byte-identical with its original eid.
 //! The backfill keeps writing v1 ([`BACKFILL_LOG_VERSION`]) so a re-run on
 //! any clone reproduces the same lines.
-//!
-//! **Strictness**: a line with a higher `v` than this build knows, an
-//! unknown key, an unknown op, a missing or mistyped field, a bad eid, or a
-//! missing trailing newline makes the whole file a conflict — never a
-//! silent drop. Git conflict-marker lines (a merge made without the
-//! committed `merge=union` attribute) are skipped like `history.log`'s fold
-//! does, so both sides' lines survive; the file is then rewritten clean.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 
-use sha2::{Digest, Sha256};
+use serde_json::{Map, Value};
+
+pub use crate::eventlog::next_stamp;
+use crate::eventlog::{self, collision, json_string, LogOp};
 
 /// The event-format version this build writes; it reads `1..=LOG_VERSION`.
 pub const LOG_VERSION: u64 = 2;
@@ -52,27 +39,14 @@ pub const DISCUSSION_LOG: &str = "discussion.jsonl";
 /// The shortest random suffix a comment/question id carries (`c-7k2m9xq`).
 pub const MIN_DISCUSSION_SUFFIX: usize = 7;
 
-/// One event of the log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    /// The event-format version the line was written with (part of the
-    /// eid preimage, so never rewritten).
-    pub v: u64,
-    /// Content-addressed id (16 hex).
-    pub eid: String,
-    /// Canonical UTC timestamp.
-    pub at: String,
-    /// Tie-break counter among the ticket's events sharing `at`.
-    pub n: i64,
-    /// The comment (`c-…`) or question (`q-…`) the event acts on.
-    pub id: String,
-    /// The actor (TCK-0137): who wrote the event; `None` when unknown
-    /// (every event before TCK-0137, the backfill). The fold records it on
-    /// the entity (comment author, question asked/answered/resolved/revised
-    /// by).
-    pub by: Option<String>,
-    pub op: Op,
-}
+/// One event of the log. `by` is the writer's actor (TCK-0137; `None` when
+/// unknown: every event before TCK-0137, the backfill) — the fold records
+/// it on the entity (comment author, question asked/answered/resolved/
+/// revised by).
+pub type Event = eventlog::Event<Op>;
+
+/// A parsed `discussion.jsonl`.
+pub type ParsedLog = eventlog::ParsedLog<Op>;
 
 /// The operations and their payloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +207,15 @@ impl Op {
     pub fn is_comment(&self) -> bool {
         self.name().starts_with("comment.")
     }
+}
+
+impl LogOp for Op {
+    const FILE: &'static str = DISCUSSION_LOG;
+    const VERSION: u64 = LOG_VERSION;
+
+    fn name(&self) -> &'static str {
+        Op::name(self)
+    }
 
     /// The payload, rendered as `,"key":value` pairs in the fixed order.
     fn payload(&self) -> String {
@@ -307,6 +290,148 @@ impl Op {
         }
         out
     }
+
+    fn parse(
+        name: &str,
+        map: &Map<String, Value>,
+    ) -> Result<(Op, &'static [&'static str]), String> {
+        let mut allowed: &'static [&'static str] = &[];
+        let op = match name {
+            "comment.add" => {
+                allowed = &["target", "rev", "from", "to", "src", "text", "was"];
+                let target = eventlog::string_field(map, "target")?;
+                if target != "desc" && target != "spec" {
+                    return Err(format!("\"target\" {target:?} must be desc or spec"));
+                }
+                let from = eventlog::string_field(map, "from")?;
+                let to = eventlog::string_field(map, "to")?;
+                for (key, anchor) in [("from", &from), ("to", &to)] {
+                    if crate::comments::Anchor::parse(anchor).is_err() {
+                        return Err(format!(
+                            "\"{key}\" {anchor:?} is not an L<line>-C<char> anchor"
+                        ));
+                    }
+                }
+                Op::CommentAdd {
+                    target,
+                    rev: eventlog::string_field(map, "rev")?,
+                    from,
+                    to,
+                    src: eventlog::string_field(map, "src")?,
+                    text: eventlog::string_field(map, "text")?,
+                    was: eventlog::optional_string_field(map, "was")?,
+                }
+            }
+            "comment.edit" => {
+                allowed = &["text"];
+                Op::CommentEdit {
+                    text: eventlog::string_field(map, "text")?,
+                }
+            }
+            "comment.close" => Op::CommentClose,
+            "comment.reopen" => Op::CommentReopen,
+            "comment.remove" => Op::CommentRemove,
+            "question.add" => {
+                allowed = &[
+                    "text",
+                    "context",
+                    "suggestions",
+                    "recommended",
+                    "default",
+                    "blocking",
+                    "multiple",
+                    "was",
+                ];
+                Op::QuestionAdd {
+                    body: parse_question_body(map)?,
+                    was: eventlog::optional_string_field(map, "was")?,
+                }
+            }
+            "question.answer" => {
+                allowed = &["text"];
+                Op::QuestionAnswer {
+                    text: eventlog::string_field(map, "text")?,
+                }
+            }
+            "question.approve" => {
+                allowed = &["suggestion", "replace"];
+                let suggestion = match suggestion_number(map)? {
+                    Some(suggestion) => suggestion,
+                    None => return Err("missing \"suggestion\"".to_string()),
+                };
+                // TCK-6cbv: one spelling — `true` when present.
+                let replace = match map.get("replace") {
+                    None => false,
+                    Some(serde_json::Value::Bool(true)) => true,
+                    Some(_) => return Err("\"replace\" must be true when present".to_string()),
+                };
+                Op::QuestionApprove {
+                    suggestion,
+                    replace,
+                }
+            }
+            "question.resolve" => {
+                allowed = &["basis"];
+                Op::QuestionResolve {
+                    basis: eventlog::string_field(map, "basis")?,
+                }
+            }
+            "question.reopen" => Op::QuestionReopen,
+            "question.edit" => {
+                allowed = &[
+                    "text",
+                    "context",
+                    "suggestions",
+                    "recommended",
+                    "default",
+                    "blocking",
+                    "multiple",
+                ];
+                Op::QuestionEdit {
+                    body: parse_question_body(map)?,
+                }
+            }
+            "question.clarify" => {
+                allowed = &["note"];
+                // TCK-6cbv: a note is non-empty text (none = the key omitted).
+                let note = match map.get("note") {
+                    None => None,
+                    Some(serde_json::Value::String(note)) if !note.is_empty() => Some(note.clone()),
+                    Some(serde_json::Value::String(_)) => {
+                        return Err("\"note\" is empty (omit it instead)".to_string())
+                    }
+                    Some(_) => return Err("\"note\" is not a string".to_string()),
+                };
+                Op::QuestionClarify { note }
+            }
+            "question.unclarify" => Op::QuestionUnclarify,
+            "question.unapprove" => {
+                allowed = &["suggestion"];
+                Op::QuestionUnapprove {
+                    suggestion: suggestion_number(map)?,
+                }
+            }
+            "question.unanswer" => Op::QuestionUnanswer,
+            other => return Err(eventlog::unknown_op(other)),
+        };
+        Ok((op, allowed))
+    }
+
+    fn check_id(&self, id: &str) -> Result<(), String> {
+        let shape_ok = (is_hash_id(id) || is_legacy_id(id))
+            && id.starts_with(if self.is_comment() { "c-" } else { "q-" });
+        if shape_ok {
+            return Ok(());
+        }
+        Err(format!(
+            "\"id\" {id:?} is not a {} id",
+            if self.is_comment() {
+                "comment"
+            } else {
+                "question"
+            }
+        ))
+    }
 }
 
 /// The question body's payload keys (`question.add` and `question.edit`):
@@ -342,94 +467,6 @@ fn push_body(push: &mut impl FnMut(&str, String), body: &QuestionBody) {
     if body.multiple {
         push("multiple", "true".to_string());
     }
-}
-
-impl Event {
-    /// Build an event in this build's format ([`LOG_VERSION`]) and compute
-    /// its eid.
-    pub fn new(at: &str, n: i64, id: &str, by: Option<String>, op: Op) -> Event {
-        Event::with_version(LOG_VERSION, at, n, id, by, op)
-    }
-
-    /// [`Event::new`] stamping an explicit format version (the backfill's
-    /// v1, [`BACKFILL_LOG_VERSION`]).
-    pub fn with_version(v: u64, at: &str, n: i64, id: &str, by: Option<String>, op: Op) -> Event {
-        let mut event = Event {
-            v,
-            eid: String::new(),
-            at: at.to_string(),
-            n,
-            id: id.to_string(),
-            by,
-            op,
-        };
-        event.eid = event.compute_eid();
-        event
-    }
-
-    /// The canonical line (no trailing newline) with the given eid.
-    fn canonical(&self, eid: &str) -> String {
-        let by = match &self.by {
-            Some(by) => json_string(by),
-            None => "null".to_string(),
-        };
-        format!(
-            "{{\"v\":{},\"eid\":{},\"at\":{},\"n\":{},\"op\":{},\"id\":{},\"by\":{by}{}}}",
-            self.v,
-            json_string(eid),
-            json_string(&self.at),
-            self.n,
-            json_string(self.op.name()),
-            json_string(&self.id),
-            self.op.payload()
-        )
-    }
-
-    /// sha256 over the canonical line with `"eid":""`, first 16 hex.
-    pub fn compute_eid(&self) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(self.canonical("").as_bytes());
-        hasher
-            .finalize()
-            .iter()
-            .take(8)
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-
-    /// The canonical line, `\n`-terminated — what the log stores.
-    pub fn line(&self) -> String {
-        let mut line = self.canonical(&self.eid);
-        line.push('\n');
-        line
-    }
-
-    /// The ordering key `(at, n, eid)`.
-    pub fn key(&self) -> (&str, i64, &str) {
-        (&self.at, self.n, &self.eid)
-    }
-}
-
-/// JSON string literal (serde_json's escaping: `"`, `\`, and control
-/// characters; everything else verbatim UTF-8).
-fn json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 // --- ids ----------------------------------------------------------------------------
@@ -482,317 +519,29 @@ pub fn derive_id(
     len: usize,
     taken: &dyn Fn(&str) -> bool,
 ) -> String {
-    let mut seed = 0u32;
-    loop {
-        let mut hasher = Sha256::new();
-        hasher.update(format!(
-            "ticket-discussion-id-v1\0{prefix}\0{ticket}\0{legacy}\0{date}\0{text}\0{seed}"
-        ));
-        let stream = crate::ids::encode(&hasher.finalize());
-        for end in len..=stream.len() {
-            let suffix = &stream[..end];
-            let id = format!("{prefix}-{suffix}");
-            if crate::ids::is_hash_suffix(suffix) && !taken(&id) {
-                return id;
-            }
-        }
-        seed += 1;
-    }
+    eventlog::derive_id(
+        prefix,
+        &format!("ticket-discussion-id-v1\0{prefix}\0{ticket}\0{legacy}\0{date}\0{text}"),
+        len,
+        taken,
+    )
 }
 
 // --- parsing --------------------------------------------------------------------------
 
-/// A parsed log file.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ParsedLog {
-    /// Every event line, file order (duplicates kept).
-    pub events: Vec<Event>,
-    /// The bytes carry lines a clean rewrite would drop: conflict markers,
-    /// blank lines, CR line ends.
-    pub noncanonical: bool,
-}
-
-impl ParsedLog {
-    /// The distinct eids of the file.
-    pub fn eids(&self) -> HashSet<&str> {
-        self.events.iter().map(|event| event.eid.as_str()).collect()
-    }
-}
-
 /// Parse a whole `discussion.jsonl`. Errors name the 1-based line.
 pub fn parse_log(bytes: &[u8]) -> Result<ParsedLog, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|err| format!("{DISCUSSION_LOG} is not valid UTF-8: {err}"))?;
-    let mut parsed = ParsedLog::default();
-    if text.is_empty() {
-        return Ok(parsed);
-    }
-    if !text.ends_with('\n') {
-        return Err(format!(
-            "{DISCUSSION_LOG}: the last line has no trailing newline (a truncated write or a \
-             hand edit) — every event line ends in \\n"
-        ));
-    }
-    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if body.len() != text.len() {
-        parsed.noncanonical = true;
-    }
-    for (index, raw) in body.split_terminator('\n').enumerate() {
-        let number = index + 1;
-        let line = match raw.strip_suffix('\r') {
-            Some(line) => {
-                parsed.noncanonical = true;
-                line
-            }
-            None => raw,
-        };
-        if line.trim().is_empty() || is_conflict_marker(line) {
-            parsed.noncanonical = true;
-            continue;
-        }
-        let event =
-            parse_line(line).map_err(|err| format!("{DISCUSSION_LOG} line {number}: {err}"))?;
-        parsed.events.push(event);
-    }
-    Ok(parsed)
-}
-
-/// A git conflict-marker line: seven or more of `<`, `=`, `>` or `|`, then
-/// the end of the line or a space and a label (the `history.log` rule).
-fn is_conflict_marker(line: &str) -> bool {
-    let Some(first) = line.chars().next() else {
-        return false;
-    };
-    if !matches!(first, '<' | '=' | '>' | '|') {
-        return false;
-    }
-    let run = line.chars().take_while(|c| *c == first).count();
-    run >= 7 && {
-        let rest = &line[run..];
-        rest.is_empty() || rest.starts_with(' ')
-    }
+    eventlog::parse_log(bytes)
 }
 
 /// Parse and verify one line (no trailing newline).
 pub fn parse_line(line: &str) -> Result<Event, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(line).map_err(|err| format!("not a JSON object: {err}"))?;
-    let serde_json::Value::Object(map) = value else {
-        return Err("not a JSON object".to_string());
-    };
-    let version = match map.get("v") {
-        Some(serde_json::Value::Number(number)) => number
-            .as_u64()
-            .ok_or_else(|| "\"v\" is not a version number".to_string())?,
-        Some(_) => return Err("\"v\" is not a version number".to_string()),
-        None => return Err("missing \"v\"".to_string()),
-    };
-    if version > LOG_VERSION {
-        return Err(format!(
-            "written by a newer ticket (event format v{version}; this build reads v{LOG_VERSION}) \
-             — upgrade ticket"
-        ));
-    }
-    if version == 0 {
-        return Err(format!("unknown event format v{version}"));
-    }
-    let string = |key: &str| -> Result<String, String> {
-        match map.get(key) {
-            Some(serde_json::Value::String(text)) => Ok(text.clone()),
-            Some(_) => Err(format!("\"{key}\" is not a string")),
-            None => Err(format!("missing \"{key}\"")),
-        }
-    };
-    let optional_string = |key: &str| -> Result<Option<String>, String> {
-        match map.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
-            Some(_) => Err(format!("\"{key}\" is not a string")),
-        }
-    };
-    let eid = string("eid")?;
-    if eid.len() != 16
-        || !eid
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
-        return Err(format!(
-            "\"eid\" {eid:?} is not 16 lowercase hex characters"
-        ));
-    }
-    let at = string("at")?;
-    if chrono::NaiveDateTime::parse_from_str(&at, crate::clock::TS_FORMAT).is_err()
-        || at.len() != "2026-08-24T18:00:00Z".len()
-    {
-        return Err(format!(
-            "\"at\" {at:?} is not a canonical timestamp (2026-08-24T18:00:00Z)"
-        ));
-    }
-    let n = match map.get("n") {
-        Some(serde_json::Value::Number(number)) => number
-            .as_i64()
-            .filter(|n| *n >= 0)
-            .ok_or_else(|| "\"n\" is not a non-negative integer".to_string())?,
-        Some(_) => return Err("\"n\" is not a non-negative integer".to_string()),
-        None => return Err("missing \"n\"".to_string()),
-    };
-    let op_name = string("op")?;
-    let id = string("id")?;
-    let by = optional_string("by")?;
-    let mut allowed: Vec<&str> = vec!["v", "eid", "at", "n", "op", "id", "by"];
-    let op = match op_name.as_str() {
-        "comment.add" => {
-            allowed.extend(["target", "rev", "from", "to", "src", "text", "was"]);
-            let target = string("target")?;
-            if target != "desc" && target != "spec" {
-                return Err(format!("\"target\" {target:?} must be desc or spec"));
-            }
-            let from = string("from")?;
-            let to = string("to")?;
-            for (key, anchor) in [("from", &from), ("to", &to)] {
-                if crate::comments::Anchor::parse(anchor).is_err() {
-                    return Err(format!(
-                        "\"{key}\" {anchor:?} is not an L<line>-C<char> anchor"
-                    ));
-                }
-            }
-            Op::CommentAdd {
-                target,
-                rev: string("rev")?,
-                from,
-                to,
-                src: string("src")?,
-                text: string("text")?,
-                was: optional_string("was")?,
-            }
-        }
-        "comment.edit" => {
-            allowed.push("text");
-            Op::CommentEdit {
-                text: string("text")?,
-            }
-        }
-        "comment.close" => Op::CommentClose,
-        "comment.reopen" => Op::CommentReopen,
-        "comment.remove" => Op::CommentRemove,
-        "question.add" => {
-            allowed.extend([
-                "text",
-                "context",
-                "suggestions",
-                "recommended",
-                "default",
-                "blocking",
-                "multiple",
-                "was",
-            ]);
-            Op::QuestionAdd {
-                body: parse_question_body(&map)?,
-                was: optional_string("was")?,
-            }
-        }
-        "question.answer" => {
-            allowed.push("text");
-            Op::QuestionAnswer {
-                text: string("text")?,
-            }
-        }
-        "question.approve" => {
-            allowed.extend(["suggestion", "replace"]);
-            let suggestion = match suggestion_number(&map)? {
-                Some(suggestion) => suggestion,
-                None => return Err("missing \"suggestion\"".to_string()),
-            };
-            // TCK-6cbv: one spelling — `true` when present.
-            let replace = match map.get("replace") {
-                None => false,
-                Some(serde_json::Value::Bool(true)) => true,
-                Some(_) => return Err("\"replace\" must be true when present".to_string()),
-            };
-            Op::QuestionApprove {
-                suggestion,
-                replace,
-            }
-        }
-        "question.resolve" => {
-            allowed.push("basis");
-            Op::QuestionResolve {
-                basis: string("basis")?,
-            }
-        }
-        "question.reopen" => Op::QuestionReopen,
-        "question.edit" => {
-            allowed.extend([
-                "text",
-                "context",
-                "suggestions",
-                "recommended",
-                "default",
-                "blocking",
-                "multiple",
-            ]);
-            Op::QuestionEdit {
-                body: parse_question_body(&map)?,
-            }
-        }
-        "question.clarify" => {
-            allowed.push("note");
-            // TCK-6cbv: a note is non-empty text (none = the key omitted).
-            let note = match map.get("note") {
-                None => None,
-                Some(serde_json::Value::String(note)) if !note.is_empty() => Some(note.clone()),
-                Some(serde_json::Value::String(_)) => {
-                    return Err("\"note\" is empty (omit it instead)".to_string())
-                }
-                Some(_) => return Err("\"note\" is not a string".to_string()),
-            };
-            Op::QuestionClarify { note }
-        }
-        "question.unclarify" => Op::QuestionUnclarify,
-        "question.unapprove" => {
-            allowed.push("suggestion");
-            Op::QuestionUnapprove {
-                suggestion: suggestion_number(&map)?,
-            }
-        }
-        "question.unanswer" => Op::QuestionUnanswer,
-        other => {
-            return Err(format!(
-                "unknown op {other:?} (written by a newer ticket? — upgrade ticket)"
-            ))
-        }
-    };
-    if let Some(key) = map.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(format!("unknown key {key:?} for op {op_name}"));
-    }
-    let shape_ok = (is_hash_id(&id) || is_legacy_id(&id))
-        && id.starts_with(if op.is_comment() { "c-" } else { "q-" });
-    if !shape_ok {
-        return Err(format!(
-            "\"id\" {id:?} is not a {} id",
-            if op.is_comment() {
-                "comment"
-            } else {
-                "question"
-            }
-        ));
-    }
-    let event = Event {
-        v: version,
-        eid: eid.clone(),
-        at,
-        n,
-        id,
-        by,
-        op,
-    };
-    let expected = event.compute_eid();
-    if expected != eid {
-        return Err(format!(
-            "eid {eid} does not match the line's content (expected {expected}) — a mangled line"
-        ));
-    }
-    Ok(event)
+    eventlog::parse_line(line)
+}
+
+/// Dedupe by eid and sort by `(at, n, eid)` — the fold order.
+pub fn sort_dedupe(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
+    eventlog::sort_dedupe(events)
 }
 
 /// The 1-based `suggestion` key of `question.approve` / (TCK-6cbv)
@@ -903,17 +652,6 @@ fn parse_question_body(
     };
     body.validate()?;
     Ok(body)
-}
-
-/// Dedupe by eid and sort by `(at, n, eid)` — the fold order.
-pub fn sort_dedupe(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
-    let mut by_eid: BTreeMap<String, Event> = BTreeMap::new();
-    for event in events {
-        by_eid.entry(event.eid.clone()).or_insert(event);
-    }
-    let mut out: Vec<Event> = by_eid.into_values().collect();
-    out.sort_by(|a, b| a.key().cmp(&b.key()));
-    out
 }
 
 // --- fold -----------------------------------------------------------------------------
@@ -1349,32 +1087,6 @@ fn apply_edit(question: &mut FoldQuestion, body: &QuestionBody, event: &Event) {
     }
 }
 
-fn collision(id: &str, first: &str, second: &str) -> String {
-    format!(
-        "id collision: {id} is added by two different events ({first} and {second}) — two \
-         clones drew the same id; resolve with ticket sync --keep-db (the file's events are \
-         archived to lost+found)"
-    )
-}
-
-/// The hybrid-clock stamp of a new event: `at = max(now, floor, newest at)`
-/// and `n` = 1 + the highest `n` at that `at` (0 when none).
-pub fn next_stamp(events: &[(String, i64)], floor: &str, now: &str) -> (String, i64) {
-    let newest = events.iter().map(|(at, _)| at.as_str()).max().unwrap_or("");
-    let at = [now, floor, newest]
-        .into_iter()
-        .max()
-        .unwrap_or(now)
-        .to_string();
-    let n = events
-        .iter()
-        .filter(|(event_at, _)| *event_at == at)
-        .map(|(_, n)| n + 1)
-        .max()
-        .unwrap_or(0);
-    (at, n)
-}
-
 // --- backfill (TCK-0131 migration) ------------------------------------------------------
 
 /// A legacy comment row, as the migration reads it (its new id already
@@ -1620,14 +1332,9 @@ fn seal(mut drafts: Vec<Draft>) -> Vec<Event> {
     drafts.sort_by(|a, b| a.at.cmp(&b.at));
     let mut out: Vec<Event> = Vec::with_capacity(drafts.len());
     let mut last_decision: HashMap<String, String> = HashMap::new();
-    let mut n_at: HashMap<String, i64> = HashMap::new();
+    let mut sequence = eventlog::Sequencer::default();
     for draft in drafts {
-        let n = {
-            let slot = n_at.entry(draft.at.clone()).or_insert(0);
-            let n = *slot;
-            *slot += 1;
-            n
-        };
+        let n = sequence.next(&draft.at);
         let op = match draft.op {
             Op::QuestionResolve { .. } => Op::QuestionResolve {
                 basis: last_decision.get(&draft.id).cloned().unwrap_or_default(),

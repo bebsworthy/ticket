@@ -51,7 +51,9 @@ use crate::hashes::file_hash;
 use crate::project::git_state::{fingerprint, short_sha, MoveClass};
 use crate::project::resolution::ResolvedProject;
 
-use super::{dir_ticket_id, import, RegenReport, DISCUSSION_LOG, HISTORY_LOG, MIRROR_FILES};
+use super::{
+    dir_ticket_id, eventlog, import, is_event_log, RegenReport, HISTORY_LOG, MIRROR_FILES,
+};
 
 /// The fingerprint when the mirror was last judged consistent.
 const META_RECONCILED: &str = "git.reconciled";
@@ -514,7 +516,7 @@ fn check_pass(resolved: &ResolvedProject, generations: bool) -> Result<Check, Ti
         let Some((dir, name)) = row.path.rsplit_once('/') else {
             continue;
         };
-        if !MIRROR_FILES.contains(&name) && name != DISCUSSION_LOG {
+        if !MIRROR_FILES.contains(&name) && !is_event_log(name) {
             continue; // asset rows: the per-ticket reconcile owns them
         }
         let dir_name = dir.rsplit('/').next().unwrap_or(dir);
@@ -546,21 +548,13 @@ fn check_pass(resolved: &ResolvedProject, generations: bool) -> Result<Check, Ti
         if hash == row.hash {
             continue; // rewritten with the same bytes
         }
-        if name == DISCUSSION_LOG {
-            // Judged by its event SET: the comment ops append without
-            // recording, and a union merge reorders — equal sets are clean.
-            let eids: std::collections::HashSet<String> = resolved
-                .store
-                .discussion_events(id)?
-                .into_iter()
-                .map(|event| event.eid)
-                .collect();
-            if matches!(
-                super::discussion::classify_bytes(Some(&bytes), &[row.hash.as_str()], Some(&eids)),
-                super::discussion::LogState::Clean | super::discussion::LogState::CleanUnrecorded
-            ) {
-                continue;
-            }
+        // Judged by its event SET: the ops append without recording, and a
+        // union merge reorders — equal sets are clean.
+        if is_event_log(name)
+            && eventlog::classify_named(resolved, id, name, &bytes, &[row.hash.as_str()])?
+                .is_clean()
+        {
+            continue;
         }
         check.files += 1;
         check.tickets.insert(id.to_string());

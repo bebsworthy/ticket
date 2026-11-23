@@ -62,10 +62,13 @@ pub fn request(
             learn(id);
         }
     }
-    // TCK-0131: comment/question ids are random — a successful add learns
-    // them as `c-00000N`/`q-00000N` placeholders.
+    // TCK-0131/TCK-5yyv: comment, question and asset ids are random — a
+    // successful add learns them as `c-00000N`/`q-00000N`/`a-00000N`
+    // placeholders.
     if method == "POST"
-        && (path_only.ends_with("/comments") || path_only.ends_with("/questions"))
+        && ["/comments", "/questions", "/assets"]
+            .iter()
+            .any(|tail| path_only.ends_with(tail))
         && reply.status == 200
     {
         IDS.with(|ids| ids.learn_new_ids(&reply.body_str()));
@@ -74,7 +77,7 @@ pub fn request(
 }
 
 /// [`super::api::run_cli`] with placeholder translation; a successful
-/// `task new` learns the created id, a comment/question add its child id.
+/// `task new` learns the created id, a comment/question/asset add its child id.
 pub fn run_cli<I, S>(world: &World, cwd: &Path, args: I, stdin: Option<&str>) -> Output
 where
     I: IntoIterator<Item = S>,
@@ -91,9 +94,9 @@ where
             ids.learn_output(&String::from_utf8_lossy(&out.stdout));
         });
     }
-    let adds = args
-        .windows(2)
-        .any(|pair| (pair[0] == "comment" || pair[0] == "question") && pair[1] == "add");
+    let adds = args.windows(2).any(|pair| {
+        ["comment", "question", "asset"].contains(&pair[0].as_str()) && pair[1] == "add"
+    });
     if adds && out.status.success() {
         IDS.with(|ids| ids.learn_new_ids(&String::from_utf8_lossy(&out.stdout)));
     }

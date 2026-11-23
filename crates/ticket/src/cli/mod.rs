@@ -935,7 +935,7 @@ pub enum AssetCommand {
     List,
     /// Copy an asset's bytes to a file (binary never prints to a terminal)
     Get {
-        /// Asset ID (e.g. a-000012)
+        /// Asset ID (e.g. a-7k2m9xq)
         #[arg(value_name = "ASSET")]
         asset: String,
         /// Destination file for the bytes
@@ -945,7 +945,7 @@ pub enum AssetCommand {
     /// Remove an asset (soft delete; the mirror file is deleted — git
     /// history keeps the bytes)
     Remove {
-        /// Asset ID (e.g. a-000012)
+        /// Asset ID (e.g. a-7k2m9xq)
         #[arg(value_name = "ASSET")]
         asset: String,
     },

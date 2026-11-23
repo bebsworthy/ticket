@@ -128,7 +128,7 @@ export const SAMPLE_JSON = `{"name":"ticket","kinds":["image","svg","html","mark
 
 export const SAMPLE_TXT = `ticket serve · KITE · http://127.0.0.1:7878
 GET /api/projects/KITE/tasks 200 3ms
-GET /api/projects/KITE/tasks/KITE-0001/assets/a-000001 200 1ms
+GET /api/projects/KITE/tasks/KITE-0001/assets/a-7k2m9xq 200 1ms
 `;
 
 /** Write one file per kind into `dir`; returns the filenames in order. */

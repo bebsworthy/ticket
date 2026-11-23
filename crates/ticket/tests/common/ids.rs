@@ -23,9 +23,10 @@
 //! order now, not creation order — compare as sets, or sort the expected
 //! side with [`Ids::sorted`].
 //!
-//! TCK-0131: comment and question ids are random too (`c-7k2m9xq`); the
-//! same map holds them under six-digit placeholders (`c-000001`,
-//! `q-000001` — the n-th learned), so tests keep their old spelling.
+//! TCK-0131: comment and question ids are random too (`c-7k2m9xq`), and
+//! so are asset ids (TCK-5yyv, `a-7k2m9xq`); the same map holds them under
+//! six-digit placeholders (`c-000001`, `q-000001`, `a-000001` — the n-th
+//! learned), so tests keep their old spelling.
 //!
 //! Included through `mod common;` as `common::ids` (TCK-bwvx: the one
 //! way in).
@@ -62,12 +63,12 @@ impl Ids {
             .filter(|(placeholder, _)| placeholder.rsplit_once('-').map(|(c, _)| c) == Some(code))
             .count()
             + 1;
-        // TCK-0131: comment/question ids (`c-7k2m9xq`) get the legacy
+        // TCK-0131: comment/question/asset ids (`c-7k2m9xq`) get the legacy
         // six-digit spelling as placeholders (`c-000001` = the first
         // comment learned) — never a real id (new ids are never all
         // digits), but a REAL alias when a test seeds legacy rows: those
         // tests spell legacy ids literally and never learn them.
-        let placeholder = if code == "c" || code == "q" {
+        let placeholder = if matches!(code, "c" | "q" | "a") {
             format!("{code}-{n:06}")
         } else {
             format!("{code}-{n:04}")
@@ -76,7 +77,7 @@ impl Ids {
         placeholder
     }
 
-    /// Learn every comment/question hash id (`c-7k2m9xq`) in `text`, in
+    /// Learn every comment/question/asset hash id (`c-7k2m9xq`) in `text`, in
     /// order of appearance (a `comment add` block, a `question add` table,
     /// or their `--json` envelopes). Already-learned ids keep their
     /// placeholders.
@@ -89,13 +90,13 @@ impl Ids {
                 let b = bytes[index - 1];
                 !(b.is_ascii_alphanumeric() || b == b'-')
             };
-            if boundary && (head == b'c' || head == b'q') && bytes[index + 1] == b'-' {
+            if boundary && matches!(head, b'c' | b'q' | b'a') && bytes[index + 1] == b'-' {
                 let end = bytes[index + 2..]
                     .iter()
                     .position(|b| !(b.is_ascii_lowercase() || b.is_ascii_digit()))
                     .map_or(bytes.len(), |offset| index + 2 + offset);
                 let token = &text[index..end];
-                if ticket::discussion::is_hash_id(token) {
+                if ticket::discussion::is_hash_id(token) || ticket::asset_log::is_hash_id(token) {
                     self.learn(token);
                 }
                 index = end.max(index + 1);

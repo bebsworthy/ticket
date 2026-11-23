@@ -1,6 +1,7 @@
-//! `engine::sync` — sync, conflict resolution, the discussion and
+//! `engine::sync` — sync, conflict resolution, the discussion, asset and
 //! shared-state merges, and the history log.
 
+mod asset_log;
 mod core;
 mod discussion;
 mod history_log;

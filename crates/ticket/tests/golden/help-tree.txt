@@ -761,7 +761,7 @@ Copy an asset's bytes to a file (binary never prints to a terminal)
 Usage: ticket task <ID> asset get [OPTIONS] <ASSET>
 
 Arguments:
-  <ASSET>  Asset ID (e.g. a-000012)
+  <ASSET>  Asset ID (e.g. a-7k2m9xq)
 
 Options:
   -o, --out <FILE>      Destination file for the bytes
@@ -775,7 +775,7 @@ Remove an asset (soft delete; the mirror file is deleted — git history keeps t
 Usage: ticket task <ID> asset remove [OPTIONS] <ASSET>
 
 Arguments:
-  <ASSET>  Asset ID (e.g. a-000012)
+  <ASSET>  Asset ID (e.g. a-7k2m9xq)
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown

@@ -43,6 +43,11 @@ pub fn managed_lines(task_dir: &str) -> Vec<String> {
             &format!("{base}**/{}", crate::discussion::DISCUSSION_LOG),
             "merge=union",
         ),
+        // TCK-5yyv: so is the asset event log.
+        pattern_line(
+            &format!("{base}**/{}", crate::asset_log::ASSET_LOG),
+            "merge=union",
+        ),
         // TCK-0132: the purge-propagation log is a grow-only line set.
         pattern_line(
             &format!("{base}{}", crate::consts::PURGED_LOG),
@@ -101,6 +106,7 @@ mod tests {
             vec![
                 "docs/tasks/**/history.log merge=union",
                 "docs/tasks/**/discussion.jsonl merge=union",
+                "docs/tasks/**/assets.jsonl merge=union",
                 "docs/tasks/_purged.log merge=union",
                 "docs/tasks/**/ticket.md merge=ticket"
             ]
@@ -110,6 +116,7 @@ mod tests {
             vec![
                 "work/**/history.log merge=union",
                 "work/**/discussion.jsonl merge=union",
+                "work/**/assets.jsonl merge=union",
                 "work/_purged.log merge=union",
                 "work/**/ticket.md merge=ticket"
             ]
@@ -119,6 +126,7 @@ mod tests {
             vec![
                 "**/history.log merge=union",
                 "**/discussion.jsonl merge=union",
+                "**/assets.jsonl merge=union",
                 "_purged.log merge=union",
                 "**/ticket.md merge=ticket"
             ]
@@ -128,6 +136,7 @@ mod tests {
             vec![
                 "\"my tasks/**/history.log\" merge=union",
                 "\"my tasks/**/discussion.jsonl\" merge=union",
+                "\"my tasks/**/assets.jsonl\" merge=union",
                 "\"my tasks/_purged.log\" merge=union",
                 "\"my tasks/**/ticket.md\" merge=ticket"
             ]

@@ -40,6 +40,14 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
   });
   const { cli, ids, r } = p;
 
+  /** The id of the live asset named `filename` (TCK-5yyv: ids are random). */
+  const assetId = async (filename: string): Promise<string> => {
+    const body = await (await fetch(r(`${p.base}/api/projects/AST/tasks/AST-0001/assets`))).json();
+    const row = body.data.assets.find((asset: { filename: string }) => asset.filename === filename);
+    expect(row, filename).toBeTruthy();
+    return row.id;
+  };
+
   test("upload, thumbnail, copy-markdown, renderer rewrite, remove", async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -49,10 +57,13 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
 
     // Upload via the file input.
     await page.setInputFiles('[data-testid="asset-add-input"]', join(p.dir, "probe.png"));
-    await expect(page.getByTestId("asset-a-000001")).toBeVisible();
+    await expect(page.locator('[data-testid="asset-grid"] img')).toBeVisible();
+    const aid = await assetId("probe.png");
+    expect(aid).toMatch(/^a-[0-9a-z]{7,}$/);
+    await expect(page.getByTestId(`asset-${aid}`)).toBeVisible();
     await expect(page.locator('[data-testid="asset-grid"] img')).toHaveAttribute(
       "src",
-      new RegExp(`/api/projects/AST/tasks/${ids.id("AST-0001")}/assets/a-000001$`),
+      new RegExp(`/api/projects/AST/tasks/${ids.id("AST-0001")}/assets/${aid}$`),
     );
 
     // The thumbnail's bytes actually load (the route serves the image).
@@ -63,7 +74,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
     expect(blob).toBeGreaterThan(0);
 
     // Copy-markdown: the clipboard gets the canonical relative reference.
-    await page.getByTestId("asset-copy-a-000001").click();
+    await page.getByTestId(`asset-copy-${aid}`).click();
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
     expect(clipboard).toBe("![probe.png](assets/probe.png)");
 
@@ -98,7 +109,7 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
     );
 
     // TCK-97s7: the viewer's "Open in new tab": a plain navigation answers 200 PNG.
-    await page.getByTestId("asset-a-000001").locator("button.thumb").click();
+    await page.getByTestId(`asset-${r("a-000001")}`).locator("button.thumb").click();
     const viewer = page.getByTestId("asset-viewer");
     await expect(viewer).toBeVisible();
     const [popup, response] = await Promise.all([
@@ -136,16 +147,17 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
       event.clipboardData?.items.add(file);
       window.dispatchEvent(event);
     });
-    await expect(page.getByTestId("asset-a-000002")).toBeVisible({ timeout: 5000 });
-    await expect(page.getByTestId("asset-a-000002")).toContainText(/pasted/);
+    await expect(page.locator('[data-testid="asset-grid"]')).toContainText(/pasted/, { timeout: 5000 });
+    await expect(page.getByTestId(`asset-${await assetId("pasted.png")}`)).toContainText(/pasted/);
   });
 
   test("removal is a two-step confirm and the asset disappears", async ({ page }) => {
     await page.goto(r(`${p.base}/AST/t/AST-0001`));
-    await expect(page.getByTestId("asset-a-000001")).toBeVisible();
-    await page.getByTestId("asset-remove-a-000001").click();
-    await page.getByTestId("asset-remove-confirm-a-000001").click();
-    await expect(page.getByTestId("asset-a-000001")).toBeHidden();
+    const aid = await assetId("probe.png");
+    await expect(page.getByTestId(`asset-${aid}`)).toBeVisible();
+    await page.getByTestId(`asset-remove-${aid}`).click();
+    await page.getByTestId(`asset-remove-confirm-${aid}`).click();
+    await expect(page.getByTestId(`asset-${aid}`)).toBeHidden();
     // The mirror file is really gone (the CLI's truth is the file system).
     const assets = await (await fetch(r(`${p.base}/api/projects/AST/tasks/AST-0001/assets`))).json();
     expect(assets.data.assets).toHaveLength(1); // the pasted one remains
@@ -159,10 +171,12 @@ test.describe("assets (spawned server, hermetic temp project)", () => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: p.base });
 
     await page.setInputFiles('[data-testid="asset-add-input"]', join(p.dir, "mock.html"));
-    await expect(page.getByTestId("asset-a-000003")).toBeVisible();
+    await expect(page.locator('[data-testid="asset-grid"]')).toContainText("mock.html");
+    const aid = await assetId("mock.html");
+    await expect(page.getByTestId(`asset-${aid}`)).toBeVisible();
     // Not a raster image: no thumbnail, a kind-tile row.
-    await expect(page.getByTestId("asset-a-000003").locator("img")).toHaveCount(0);
-    await page.getByTestId("asset-copy-a-000003").click();
+    await expect(page.getByTestId(`asset-${aid}`).locator("img")).toHaveCount(0);
+    await page.getByTestId(`asset-copy-${aid}`).click();
     const clipboard = await page.evaluate(() => navigator.clipboard.readText());
     expect(clipboard).toBe("[mock.html](assets/mock.html)");
 
