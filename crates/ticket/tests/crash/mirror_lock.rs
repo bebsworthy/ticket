@@ -4,7 +4,8 @@
 //! invocation, CWD in the world's project).
 //!
 //! Test-only hooks: `TICKET_TEST_HOLD_MIRROR_LOCK_MS` parks an `update`
-//! while it holds the lock (right after its import pass) and
+//! while it holds the lock (right after its import pass), creating the file
+//! `TICKET_TEST_HOLD_MIRROR_LOCK_PARKED` names once it is there, and
 //! `TICKET_TEST_MIRROR_LOCK_NOTICE_MS` / `TICKET_TEST_SERVER_LOCK_WAIT_MS`
 //! shorten the waiter's notice cadence and the server's bounded wait.
 //!
@@ -14,6 +15,7 @@
 //! | (b) | B prints `waiting for mirror lock held by pid <A> (…)`, exits 0 |
 //! | (b′) | an API PATCH behind a held lock answers 409 `ok:false` `conflict`; reads are not blocked |
 //! | (c) | A SIGKILLed while holding → the kernel frees the lock at once |
+//! | (c′) | … also while a git child of A is still running |
 //! | (d) | 8 concurrent updates of one ticket: no conflict warning, `sync` exit 0 |
 
 use crate::common;
@@ -22,7 +24,7 @@ use common::serve::{ServeOpts, ServeProcess};
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -100,18 +102,43 @@ fn lock_file(w: &World) -> PathBuf {
     w.root.join(".ticket/ticket.db-mirror.lock")
 }
 
-/// Wait until the lock file names `pid` as its holder (written right
-/// after acquiring) — the holder is then parked in the hold hook.
-fn wait_for_holder(w: &World, pid: u32) {
+/// Poll until `path` exists.
+fn wait_for_file(path: &Path, what: &str) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    let needle = format!("pid {pid}\n");
-    while Instant::now() < deadline {
-        if std::fs::read_to_string(lock_file(w)).is_ok_and(|text| text.starts_with(&needle)) {
-            return;
-        }
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "{what}");
         std::thread::sleep(Duration::from_millis(10));
     }
-    panic!("pid {pid} never took the mirror lock");
+}
+
+/// Spawn an `update` that parks for `hold_ms` while holding the lock, and
+/// wait until it is there. The lock file naming the holder is not enough
+/// (TCK-7msp): that is written right after acquiring, before the holder
+/// runs `git config user.name` to find its actor. Killed in between, its
+/// git child can still be short of its exec, with a copy of the lock's
+/// descriptor — the lock then outlives the holder by a few milliseconds.
+fn spawn_parked_holder(w: &World, hold_ms: &str, patch: &str) -> Child {
+    let parked = w.base.root().join("holder-parked");
+    let holder = spawn(
+        w,
+        &[
+            ("TICKET_TEST_HOLD_MIRROR_LOCK_MS", hold_ms),
+            (
+                "TICKET_TEST_HOLD_MIRROR_LOCK_PARKED",
+                parked.to_str().expect("utf8 path"),
+            ),
+        ],
+        &["task", "KITE-0001", "update"],
+        Some(patch),
+    );
+    let pid = holder.id();
+    wait_for_file(&parked, &format!("pid {pid} never took the mirror lock"));
+    let lines = std::fs::read_to_string(lock_file(w)).expect("read lock file");
+    assert!(
+        lines.starts_with(&format!("pid {pid}\n")),
+        "pid {pid} holds the lock: {lines}"
+    );
+    holder
 }
 
 /// `true` when nobody holds the lock (a fresh descriptor can take it).
@@ -143,13 +170,7 @@ fn ticket_title(w: &World) -> String {
 #[test]
 fn a_second_writer_waits_behind_the_holder_and_both_succeed() {
     let w = world();
-    let a = spawn(
-        &w,
-        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "800")],
-        &["task", "KITE-0001", "update"],
-        Some(r#"{"title":"Written by A"}"#),
-    );
-    wait_for_holder(&w, a.id());
+    let a = spawn_parked_holder(&w, "800", r#"{"title":"Written by A"}"#);
     let started = Instant::now();
     let b = run(
         &w,
@@ -179,14 +200,8 @@ fn a_waiting_writer_names_the_holder_every_notice_interval() {
     let w = world();
     // A long hold: under a loaded full-suite run B's process start alone can
     // eat most of a short one, leaving it fewer than two notice intervals.
-    let a = spawn(
-        &w,
-        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "4000")],
-        &["task", "KITE-0001", "update"],
-        Some(r#"{"status":"doing"}"#),
-    );
+    let a = spawn_parked_holder(&w, "4000", r#"{"status":"doing"}"#);
     let a_pid = a.id();
-    wait_for_holder(&w, a_pid);
     let b = run(
         &w,
         &[("TICKET_TEST_MIRROR_LOCK_NOTICE_MS", "200")],
@@ -215,13 +230,7 @@ fn a_waiting_writer_names_the_holder_every_notice_interval() {
 #[test]
 fn a_sigkilled_holder_frees_the_lock_immediately() {
     let w = world();
-    let mut a = spawn(
-        &w,
-        &[("TICKET_TEST_HOLD_MIRROR_LOCK_MS", "60000")],
-        &["task", "KITE-0001", "update"],
-        Some(r#"{"title":"Never lands"}"#),
-    );
-    wait_for_holder(&w, a.id());
+    let mut a = spawn_parked_holder(&w, "60000", r#"{"title":"Never lands"}"#);
     assert!(!lock_is_free(&w), "A holds the lock");
     a.kill().expect("SIGKILL A");
     a.wait().expect("reap A");
@@ -243,6 +252,52 @@ fn a_sigkilled_holder_frees_the_lock_immediately() {
     assert_eq!(ticket_title(&w), "B after the crash");
     let sync = run(&w, &[], &["sync"], None);
     assert_eq!(sync.status.code(), Some(0), "sync: {}", both(&sync));
+}
+
+/// The lock's descriptor is close-on-exec: a git child that outlives its
+/// SIGKILLed holder does not keep the lock (TCK-7msp).
+#[cfg(unix)]
+#[test]
+fn a_git_child_outliving_its_sigkilled_holder_does_not_keep_the_lock() {
+    let w = world();
+    // A `git` that says it runs, then stays until that file is gone (the
+    // world dropping it included). Its own `sh` writes it: a descriptor of
+    // ours open for writing, inherited by a sibling test's fork, would make
+    // the exec fail with ETXTBSY on Linux.
+    let bin = w.base.dir("bin");
+    let running = w.base.root().join("git-running");
+    let script = format!(
+        "#!/bin/sh\n: > '{0}'\nwhile [ -e '{0}' ]; do sleep 0.05; done\n",
+        running.display()
+    );
+    let mut writer = w
+        .base
+        .command("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod +x "$1""#, "sh"])
+        .arg(bin.join("git"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn sh");
+    let mut pipe = writer.stdin.take().expect("stdin pipe");
+    pipe.write_all(script.as_bytes()).expect("write script");
+    drop(pipe);
+    assert!(writer.wait().expect("sh finished").success());
+
+    let path = std::env::var("PATH").expect("PATH");
+    let path = format!("{}:{path}", bin.display());
+    // No hold hook: A waits on its git child, the lock held.
+    let mut a = spawn(
+        &w,
+        &[("PATH", &path)],
+        &["task", "KITE-0001", "update"],
+        Some(r#"{"title":"Never lands"}"#),
+    );
+    wait_for_file(&running, "A never ran git");
+    assert!(!lock_is_free(&w), "A holds the lock while git runs");
+    a.kill().expect("SIGKILL A");
+    a.wait().expect("reap A");
+    assert!(lock_is_free(&w), "the running git child keeps A's flock");
+    assert!(running.exists(), "git was still running");
 }
 
 #[test]

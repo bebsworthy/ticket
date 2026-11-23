@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-7msp — A flaky mirror-lock test, fixed.** The test killed a lock
+  holder while it was starting `git config user.name`, whose child has a copy
+  of the lock for a few milliseconds. It now waits for the holder to be
+  parked, and a new test shows that a running git child never keeps a dead
+  holder's lock. Tests only.
 - **TCK-s5yr — A macOS menubar app.** `just install-menubar` builds
   `Ticket.app` from `macos/` (native Swift, nothing but the Command Line
   Tools needed) into `~/Applications`. It starts, stops and restarts `ticket

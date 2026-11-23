@@ -231,6 +231,10 @@ discover a new gotcha, add it here under its area.
    (`$EDITOR`, the sync picker) and re-check after reacquiring.
 4. Release with an explicit `unlock`, not just `close`: a child forked by
    another thread may hold a duplicate descriptor.
+   For the same reason a SIGKILLed holder's lock can outlive it by a few
+   milliseconds when it dies while spawning git: the child has the
+   descriptor until its exec (close-on-exec). A test that kills a holder
+   waits for it to be parked first (`spawn_parked_holder`).
 
 ## Plan
 

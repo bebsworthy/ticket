@@ -563,12 +563,18 @@ pub fn unclaim_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, 
 /// Test-only hook (TCK-0136, the `TICKET_TEST_POISON_*` pattern): with
 /// `TICKET_TEST_HOLD_MIRROR_LOCK_MS=<n>` set, `update` sleeps `n` ms while
 /// holding the mirror lock, right after its import pass — the spawned
-/// lock tests park a holder there.
+/// lock tests park a holder there. `TICKET_TEST_HOLD_MIRROR_LOCK_PARKED=<path>`
+/// names a file to create first (TCK-7msp): the holder lines of the lock
+/// file appear earlier, while the actor lookup's git child may still be
+/// between fork and exec.
 fn hold_mirror_lock_test_hook() {
     if let Some(ms) = std::env::var("TICKET_TEST_HOLD_MIRROR_LOCK_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
     {
+        if let Some(parked) = std::env::var_os("TICKET_TEST_HOLD_MIRROR_LOCK_PARKED") {
+            let _ = std::fs::write(parked, "");
+        }
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
