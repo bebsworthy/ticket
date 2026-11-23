@@ -1,0 +1,851 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Assets panel mockup</title>
+<style>
+/* ---- the app's tokens, copied from spa/src/design/tokens.css ---- */
+:root {
+  color-scheme: light;
+  --tk-bg: #f7f7f5;
+  --tk-surface: #ffffff;
+  --tk-surface-raised: #ffffff;
+  --tk-text: #1f2328;
+  --tk-text-muted: #59636e;
+  --tk-border: #d8dee4;
+  --tk-accent: #0969da;
+  --tk-on-accent: #ffffff;
+  --tk-danger: #cf222e;
+  --tk-shadow-pop: 0 12px 32px rgb(31 35 40 / 18%);
+  --tk-status-doing: #bf8700;
+  --tk-status-done: #1a7f37;
+  --tk-space-1: 4px;
+  --tk-space-2: 8px;
+  --tk-space-3: 12px;
+  --tk-space-4: 16px;
+  --tk-space-5: 24px;
+  --tk-radius: 6px;
+  --tk-font: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  --tk-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --tk-font-size: 14px;
+  --tk-font-size-sm: 12px;
+  --tk-font-size-xs: 11px;
+  --tk-font-size-lg: 16px;
+  --tk-font-size-xl: 20px;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --tk-bg: #12161c;
+  --tk-surface: #1a2027;
+  --tk-surface-raised: #202830;
+  --tk-text: #e6ebf1;
+  --tk-text-muted: #97a1ac;
+  --tk-border: #333c46;
+  --tk-accent: #539bf5;
+  --tk-on-accent: #12161c;
+  --tk-danger: #f47067;
+  --tk-shadow-pop: 0 12px 32px rgb(0 0 0 / 55%);
+  --tk-status-doing: #d4a72c;
+  --tk-status-done: #57ab5a;
+}
+/* mockup-only: kind tints (proposed new tokens, both themes derive from these) */
+:root {
+  --k-image: #8250df; --k-svg: #1a7f37; --k-html: #bc4c00; --k-md: #0969da;
+  --k-mmd: #bf3989; --k-json: #9a6700; --k-pdf: #cf222e; --k-text: #57606a; --k-other: #6e7781;
+}
+[data-theme="dark"] {
+  --k-image: #b083f0; --k-svg: #57ab5a; --k-html: #f0883e; --k-md: #539bf5;
+  --k-mmd: #e275ad; --k-json: #d4a72c; --k-pdf: #f47067; --k-text: #97a1ac; --k-other: #8b949e;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--tk-bg); color: var(--tk-text);
+  font-family: var(--tk-font); font-size: var(--tk-font-size); line-height: 1.45;
+}
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--tk-accent); outline-offset: 2px; }
+
+/* app primitives (tokens.css) */
+.tk-btn { align-items:center; background:none; border:1px solid transparent; border-radius:var(--tk-radius);
+  color:var(--tk-text); cursor:pointer; display:inline-flex; font-size:var(--tk-font-size-sm); gap:var(--tk-space-1);
+  justify-content:center; line-height:1.4; padding:2px var(--tk-space-3); white-space:nowrap; }
+.tk-btn-primary { background:var(--tk-accent); border-color:var(--tk-accent); color:var(--tk-on-accent); }
+.tk-btn-secondary { background:var(--tk-surface); border-color:var(--tk-border); }
+.tk-btn-ghost { color:var(--tk-text-muted); }
+.tk-btn-ghost:hover { background:color-mix(in srgb, var(--tk-text) 6%, transparent); color:var(--tk-text); }
+.tk-btn-danger { background:var(--tk-surface); border-color:color-mix(in srgb, var(--tk-danger) 55%, var(--tk-border)); color:var(--tk-danger); }
+.tk-btn-sm { font-size:var(--tk-font-size-xs); padding:0 var(--tk-space-2); }
+.tk-section-label { color:var(--tk-text-muted); font-size:var(--tk-font-size-xs); font-weight:600; letter-spacing:.06em;
+  margin:0; text-transform:uppercase; }
+.mono { font-family: var(--tk-font-mono); }
+.icon { width:14px; height:14px; flex:none; stroke:currentColor; fill:none; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+
+/* ---- mockup page chrome ---- */
+.page { max-width: 1320px; margin: 0 auto; padding: 24px 16px 64px; }
+.page > header { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:flex-end; justify-content:space-between; margin-bottom:8px; }
+.page h1 { font-size: var(--tk-font-size-xl); margin: 0; }
+.page .lede { color: var(--tk-text-muted); max-width: 72ch; margin: 6px 0 20px; }
+.theme-switch { display:inline-flex; border:1px solid var(--tk-border); border-radius:var(--tk-radius); overflow:hidden; }
+.theme-switch button { border:0; background:var(--tk-surface); padding:4px 12px; cursor:pointer; font-size:var(--tk-font-size-sm); }
+.theme-switch button[aria-pressed="true"] { background:var(--tk-accent); color:var(--tk-on-accent); }
+.boards { display:grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 28px 24px; align-items: start; }
+.state > h2 { font-size: var(--tk-font-size); margin: 0 0 2px; }
+.state > p.note { color: var(--tk-text-muted); font-size: var(--tk-font-size-sm); margin: 0 0 10px; }
+.state.wide { grid-column: 1 / -1; }
+/* a fake detail sidebar column, the real width (~300px) */
+.sidebar { width: 100%; max-width: 320px; background: var(--tk-bg); border:1px solid var(--tk-border); border-radius: 8px; padding: 12px 14px; position: relative; }
+.sidebar .ghost-section { height: 10px; width: 40%; border-radius:3px; background: color-mix(in srgb, var(--tk-text) 8%, transparent); margin: 2px 0 10px; }
+
+/* ================= the proposed AssetsPanel ================= */
+.assets { border-top: 1px solid var(--tk-border); padding-top: 10px; position: relative; }
+.assets-head { display:flex; align-items:center; justify-content:space-between; gap: 8px; }
+.assets-head .count { font-weight: 400; margin-left: 4px; }
+.assets-list { list-style:none; margin: 6px 0 0; padding: 0; display:flex; flex-direction:column; gap: 2px; }
+.row { display:grid; grid-template-columns: 40px minmax(0,1fr) auto; gap: 10px; align-items:center;
+  padding: 6px; border-radius: var(--tk-radius); position: relative; cursor: pointer; }
+.row:hover, .row.hover { background: color-mix(in srgb, var(--tk-text) 5%, transparent); }
+.row.focus { outline: 2px solid var(--tk-accent); outline-offset: -2px; }
+.tile { width:40px; height:40px; border-radius: 5px; overflow:hidden; display:grid; place-items:center;
+  border:1px solid var(--tk-border); background: var(--tk-surface); }
+.tile img, .tile svg.thumb { width:100%; height:100%; object-fit: cover; display:block; }
+.tile.kind { font: 600 9px/1 var(--tk-font-mono); letter-spacing:.02em; color: var(--kc);
+  background: color-mix(in srgb, var(--kc) 12%, var(--tk-surface)); border-color: color-mix(in srgb, var(--kc) 35%, var(--tk-border)); }
+.tile.kind .icon { width:16px; height:16px; margin-bottom:2px; }
+.tile.kind span { display:flex; flex-direction:column; align-items:center; }
+.body { min-width: 0; }
+.name { display:flex; align-items:center; gap:6px; min-width:0; }
+.name .fn { font-size: var(--tk-font-size-sm); font-weight: 500; overflow:hidden; text-overflow: ellipsis; white-space:nowrap; }
+.ver { flex:none; font: 500 10px/1.5 var(--tk-font-mono); color: var(--tk-text-muted); border:1px solid var(--tk-border); border-radius: 999px; padding: 0 5px; }
+.cap { font-size: var(--tk-font-size-sm); color: var(--tk-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cap.empty { color: var(--tk-text-muted); font-style: italic; }
+.meta { font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.acts { display:flex; gap:2px; opacity: 0; }
+.row:hover .acts, .row.hover .acts, .row.focus .acts, .row.menu-open .acts { opacity: 1; }
+.iconbtn { width:26px; height:26px; display:grid; place-items:center; border:1px solid transparent; border-radius: 5px; background:none; color: var(--tk-text-muted); cursor:pointer; padding:0; }
+.iconbtn:hover { background: color-mix(in srgb, var(--tk-text) 8%, transparent); color: var(--tk-text); }
+.iconbtn.on { border-color: var(--tk-border); background: var(--tk-surface); color: var(--tk-text); }
+.dropfoot { margin-top: 6px; border: 1px dashed var(--tk-border); border-radius: var(--tk-radius); padding: 7px 8px;
+  color: var(--tk-text-muted); font-size: var(--tk-font-size-xs); display:flex; align-items:center; gap:6px; }
+.dropfoot button { background:none; border:0; padding:0; color: var(--tk-accent); cursor:pointer; font-size: inherit; text-decoration: underline; }
+.showall { margin-top: 4px; }
+
+/* empty */
+.empty-zone { margin-top: 8px; border: 1.5px dashed var(--tk-border); border-radius: 8px; padding: 18px 12px; text-align:center; color: var(--tk-text-muted); font-size: var(--tk-font-size-sm); }
+.empty-zone .big { color: var(--tk-text); font-weight: 500; margin: 6px 0 2px; }
+.empty-zone .keys { font-size: var(--tk-font-size-xs); margin-top: 6px; }
+kbd { font: 10px/1.6 var(--tk-font-mono); border: 1px solid var(--tk-border); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--tk-surface); color: var(--tk-text); }
+
+/* drag-over */
+.assets.dragging::after { content: ""; position:absolute; inset: 4px -6px -6px; border: 2px dashed var(--tk-accent);
+  border-radius: 8px; background: color-mix(in srgb, var(--tk-accent) 8%, transparent); pointer-events:none; }
+.drop-label { position:absolute; left:50%; bottom: -18px; transform: translateX(-50%); z-index:2; background: var(--tk-accent); color: var(--tk-on-accent);
+  font-size: var(--tk-font-size-sm); font-weight: 500; padding: 4px 10px; border-radius: 999px; box-shadow: var(--tk-shadow-pop); white-space:nowrap; }
+
+/* uploading / error rows */
+.row.pending { cursor: default; }
+.bar { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--tk-text) 10%, transparent); margin-top: 4px; overflow:hidden; }
+.bar > i { display:block; height:100%; background: var(--tk-accent); border-radius: 2px; }
+.row.error { background: color-mix(in srgb, var(--tk-danger) 7%, transparent); }
+.row.error .tile { border-color: color-mix(in srgb, var(--tk-danger) 50%, var(--tk-border)); color: var(--tk-danger); background: color-mix(in srgb, var(--tk-danger) 8%, var(--tk-surface)); }
+.errmsg { font-size: var(--tk-font-size-xs); color: var(--tk-danger); white-space: normal; }
+.row-actions { display:flex; gap:4px; margin-top: 4px; flex-wrap: wrap; }
+.spinner { width:16px; height:16px; border:2px solid color-mix(in srgb, var(--tk-accent) 25%, transparent); border-top-color: var(--tk-accent); border-radius:50%; }
+.dup { margin-top: 6px; border: 1px solid var(--tk-border); background: var(--tk-surface); border-radius: var(--tk-radius); padding: 8px; font-size: var(--tk-font-size-sm); }
+.dup .row-actions { margin-top: 6px; }
+
+/* inline edit */
+.inline-input { width: 100%; font: inherit; font-size: var(--tk-font-size-sm); color: var(--tk-text); background: var(--tk-surface);
+  border: 1px solid var(--tk-accent); border-radius: 4px; padding: 2px 6px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--tk-accent) 18%, transparent); }
+.inline-input.mono { font-family: var(--tk-font-mono); font-size: var(--tk-font-size-xs); }
+.edit-hint { font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); margin-top: 3px; }
+.row.editing { background: color-mix(in srgb, var(--tk-accent) 5%, transparent); cursor: default; }
+.row.editing .acts { display:none; }
+
+/* menu */
+.menu { position:absolute; right: 6px; top: 38px; z-index: 5; min-width: 196px; background: var(--tk-surface-raised); border:1px solid var(--tk-border);
+  border-radius: 8px; box-shadow: var(--tk-shadow-pop); padding: 4px; list-style:none; margin:0; }
+.menu li { display:flex; align-items:center; gap: 8px; padding: 5px 8px; border-radius: 5px; font-size: var(--tk-font-size-sm); cursor: pointer; }
+.menu li:hover, .menu li.active { background: color-mix(in srgb, var(--tk-accent) 12%, transparent); }
+.menu li .k { margin-left:auto; }
+.menu li.sep { height:1px; padding:0; margin: 4px 2px; background: var(--tk-border); cursor: default; }
+.menu li.danger { color: var(--tk-danger); }
+
+/* toast (the app's bottom toast, with an action) */
+.toast { position:absolute; left: 12px; right: 12px; bottom: -54px; background: var(--tk-text); color: var(--tk-bg); border-radius: 8px;
+  padding: 8px 10px; font-size: var(--tk-font-size-sm); display:flex; align-items:center; gap:10px; box-shadow: var(--tk-shadow-pop); }
+.toast b { font-weight: 600; }
+.toast button { margin-left:auto; background: none; border: 1px solid color-mix(in srgb, var(--tk-bg) 40%, transparent); color: var(--tk-bg); border-radius: 5px; padding: 1px 8px; cursor:pointer; font-size: var(--tk-font-size-xs); }
+.row.leaving { opacity: .35; text-decoration: line-through; }
+.with-toast { margin-bottom: 64px; }
+
+/* viewer frame */
+.screen { position: relative; border:1px solid var(--tk-border); border-radius: 10px; overflow:hidden; background: var(--tk-bg); height: 600px; }
+.screen .fakeapp { display:grid; grid-template-columns: minmax(0,1fr) 300px; height: 100%; }
+.fakeapp .main { padding: 18px 20px; }
+.fakeapp .main .t { font-size: var(--tk-font-size-xl); font-weight: 600; margin: 4px 0 14px; }
+.fakeapp .main .line { height: 10px; border-radius: 3px; background: color-mix(in srgb, var(--tk-text) 8%, transparent); margin: 9px 0; }
+.fakeapp .side { border-left:1px solid var(--tk-border); padding: 14px; }
+.scrim { position:absolute; inset:0; background: rgb(0 0 0 / 55%); display:grid; place-items:center; padding: 24px; }
+.viewer { width: min(860px, 100%); height: 100%; background: var(--tk-surface); border:1px solid var(--tk-border); border-radius: 10px;
+  box-shadow: var(--tk-shadow-pop); display:flex; flex-direction:column; overflow:hidden; }
+.vhead { display:flex; align-items:center; gap: 10px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--tk-border); }
+.vhead .title { min-width:0; flex: 1; }
+.vhead .title .fn { font-weight: 600; font-size: var(--tk-font-size); }
+.vhead .title .meta { font-size: var(--tk-font-size-xs); }
+.kbadge { flex:none; font: 600 10px/1.6 var(--tk-font-mono); color: var(--kc); background: color-mix(in srgb, var(--kc) 14%, transparent); border-radius: 4px; padding: 0 6px; }
+.vtools { display:flex; gap: 4px; align-items:center; flex-wrap: wrap; }
+.sandbox-note { display:flex; align-items:center; gap: 6px; font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); padding: 5px 14px;
+  background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent); border-bottom: 1px solid var(--tk-border); }
+.vbody { flex:1; display:flex; min-height: 0; background: repeating-conic-gradient(color-mix(in srgb, var(--tk-text) 4%, transparent) 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+.vbody iframe { flex:1; border:0; background: #fff; margin: 12px; border-radius: 6px; box-shadow: 0 1px 3px rgb(0 0 0 / 15%); }
+.vfoot { display:flex; align-items:center; gap: 10px; padding: 7px 14px; border-top: 1px solid var(--tk-border); font-size: var(--tk-font-size-sm); }
+.vfoot .cap { flex:1; }
+.vfoot .pos { color: var(--tk-text-muted); font-size: var(--tk-font-size-xs); }
+.nav { position:absolute; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border-radius: 50%; border:1px solid var(--tk-border);
+  background: var(--tk-surface); color: var(--tk-text); display:grid; place-items:center; box-shadow: var(--tk-shadow-pop); cursor:pointer; }
+.nav.prev { left: 6px; } .nav.next { right: 6px; }
+.seg { display:inline-flex; border:1px solid var(--tk-border); border-radius: var(--tk-radius); overflow:hidden; }
+.seg button { border:0; background: var(--tk-surface); font-size: var(--tk-font-size-xs); padding: 2px 8px; cursor:pointer; color: var(--tk-text-muted); }
+.seg button[aria-pressed="true"] { background: color-mix(in srgb, var(--tk-accent) 14%, var(--tk-surface)); color: var(--tk-text); }
+
+/* mobile frame */
+.phone { width: 390px; max-width: 100%; height: 760px; border: 1px solid var(--tk-border); border-radius: 28px; overflow:hidden; background: var(--tk-bg); position: relative; }
+.phone .inner { padding: 14px 16px; height: 100%; overflow: hidden; }
+.phone .row { grid-template-columns: 48px minmax(0,1fr) auto; padding: 8px 4px; min-height: 60px; }
+.phone .tile { width: 48px; height: 48px; }
+.phone .acts { opacity: 1; }
+.phone .iconbtn { width: 40px; height: 40px; }
+.sheet { position:absolute; left:0; right:0; bottom:0; background: var(--tk-surface-raised); border-top-left-radius: 16px; border-top-right-radius: 16px;
+  box-shadow: 0 -8px 30px rgb(0 0 0 / 25%); padding: 8px 8px 20px; }
+.sheet .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--tk-border); margin: 2px auto 8px; }
+.sheet .sheet-title { padding: 2px 10px 8px; font-size: var(--tk-font-size-sm); color: var(--tk-text-muted); border-bottom: 1px solid var(--tk-border); margin-bottom: 4px; }
+.sheet ul { list-style:none; margin:0; padding:0; }
+.sheet li { display:flex; align-items:center; gap: 12px; padding: 0 12px; min-height: 46px; font-size: var(--tk-font-size); border-radius: 8px; }
+.sheet li.danger { color: var(--tk-danger); }
+.phone-scrim { position:absolute; inset:0; background: rgb(0 0 0 / 35%); }
+.phone-add { display:flex; gap: 8px; margin-top: 8px; }
+.phone-add .tk-btn { min-height: 40px; flex:1; }
+
+/* versions popover (AssetVersions) */
+.pop { position:absolute; right: 6px; z-index: 6; width: min(300px, calc(100% - 12px)); background: var(--tk-surface-raised); border:1px solid var(--tk-border);
+  border-radius: 8px; box-shadow: var(--tk-shadow-pop); padding: 8px 0 6px; font-size: var(--tk-font-size-sm); }
+.pop-head { display:flex; align-items:center; gap:8px; padding: 0 10px 6px; border-bottom: 1px solid var(--tk-border); }
+.pop-head b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vlist { list-style:none; margin:0; padding: 4px 0; }
+.vlist li { display:grid; grid-template-columns: 30px minmax(0,1fr) auto; gap: 2px 8px; padding: 5px 10px; align-items: baseline; }
+.vlist li.cur { background: color-mix(in srgb, var(--tk-accent) 9%, transparent); }
+.vlist .vn { font: 600 11px/1.5 var(--tk-font-mono); }
+.vlist .when { color: var(--tk-text); }
+.vlist .sub { grid-column: 2 / 4; font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vlist .sz { font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); }
+.curtag { font: 600 9px/1.6 var(--tk-font-sans, inherit); text-transform: uppercase; letter-spacing:.05em; color: var(--tk-on-accent); background: var(--tk-accent); border-radius: 3px; padding: 0 4px; margin-left: 4px; }
+.pop-foot { border-top: 1px solid var(--tk-border); padding: 6px 10px 0; font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); }
+.pop-foot code { font-family: var(--tk-font-mono); background: color-mix(in srgb, var(--tk-text) 7%, transparent); border-radius: 3px; padding: 0 3px; overflow-wrap:anywhere; }
+
+/* text editor (AssetTextEditor) */
+.editor-dlg { width: min(940px, 100%); height: 100%; background: var(--tk-surface); border:1px solid var(--tk-border); border-radius: 10px;
+  box-shadow: var(--tk-shadow-pop); display:flex; flex-direction:column; overflow:hidden; }
+.conflict { display:flex; flex-wrap:wrap; align-items:center; gap: 6px 10px; padding: 8px 14px; font-size: var(--tk-font-size-sm);
+  background: color-mix(in srgb, var(--tk-danger) 10%, var(--tk-surface)); border-bottom: 1px solid color-mix(in srgb, var(--tk-danger) 40%, var(--tk-border)); }
+.conflict .msg { flex: 1 1 260px; min-width: 0; }
+.conflict .msg b { color: var(--tk-danger); }
+.ed-split { flex:1; display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); min-height: 0; }
+.ed-split textarea { resize:none; border:0; border-right: 1px solid var(--tk-border); padding: 12px 14px; font: 12px/1.6 var(--tk-font-mono);
+  color: var(--tk-text); background: var(--tk-bg); outline: none; width: 100%; height: 100%; }
+.ed-preview { padding: 12px 18px; overflow:hidden; font-size: var(--tk-font-size); }
+.ed-preview h1 { font-size: 18px; margin: 0 0 6px; } .ed-preview h2 { font-size: 15px; margin: 12px 0 4px; }
+.ed-preview p, .ed-preview li { color: var(--tk-text); margin: 0 0 6px; }
+.ed-preview .lbl { font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); text-transform: uppercase; letter-spacing:.06em; margin-bottom: 8px; }
+.ed-foot { display:flex; flex-wrap:wrap; align-items:center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--tk-border); font-size: var(--tk-font-size-xs); color: var(--tk-text-muted); }
+.ed-foot .sp { flex:1; }
+.dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--tk-status-doing); display:inline-block; }
+@media (max-width: 760px) {
+  .ed-split { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  .ed-split textarea { border-right: 0; border-bottom: 1px solid var(--tk-border); }
+  .editor-dlg { border-radius: 0; }
+}
+
+.legend { margin-top: 32px; border-top: 1px solid var(--tk-border); padding-top: 16px; color: var(--tk-text-muted); font-size: var(--tk-font-size-sm); }
+.legend h2 { color: var(--tk-text); font-size: var(--tk-font-size); }
+.legend table { border-collapse: collapse; } .legend tr { display:flex; flex-wrap:wrap; gap:8px; } .legend td { padding:0 !important; }
+.legend td { padding: 2px 14px 2px 0; vertical-align: top; }
+@media (max-width: 760px) {
+  .screen .fakeapp { grid-template-columns: 1fr; }
+  .fakeapp .side { display:none; }
+  .scrim { padding: 0; }
+  .viewer { border-radius: 0; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".9"/><circle cx="8" cy="8" r=".9"/><circle cx="12.5" cy="8" r=".9"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 10.5v2A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-2"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5V11M4.5 7.5 8 11l3.5-3.5M2.5 10.5v2A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-2"/></symbol>
+  <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3A1.5 1.5 0 0 1 10.5 14h-7A1.5 1.5 0 0 1 2 12.5v-7A1.5 1.5 0 0 1 3.5 4h3"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3L6 13H3v-3z"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 16 16"><path d="M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-left" viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></symbol>
+  <symbol id="i-right" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></symbol>
+  <symbol id="i-hist" viewBox="0 0 16 16"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.5H5M8 5v3l2 1.5"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 16 16"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5V5H11"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3M8 11.5v.01"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M9.5 1.5H4A1.5 1.5 0 0 0 2.5 3v10A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V5.5z"/><path d="M9.5 1.5v4h4"/></symbol>
+  <symbol id="i-code" viewBox="0 0 16 16"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></symbol>
+  <symbol id="i-flow" viewBox="0 0 16 16"><rect x="1.5" y="2" width="5" height="4" rx="1"/><rect x="9.5" y="10" width="5" height="4" rx="1"/><path d="M4 6v3.5a1 1 0 0 0 1 1h4.5"/></symbol>
+  <symbol id="i-braces" viewBox="0 0 16 16"><path d="M5.5 2.5H5a1.5 1.5 0 0 0-1.5 1.5v2.2L2 8l1.5 1.8V12A1.5 1.5 0 0 0 5 13.5h.5M10.5 2.5h.5A1.5 1.5 0 0 1 12.5 4v2.2L14 8l-1.5 1.8V12a1.5 1.5 0 0 1-1.5 1.5h-.5"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 16 16"><path d="M9.5 1.5H4A1.5 1.5 0 0 0 2.5 3v10A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V5.5z"/><path d="M5 8.5h6M5 11h4"/></symbol>
+  <symbol id="i-md" viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="13" height="9" rx="1.5"/><path d="M4 10V6l2 2 2-2v4M11 6v4M9.5 8.5 11 10l1.5-1.5"/></symbol>
+</svg>
+
+<div class="page">
+  <header>
+    <div>
+      <h1>Assets panel — proposed redesign (TCK-sf0w)</h1>
+      <p class="lede">The detail sidebar's Assets section, at its real width (~300px). One row per asset: thumbnail or kind tile, filename and version, caption, kind · size · age. Click a row to open the viewer (TCK-97s7's <span class="mono">AssetViewerDialog</span>; the panel fills its <span class="mono">actions</span> snippet); hover or focus shows Copy reference and a ⋯ menu. Mockup only — static states, no behavior beyond the theme switch.</p>
+    </div>
+    <div class="theme-switch" role="group" aria-label="theme">
+      <button type="button" data-set="light">Light</button>
+      <button type="button" data-set="dark">Dark</button>
+    </div>
+  </header>
+
+  <div class="boards">
+
+    <!-- 1 EMPTY ---------------------------------------------------- -->
+    <section class="state">
+      <h2>1 · Empty</h2>
+      <p class="note">The whole panel is a drop target; the zone says all three ways in. Read-only (deleted ticket): just "No assets".</p>
+      <div class="sidebar">
+        <div class="ghost-section"></div>
+        <section class="assets" aria-label="Assets">
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets</h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <div class="empty-zone">
+            <svg class="icon" style="width:22px;height:22px"><use href="#i-up"/></svg>
+            <div class="big">Drop files here</div>
+            <div>or <a href="#" style="color:var(--tk-accent)">choose files</a>, or paste a screenshot</div>
+            <div class="keys">Images, SVG, HTML, Markdown, Mermaid, JSON, PDF, text · up to 16 MiB each</div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 2 POPULATED ------------------------------------------------ -->
+    <section class="state">
+      <h2>2 · Populated, mixed kinds</h2>
+      <p class="note">Rows in added order. Images and SVG get a real thumbnail; other kinds a tinted kind tile. A version chip appears from v2 on. Row 3 is hovered (quick actions visible).</p>
+      <div class="sidebar">
+        <div class="ghost-section"></div>
+        <section class="assets" aria-label="Assets">
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets <span class="count">8</span></h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <ul class="assets-list" role="list">
+            <li class="row">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7aa7ec"/><stop offset="1" stop-color="#3b6fc2"/></linearGradient></defs><rect width="40" height="40" fill="url(#g1)"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="17" width="18" height="3" rx="1" fill="#fff" opacity=".6"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="cap">Step 2 — choose a plan</div><div class="meta">PNG · 182 KiB · 2d ago</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#f4f6f8"/><rect x="5" y="8" width="11" height="8" rx="2" fill="none" stroke="#1a7f37" stroke-width="1.5"/><rect x="24" y="24" width="11" height="8" rx="2" fill="none" stroke="#1a7f37" stroke-width="1.5"/><path d="M10.5 16v8a3 3 0 0 0 3 3H24" fill="none" stroke="#1a7f37" stroke-width="1.5"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">signup-flow.svg</span><span class="ver">v3</span></div><div class="cap">Signup flow as agreed 11-14</div><div class="meta">SVG · 6.2 KiB · 3h ago</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row hover">
+              <div class="tile kind" style="--kc:var(--k-html)"><span><svg class="icon"><use href="#i-code"/></svg>HTML</span></div>
+              <div class="body"><div class="name"><span class="fn">wizard-prototype.html</span><span class="ver">v2</span></div><div class="cap">Clickable prototype of the wizard</div><div class="meta">HTML · 4.1 KiB · 1h ago</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference" title="Copy reference (c)"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions" title="More (.)"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-md)"><span><svg class="icon"><use href="#i-md"/></svg>MD</span></div>
+              <div class="body"><div class="name"><span class="fn">copy-review.md</span></div><div class="cap empty">No caption</div><div class="meta">Markdown · 2.3 KiB · 5h ago</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-mmd)"><span><svg class="icon"><use href="#i-flow"/></svg>MMD</span></div>
+              <div class="body"><div class="name"><span class="fn">states.mmd</span></div><div class="cap">Wizard state machine</div><div class="meta">Mermaid · 640 B · 1d ago</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-json)"><span><svg class="icon"><use href="#i-braces"/></svg>JSON</span></div>
+              <div class="body"><div class="name"><span class="fn">plans.fixture.json</span></div><div class="cap empty">No caption</div><div class="meta">JSON · 12 KiB · 1d ago</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-pdf)"><span><svg class="icon"><use href="#i-doc"/></svg>PDF</span></div>
+              <div class="body"><div class="name"><span class="fn">pricing-terms-2026-q4-final.pdf</span></div><div class="cap">Legal's pricing terms</div><div class="meta">PDF · 1.4 MiB · 3d ago</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-other)"><span><svg class="icon"><use href="#i-file"/></svg>ZIP</span></div>
+              <div class="body"><div class="name"><span class="fn">export-sample.zip</span></div><div class="cap empty">No caption</div><div class="meta">Other · 3.8 MiB · 4d ago · download only</div></div>
+              <div class="acts"><button class="iconbtn" aria-label="Copy reference"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+          </ul>
+          <div class="dropfoot"><svg class="icon"><use href="#i-up"/></svg>Drop, paste or <button>choose</button> to add</div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 3 MENU + KEYBOARD ------------------------------------------ -->
+    <section class="state">
+      <h2>3 · Row menu and keyboard focus</h2>
+      <p class="note">Keyboard: <kbd>↑</kbd><kbd>↓</kbd> move between rows (one tab stop), <kbd>Enter</kbd> opens, <kbd>c</kbd> copies the reference, <kbd>F2</kbd> renames, <kbd>.</kbd> opens the menu, <kbd>Del</kbd> removes. The menu is <span class="mono">role="menu"</span>, arrow-key driven, Esc returns focus to the row.</p>
+      <div class="sidebar">
+        <div class="ghost-section"></div>
+        <section class="assets" aria-label="Assets">
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets <span class="count">3</span></h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <ul class="assets-list">
+            <li class="row">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="cap">Step 2 — choose a plan</div><div class="meta">PNG · 182 KiB · 2d ago</div></div>
+              <div class="acts"><button class="iconbtn"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li class="row focus menu-open">
+              <div class="tile kind" style="--kc:var(--k-html)"><span><svg class="icon"><use href="#i-code"/></svg>HTML</span></div>
+              <div class="body"><div class="name"><span class="fn">wizard-prototype.html</span><span class="ver">v2</span></div><div class="cap">Clickable prototype of the wizard</div><div class="meta">HTML · 4.1 KiB · 1h ago</div></div>
+              <div class="acts"><button class="iconbtn"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn on" aria-expanded="true"><svg class="icon"><use href="#i-more"/></svg></button></div>
+              <ul class="menu" role="menu">
+                <li class="active"><svg class="icon"><use href="#i-eye"/></svg>Open<span class="k"><kbd>↵</kbd></span></li>
+                <li><svg class="icon"><use href="#i-copy"/></svg>Copy reference<span class="k"><kbd>c</kbd></span></li>
+                <li><svg class="icon"><use href="#i-pen"/></svg>Edit caption</li>
+                <li><svg class="icon"><use href="#i-pen"/></svg>Rename<span class="k"><kbd>F2</kbd></span></li>
+                <li><svg class="icon"><use href="#i-swap"/></svg>Replace file…</li>
+                <li><svg class="icon"><use href="#i-code"/></svg>Edit text…</li>
+                <li><svg class="icon"><use href="#i-hist"/></svg>Versions (2)</li>
+                <li><svg class="icon"><use href="#i-down"/></svg>Download</li>
+                <li class="sep"></li>
+                <li class="danger"><svg class="icon"><use href="#i-trash"/></svg>Remove<span class="k"><kbd>Del</kbd></span></li>
+              </ul>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-mmd)"><span><svg class="icon"><use href="#i-flow"/></svg>MMD</span></div>
+              <div class="body"><div class="name"><span class="fn">states.mmd</span></div><div class="cap">Wizard state machine</div><div class="meta">Mermaid · 640 B · 1d ago</div></div>
+              <div class="acts"><button class="iconbtn"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </li>
+            <li style="height:150px"></li>
+          </ul>
+        </section>
+      </div>
+    </section>
+
+    <!-- 4 UPLOADING ------------------------------------------------ -->
+    <section class="state">
+      <h2>4 · Dropping and uploading</h2>
+      <p class="note">While dragging over the panel it lights up with one label. Each file gets its own pending row with real progress (XHR upload events); later files queue. Rows land in place when done — no list jump.</p>
+      <div class="sidebar">
+        <div class="ghost-section"></div>
+        <section class="assets dragging" aria-label="Assets" style="margin-bottom:22px">
+          <span class="drop-label">Drop 2 files to attach to KITE-qgjz</span>
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets <span class="count">2</span></h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm" disabled style="opacity:.55"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <ul class="assets-list">
+            <li class="row">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="cap">Step 2 — choose a plan</div><div class="meta">PNG · 182 KiB · 2d ago</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-html)"><span><svg class="icon"><use href="#i-code"/></svg>HTML</span></div>
+              <div class="body"><div class="name"><span class="fn">wizard-prototype.html</span><span class="ver">v2</span></div><div class="cap">Clickable prototype of the wizard</div><div class="meta">HTML · 4.1 KiB · 1h ago</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row pending">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40" opacity=".55"><rect width="40" height="40" fill="#e3b341"/><circle cx="14" cy="14" r="5" fill="#fff" opacity=".7"/><path d="M0 34l12-12 9 8 7-6 12 10v6H0z" fill="#fff" opacity=".6"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">pasted-2026-11-16-14-02.png</span></div><div class="meta">Uploading · 1.1 of 2.4 MiB</div><div class="bar"><i style="width:46%"></i></div></div>
+              <div class="acts" style="opacity:1"><button class="iconbtn" aria-label="Cancel upload"><svg class="icon"><use href="#i-x"/></svg></button></div>
+            </li>
+            <li class="row pending">
+              <div class="tile kind" style="--kc:var(--k-pdf)"><span><svg class="icon"><use href="#i-doc"/></svg>PDF</span></div>
+              <div class="body"><div class="name"><span class="fn">contract-v4.pdf</span></div><div class="meta">Queued · 3.0 MiB</div><div class="bar"><i style="width:0%"></i></div></div>
+              <div class="acts" style="opacity:1"><button class="iconbtn" aria-label="Cancel upload"><svg class="icon"><use href="#i-x"/></svg></button></div>
+            </li>
+          </ul>
+          <div class="dropfoot"><svg class="icon"><use href="#i-up"/></svg>Drop, paste or <button>choose</button> to add</div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 5 ERROR ---------------------------------------------------- -->
+    <section class="state">
+      <h2>5 · Errors and a name clash</h2>
+      <p class="note">A failed file stays as a red row with the server's message and Retry / Dismiss, never only a vanishing toast. Too-large files fail before any bytes are sent. A dropped file whose name matches a live asset asks: new version, or keep both.</p>
+      <div class="sidebar">
+        <div class="ghost-section"></div>
+        <section class="assets" aria-label="Assets">
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets <span class="count">2</span></h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <ul class="assets-list">
+            <li class="row">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="cap">Step 2 — choose a plan</div><div class="meta">PNG · 182 KiB · 2d ago</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row error pending" role="alert">
+              <div class="tile"><svg class="icon" style="width:18px;height:18px"><use href="#i-warn"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">screen-recording.mov</span></div>
+                <div class="errmsg">Too large: 41.7 MiB — the limit is 16 MiB per file. Nothing was uploaded.</div>
+                <div class="row-actions"><button class="tk-btn tk-btn-ghost tk-btn-sm">Dismiss</button></div></div>
+              <div></div>
+            </li>
+            <li class="row error pending" role="alert">
+              <div class="tile"><svg class="icon" style="width:18px;height:18px"><use href="#i-warn"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">copy-review.md</span></div>
+                <div class="errmsg">cannot reach the ticket server — check that <span class="mono">ticket serve</span> is running</div>
+                <div class="row-actions"><button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-retry"/></svg>Retry</button><button class="tk-btn tk-btn-ghost tk-btn-sm">Dismiss</button></div></div>
+              <div></div>
+            </li>
+          </ul>
+          <div class="dup" role="group" aria-label="name clash">
+            <b class="mono" style="font-size:12px">wizard-step-2.png</b> already exists here.
+            <div class="row-actions">
+              <button class="tk-btn tk-btn-primary tk-btn-sm">Replace as v2</button>
+              <button class="tk-btn tk-btn-secondary tk-btn-sm">Keep both (wizard-step-2-2.png)</button>
+              <button class="tk-btn tk-btn-ghost tk-btn-sm">Skip</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 6 CAPTION + RENAME ----------------------------------------- -->
+    <section class="state">
+      <h2>6 · Inline caption edit and rename</h2>
+      <p class="note">Click the caption (or "No caption") to edit in place: <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels, empty clears. Rename edits the stem with the extension kept; references keep working after a rename (TCK-33rh).</p>
+      <div class="sidebar">
+        <div class="ghost-section"></div>
+        <section class="assets" aria-label="Assets">
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets <span class="count">3</span></h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <ul class="assets-list">
+            <li class="row editing">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div>
+                <input class="inline-input" value="Step 2 — choose a plan (annual toggle on)" aria-label="Caption for wizard-step-2.png" />
+                <div class="edit-hint"><kbd>Enter</kbd> save · <kbd>Esc</kbd> cancel · empty clears</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row editing">
+              <div class="tile kind" style="--kc:var(--k-md)"><span><svg class="icon"><use href="#i-md"/></svg>MD</span></div>
+              <div class="body">
+                <div style="display:flex;align-items:center;gap:2px"><input class="inline-input mono" value="copy-review-v2" aria-label="New name" style="flex:1" /><span class="mono" style="font-size:11px;color:var(--tk-text-muted)">.md</span></div>
+                <div class="edit-hint">Rename · links to this asset keep working</div>
+                <div class="errmsg" style="margin-top:2px">copy-review-v2.md is already taken by another asset</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-mmd)"><span><svg class="icon"><use href="#i-flow"/></svg>MMD</span></div>
+              <div class="body"><div class="name"><span class="fn">states.mmd</span></div><div class="cap">Wizard state machine</div><div class="meta">Mermaid · 640 B · 1d ago</div></div>
+              <div class="acts"></div>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </section>
+
+    <!-- 7 REMOVE WITH UNDO ----------------------------------------- -->
+    <section class="state">
+      <h2>7 · Remove, with undo</h2>
+      <p class="note">One click (or <kbd>Del</kbd>) removes; the row dims and the toast offers Undo for 8 s. No confirm step. (Alternative under question: keep a two-step confirm.)</p>
+      <div class="sidebar with-toast">
+        <div class="ghost-section"></div>
+        <section class="assets" aria-label="Assets">
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets <span class="count">2</span></h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <ul class="assets-list">
+            <li class="row">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="cap">Step 2 — choose a plan</div><div class="meta">PNG · 182 KiB · 2d ago</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row leaving" aria-hidden="true">
+              <div class="tile kind" style="--kc:var(--k-json)"><span><svg class="icon"><use href="#i-braces"/></svg>JSON</span></div>
+              <div class="body"><div class="name"><span class="fn">plans.fixture.json</span></div><div class="meta">JSON · 12 KiB · removed</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-mmd)"><span><svg class="icon"><use href="#i-flow"/></svg>MMD</span></div>
+              <div class="body"><div class="name"><span class="fn">states.mmd</span></div><div class="cap">Wizard state machine</div><div class="meta">Mermaid · 640 B · 1d ago</div></div>
+              <div class="acts"></div>
+            </li>
+          </ul>
+        </section>
+        <div class="toast" role="status"><span>Removed <b class="mono">plans.fixture.json</b></span><button>Undo</button></div>
+      </div>
+    </section>
+
+    <!-- 8 MOBILE --------------------------------------------------- -->
+    <section class="state">
+      <h2>8 · Mobile (390px)</h2>
+      <p class="note">Same list, bigger rows (48px tiles, 40px hit targets), actions always visible. ⋯ opens a bottom sheet. Add has a second button for the camera roll. The detail sidebar already stacks under the body here and in the board's peek drawer.</p>
+      <div class="phone">
+        <div class="inner">
+          <section class="assets" aria-label="Assets" style="border-top:0">
+            <div class="assets-head">
+              <h3 class="tk-section-label">Assets <span class="count">4</span></h3>
+            </div>
+            <ul class="assets-list">
+              <li class="row">
+                <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+                <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="cap">Step 2 — choose a plan</div><div class="meta">PNG · 182 KiB · 2d ago</div></div>
+                <div class="acts"><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+              </li>
+              <li class="row">
+                <div class="tile kind" style="--kc:var(--k-html)"><span><svg class="icon"><use href="#i-code"/></svg>HTML</span></div>
+                <div class="body"><div class="name"><span class="fn">wizard-prototype.html</span><span class="ver">v2</span></div><div class="cap">Clickable prototype of the wizard</div><div class="meta">HTML · 4.1 KiB · 1h ago</div></div>
+                <div class="acts"><button class="iconbtn on" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+              </li>
+              <li class="row">
+                <div class="tile kind" style="--kc:var(--k-mmd)"><span><svg class="icon"><use href="#i-flow"/></svg>MMD</span></div>
+                <div class="body"><div class="name"><span class="fn">states.mmd</span></div><div class="cap">Wizard state machine</div><div class="meta">Mermaid · 640 B · 1d ago</div></div>
+                <div class="acts"><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+              </li>
+              <li class="row">
+                <div class="tile kind" style="--kc:var(--k-pdf)"><span><svg class="icon"><use href="#i-doc"/></svg>PDF</span></div>
+                <div class="body"><div class="name"><span class="fn">pricing-terms-2026-q4-final.pdf</span></div><div class="cap">Legal's pricing terms</div><div class="meta">PDF · 1.4 MiB · 3d ago</div></div>
+                <div class="acts"><button class="iconbtn" aria-label="More actions"><svg class="icon"><use href="#i-more"/></svg></button></div>
+              </li>
+            </ul>
+            <div class="phone-add">
+              <button class="tk-btn tk-btn-secondary"><svg class="icon"><use href="#i-up"/></svg>Add files</button>
+              <button class="tk-btn tk-btn-secondary">Photo</button>
+            </div>
+          </section>
+        </div>
+        <div class="phone-scrim"></div>
+        <div class="sheet" role="menu" aria-label="wizard-prototype.html actions">
+          <div class="grab"></div>
+          <div class="sheet-title"><span class="mono">wizard-prototype.html</span> · v2</div>
+          <ul>
+            <li><svg class="icon"><use href="#i-eye"/></svg>Open</li>
+            <li><svg class="icon"><use href="#i-copy"/></svg>Copy reference</li>
+            <li><svg class="icon"><use href="#i-pen"/></svg>Edit caption</li>
+            <li><svg class="icon"><use href="#i-pen"/></svg>Rename</li>
+            <li><svg class="icon"><use href="#i-swap"/></svg>Replace file…</li>
+            <li><svg class="icon"><use href="#i-code"/></svg>Edit text…</li>
+            <li><svg class="icon"><use href="#i-hist"/></svg>Versions (2)</li>
+            <li><svg class="icon"><use href="#i-down"/></svg>Download</li>
+            <li class="danger"><svg class="icon"><use href="#i-trash"/></svg>Remove</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9 VIEWER --------------------------------------------------- -->
+    <section class="state wide">
+      <h2>9 · Viewer open over an HTML asset (AssetViewerDialog, TCK-97s7; actions from the panel)</h2>
+      <p class="note">A row click opens the shared viewer as a modal over the detail page. The panel supplies the asset list so <kbd>←</kbd>/<kbd>→</kbd> step through this ticket's assets; the viewer's header repeats the row actions. HTML renders in a sandboxed iframe (no scripts, no same-origin), with Rendered / Source. <kbd>Esc</kbd> closes and focus returns to the row. On a phone the viewer is full-screen.</p>
+      <div class="screen">
+        <div class="fakeapp">
+          <div class="main">
+            <div class="mono" style="font-size:12px;color:var(--tk-text-muted)">KITE / doing / KITE-qgjz</div>
+            <div class="t">Three-step setup wizard</div>
+            <div class="line" style="width:92%"></div><div class="line" style="width:80%"></div><div class="line" style="width:86%"></div><div class="line" style="width:60%"></div>
+          </div>
+          <div class="side">
+            <div class="ghost-section"></div><div class="ghost-section" style="width:70%"></div>
+            <section class="assets" aria-label="Assets">
+              <div class="assets-head"><h3 class="tk-section-label">Assets <span class="count">8</span></h3></div>
+              <ul class="assets-list">
+                <li class="row"><div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/></svg></div><div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="meta">PNG · 182 KiB</div></div><div></div></li>
+                <li class="row focus"><div class="tile kind" style="--kc:var(--k-html)"><span>HTML</span></div><div class="body"><div class="name"><span class="fn">wizard-prototype.html</span></div><div class="meta">HTML · 4.1 KiB</div></div><div></div></li>
+              </ul>
+            </section>
+          </div>
+        </div>
+        <div class="scrim">
+          <div class="viewer" role="dialog" aria-modal="true" aria-label="wizard-prototype.html">
+            <div class="vhead">
+              <span class="kbadge" style="--kc:var(--k-html)">HTML</span>
+              <div class="title"><div class="fn mono">wizard-prototype.html <span class="ver">v2</span></div><div class="meta">4.1 KiB · replaced 1h ago · a-000003</div></div>
+              <div class="vtools">
+                <div class="seg" role="group" aria-label="view"><button aria-pressed="true">Rendered</button><button aria-pressed="false">Source</button></div>
+                <button class="tk-btn tk-btn-ghost tk-btn-sm"><svg class="icon"><use href="#i-copy"/></svg>Copy reference</button>
+                <button class="tk-btn tk-btn-ghost tk-btn-sm"><svg class="icon"><use href="#i-swap"/></svg>Replace</button>
+                <button class="tk-btn tk-btn-ghost tk-btn-sm"><svg class="icon"><use href="#i-code"/></svg>Edit text</button>
+                <button class="tk-btn tk-btn-ghost tk-btn-sm"><svg class="icon"><use href="#i-hist"/></svg>Versions</button>
+                <button class="iconbtn" aria-label="Download"><svg class="icon"><use href="#i-down"/></svg></button>
+                <button class="iconbtn" aria-label="Open in new tab"><svg class="icon"><use href="#i-open"/></svg></button>
+                <button class="iconbtn" aria-label="Close (Esc)"><svg class="icon"><use href="#i-x"/></svg></button>
+              </div>
+            </div>
+            <div class="sandbox-note"><svg class="icon"><use href="#i-lock"/></svg>Sandboxed preview — scripts, forms and same-origin access are off. Use “Open in new tab” to download the file.</div>
+            <div class="vbody" style="position:relative">
+              <iframe sandbox="" title="wizard-prototype.html preview" srcdoc="<!doctype html><html><head><style>body{font:14px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;margin:0;color:#1f2328;background:#fff}header{display:flex;gap:8px;padding:14px 20px;border-bottom:1px solid #e5e7eb}header span{flex:1;height:6px;border-radius:3px;background:#e5e7eb}header span.on{background:#2563eb}main{padding:22px 28px}h1{font-size:20px;margin:0 0 4px}p{color:#6b7280;margin:0 0 18px}.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.plan{border:1px solid #e5e7eb;border-radius:10px;padding:14px}.plan.sel{border:2px solid #2563eb;background:#eff6ff}.plan b{display:block;font-size:15px}.price{font-size:22px;font-weight:700;margin:6px 0}.foot{display:flex;justify-content:space-between;margin-top:22px}.btn{border:1px solid #d1d5db;border-radius:8px;padding:7px 16px;background:#fff}.btn.p{background:#2563eb;color:#fff;border-color:#2563eb}</style></head><body><header><span class=on></span><span class=on></span><span></span></header><main><h1>Choose a plan</h1><p>Step 2 of 3 · you can change this any time.</p><div class=plans><div class=plan><b>Starter</b><div class=price>$0</div>1 project</div><div class='plan sel'><b>Team</b><div class=price>$12</div>Unlimited projects</div><div class=plan><b>Business</b><div class=price>$29</div>SSO, audit log</div></div><div class=foot><span class=btn>Back</span><span class='btn p'>Continue</span></div></main></body></html>"></iframe>
+              <button class="nav prev" aria-label="Previous asset (←)"><svg class="icon"><use href="#i-left"/></svg></button>
+              <button class="nav next" aria-label="Next asset (→)"><svg class="icon"><use href="#i-right"/></svg></button>
+            </div>
+            <div class="vfoot">
+              <span class="cap">Clickable prototype of the wizard</span>
+              <button class="tk-btn tk-btn-ghost tk-btn-sm"><svg class="icon"><use href="#i-pen"/></svg>Edit caption</button>
+              <span class="pos">3 of 8</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 10 VERSIONS ------------------------------------------------ -->
+    <section class="state">
+      <h2>10 · Versions popover (AssetVersions)</h2>
+      <p class="note">From ⋯ › <i>Versions (n)</i> or the viewer's actions. Newest first, the current one marked; each line shows date, author, size, sha8 and the name at the time. Metadata only — old bytes live in git history (no restore). A bottom sheet on mobile.</p>
+      <div class="sidebar" style="min-height: 500px">
+        <div class="ghost-section"></div>
+        <section class="assets" aria-label="Assets">
+          <div class="assets-head">
+            <h3 class="tk-section-label">Assets <span class="count">3</span></h3>
+            <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-up"/></svg>Add</button>
+          </div>
+          <ul class="assets-list">
+            <li class="row">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#7aa7ec"/><rect x="6" y="8" width="28" height="5" rx="1" fill="#fff" opacity=".85"/><rect x="6" y="28" width="12" height="5" rx="1.5" fill="#fff"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">wizard-step-2.png</span></div><div class="cap">Step 2 — choose a plan</div><div class="meta">PNG · 182 KiB · 2d ago</div></div>
+              <div class="acts"></div>
+            </li>
+            <li class="row focus menu-open">
+              <div class="tile"><svg class="thumb" viewBox="0 0 40 40"><rect width="40" height="40" fill="#f4f6f8"/><rect x="5" y="8" width="11" height="8" rx="2" fill="none" stroke="#1a7f37" stroke-width="1.5"/><rect x="24" y="24" width="11" height="8" rx="2" fill="none" stroke="#1a7f37" stroke-width="1.5"/><path d="M10.5 16v8a3 3 0 0 0 3 3H24" fill="none" stroke="#1a7f37" stroke-width="1.5"/></svg></div>
+              <div class="body"><div class="name"><span class="fn">signup-flow.svg</span><span class="ver">v3</span></div><div class="cap">Signup flow as agreed 11-14</div><div class="meta">SVG · 6.2 KiB · 3h ago</div></div>
+              <div class="acts"><button class="iconbtn"><svg class="icon"><use href="#i-copy"/></svg></button><button class="iconbtn on" aria-expanded="true"><svg class="icon"><use href="#i-more"/></svg></button></div>
+              <div class="pop" role="dialog" aria-label="Versions of signup-flow.svg" style="top: 46px">
+                <div class="pop-head"><svg class="icon"><use href="#i-hist"/></svg><b>Versions · <span class="mono">signup-flow.svg</span></b><button class="iconbtn" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></div>
+                <ol class="vlist" reversed>
+                  <li class="cur"><span class="vn">v3</span><span class="when">Nov 16, 11:42<span class="curtag">current</span></span><span class="sz">6.2 KiB</span><span class="sub"><span class="mono">4be1c09a</span> · boyd · via web</span></li>
+                  <li><span class="vn">v2</span><span class="when">Nov 15, 17:05</span><span class="sz">5.9 KiB</span><span class="sub"><span class="mono">91d0e3f2</span> · agent · via CLI</span></li>
+                  <li><span class="vn">v1</span><span class="when">Nov 14, 09:30</span><span class="sz">4.4 KiB</span><span class="sub"><span class="mono">c27a8b15</span> · boyd · was <span class="mono">flow-draft.svg</span></span></li>
+                </ol>
+                <div class="pop-foot">Older bytes are in git: <code>git log -- docs/tasks/KITE-qgjz-…/assets/signup-flow.svg</code></div>
+              </div>
+            </li>
+            <li class="row">
+              <div class="tile kind" style="--kc:var(--k-mmd)"><span><svg class="icon"><use href="#i-flow"/></svg>MMD</span></div>
+              <div class="body"><div class="name"><span class="fn">states.mmd</span></div><div class="cap">Wizard state machine</div><div class="meta">Mermaid · 640 B · 1d ago</div></div>
+              <div class="acts"></div>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </section>
+
+    <!-- 11 EDIT TEXT ----------------------------------------------- -->
+    <section class="state wide">
+      <h2>11 · Edit text (AssetTextEditor) with the 412 "changed elsewhere" prompt</h2>
+      <p class="note">For HTML, markdown, mermaid (and other text kinds): ⋯ › <i>Edit text…</i> or the viewer's <i>Edit text</i> opens a lazy-loaded dialog with a monospace textarea; markdown and mermaid get a live preview (HTML previews in the sandboxed viewer). <kbd>⌘S</kbd>/Save PUTs the bytes with <span class="mono">If-Match</span> and makes a new version. Here someone saved v3 while this editor had v2 open, so the save got 412: <i>Reload</i> discards local edits and loads v3, <i>Overwrite</i> re-sends with v3's sha. Esc with unsaved edits asks first. On a phone the panes stack.</p>
+      <div class="screen">
+        <div class="fakeapp">
+          <div class="main">
+            <div class="mono" style="font-size:12px;color:var(--tk-text-muted)">KITE / doing / KITE-qgjz</div>
+            <div class="t">Three-step setup wizard</div>
+            <div class="line" style="width:92%"></div><div class="line" style="width:80%"></div><div class="line" style="width:86%"></div>
+          </div>
+          <div class="side"><div class="ghost-section"></div><div class="ghost-section" style="width:70%"></div></div>
+        </div>
+        <div class="scrim">
+          <div class="editor-dlg" role="dialog" aria-modal="true" aria-label="Edit copy-review.md">
+            <div class="vhead">
+              <span class="kbadge" style="--kc:var(--k-md)">MD</span>
+              <div class="title"><div class="fn mono">copy-review.md <span class="ver">v2</span> <span class="dirty" title="unsaved changes"></span></div><div class="meta">Editing v2 · 2.3 KiB · unsaved changes</div></div>
+              <div class="vtools">
+                <button class="tk-btn tk-btn-ghost tk-btn-sm">Cancel</button>
+                <button class="tk-btn tk-btn-primary tk-btn-sm" disabled style="opacity:.55">Save</button>
+                <button class="iconbtn" aria-label="Close (Esc)"><svg class="icon"><use href="#i-x"/></svg></button>
+              </div>
+            </div>
+            <div class="conflict" role="alert">
+              <svg class="icon" style="color:var(--tk-danger)"><use href="#i-warn"/></svg>
+              <span class="msg"><b>Changed elsewhere.</b> <span class="mono">copy-review.md</span> is now v3 (agent, 2 min ago). Your save was not written.</span>
+              <button class="tk-btn tk-btn-secondary tk-btn-sm"><svg class="icon"><use href="#i-retry"/></svg>Reload v3</button>
+              <button class="tk-btn tk-btn-danger tk-btn-sm">Overwrite as v4</button>
+              <button class="tk-btn tk-btn-ghost tk-btn-sm">Keep editing</button>
+            </div>
+            <div class="ed-split">
+              <textarea aria-label="copy-review.md source" spellcheck="false"># Copy review — wizard
+
+## Step 1 · Workspace
+- Title: "Name your workspace"
+- Helper: "You can rename it later."
+
+## Step 2 · Plan
+- Title: "Choose a plan"
+- Subtitle: "Step 2 of 3 · you can change this any time."
+- Team plan badge: "Most popular"
+
+## Step 3 · Invite
+- Title: "Invite your team"
+- Skip link: "I'll do this later"</textarea>
+              <div class="ed-preview">
+                <div class="lbl">Preview</div>
+                <h1>Copy review — wizard</h1>
+                <h2>Step 1 · Workspace</h2>
+                <ul><li>Title: “Name your workspace”</li><li>Helper: “You can rename it later.”</li></ul>
+                <h2>Step 2 · Plan</h2>
+                <ul><li>Title: “Choose a plan”</li><li>Subtitle: “Step 2 of 3 · you can change this any time.”</li><li>Team plan badge: “Most popular”</li></ul>
+                <h2>Step 3 · Invite</h2>
+                <ul><li>Title: “Invite your team”</li></ul>
+              </div>
+            </div>
+            <div class="ed-foot">
+              <span>Markdown · UTF-8 · 14 lines</span><span class="sp"></span>
+              <span><kbd>⌘S</kbd> save · <kbd>Esc</kbd> close</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="legend">
+    <h2>Kind tiles</h2>
+    <p>Kinds follow TCK-4wqq. Tile colors are mockup values; the build would add them as <span class="mono">--tk-kind-*</span> tokens with a dark override.</p>
+    <table><tr>
+      <td><div class="tile kind" style="--kc:var(--k-html)"><span>HTML</span></div></td>
+      <td><div class="tile kind" style="--kc:var(--k-md)"><span>MD</span></div></td>
+      <td><div class="tile kind" style="--kc:var(--k-mmd)"><span>MMD</span></div></td>
+      <td><div class="tile kind" style="--kc:var(--k-json)"><span>JSON</span></div></td>
+      <td><div class="tile kind" style="--kc:var(--k-pdf)"><span>PDF</span></div></td>
+      <td><div class="tile kind" style="--kc:var(--k-text)"><span>TXT</span></div></td>
+      <td><div class="tile kind" style="--kc:var(--k-other)"><span>ZIP</span></div></td>
+    </tr></table>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var root = document.documentElement;
+    var mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+    var param = new URLSearchParams(location.search).get("theme");
+    function set(t) {
+      root.setAttribute("data-theme", t);
+      document.querySelectorAll(".theme-switch button").forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b.dataset.set === t));
+      });
+    }
+    set(param === "dark" || param === "light" ? param : (mq && mq.matches ? "dark" : "light"));
+    document.querySelectorAll(".theme-switch button").forEach(function (b) {
+      b.addEventListener("click", function () { set(b.dataset.set); });
+    });
+  })();
+</script>
+</body>
+</html>

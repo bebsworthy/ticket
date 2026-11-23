@@ -48,5 +48,5 @@ Each child takes the next free `MD_FMT_VERSION`, `STORAGE_SCHEMA_VERSION` and SP
 1. **TCK-5yyv** [4wqq]: the asset log `assets.jsonl`, hash ids, the family's only migration. Split from TCK-33rh on 2026-11-23.
 2. **TCK-33rh** [5yyv]: editing. Replace, caption, rename, versions, former names.
 3. **TCK-8n07** [payc, 33rh]: import and sync. Rename detection, conflicts C1–C5, cross-branch merges. Parallel with 4 and 5.
-4. **TCK-sf0w** [33rh, 97s7]: panel redesign (**mockup still waiting for approval, q-6t0902h**). It also owns the text-asset editor and the versions UI.
+4. **TCK-sf0w** [33rh, 97s7]: panel redesign (mockup approved 2026-11-23, attached to the ticket). It also owns the text-asset editor and the versions UI.
 5. **TCK-xfx1** [33rh, 97s7, sf0w]: assets in markdown. The picker, paste and drop into editors, inline embeds.

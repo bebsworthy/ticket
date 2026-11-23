@@ -34,7 +34,7 @@ rank: 6029312
 
 ## Decided (2026-11-23)
 - **q-emmywsy:** remove is one click with an 8-second Undo toast.
-- **Still open:** the mockup (q-6t0902h). Do not start before it is approved.
+- **q-6t0902h:** the mockup is approved as drawn (Boyd in chat): [Assets panel mockup](assets/sf0w-mockup.html), [screenshot](assets/mock.png).
 
 ## Problem
 
@@ -59,9 +59,9 @@ rank: 6029312
 
 ## Design
 
-### Layout — proposed, pending user approval of the mockup
+### Layout (agreed mockup, 2026-11-23)
 
-Mockup: `sf0w-mockup.html` (to be attached once approved). Eleven states: empty, populated mixed kinds, row menu + focus, drop/upload, errors + name clash, caption edit + rename, remove with undo, mobile 390px with bottom sheet, viewer open over an HTML asset (the panel's `actions` in its header), the `AssetVersions` popover, and `AssetTextEditor` with the 412 "changed elsewhere" prompt (Reload / Overwrite / Keep editing).
+Mockup: [sf0w-mockup.html](assets/sf0w-mockup.html). Eleven states: empty, populated mixed kinds, row menu + focus, drop/upload, errors + name clash, caption edit + rename, remove with undo, mobile 390px with bottom sheet, viewer open over an HTML asset (the panel's `actions` in its header), the `AssetVersions` popover, and `AssetTextEditor` with the 412 "changed elsewhere" prompt (Reload / Overwrite / Keep editing).
 
 - **List, not grid.** One 40px row per asset: tile (thumbnail for raster and SVG; tinted kind tile with icon + label otherwise), filename (ellipsis) + `vN` chip from v2 on, caption (or muted "No caption"), meta `Kind · size · age` (age from `updated_at`, 33rh). Hash removed (it is in the versions list).
 - Header `Assets <count>` + `Add`. A dashed "Drop, paste or choose" footer under the list; the whole section is the drop target. More than 8 rows collapse behind "Show all N".
@@ -138,7 +138,6 @@ Every ticket takes **the next free number at merge**, never one written in a spe
 
 ## Risks and open points
 
-- **Mockup approval** (question filed). The layout section is a proposal.
 - **Undo** (q-emmywsy). Deferred delete means a tab killed during the 8s keeps the asset: a safe failure.
 - **Blockers:** TCK-33rh (routes and `AssetRow` fields above) and TCK-97s7 (`AssetViewerDialog` props, `assetKind.ts`, `fetchAssetText`) both merge first, so there is no fallback path.
 - **SVG thumbnails** are a plain `<img>` of the byte route: TCK-4wqq serves SVG inline as `image/svg+xml` (today it is forced to attachment, `server/api.rs:2038-2047`). SVG as an image never runs script.
