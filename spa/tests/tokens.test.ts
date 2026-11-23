@@ -191,3 +191,26 @@ describe("tokens.css: shared button variants + heading levels (TCK-0101)", () =>
     expect(offenders).toEqual([]);
   });
 });
+
+describe("tokens.css: the asset kinds read as graphics (TCK-sf0w)", () => {
+  const KINDS = ["image", "svg", "html", "markdown", "mermaid", "json", "pdf", "text", "other"];
+
+  it.each([
+    ["light", ":root"],
+    ["dark", '[data-theme="dark"]'],
+  ])("%s: every kind clears 3:1 on both surfaces and on its own tile tint", (_name, selector) => {
+    const body = block(selector);
+    for (const kind of KINDS) {
+      const color = rgb(token(body, `--tk-kind-${kind}`));
+      for (const name of ["--tk-surface", "--tk-bg"]) {
+        const surface = rgb(token(body, name));
+        expect(contrast(color, surface), `${kind} on ${name}`).toBeGreaterThanOrEqual(3);
+        expect(contrast(color, tint(color, surface, 0.12)), `${kind} on its tile`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("40px targets on a phone or a touch screen", () => {
+    expect(flat).toMatch(/@media \(max-width: 767\.98px\), \(pointer: coarse\) \{[^@]*\.tk-iconbtn \{[^}]*(min-)?(height|width): 40px/);
+  });
+});

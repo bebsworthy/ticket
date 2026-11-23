@@ -136,8 +136,9 @@ export async function request<T>(
   path: string,
   body?: unknown,
   code?: string | null,
+  init?: Pick<RequestInit, "keepalive">,
 ): Promise<T> {
-  return send(method, projectApiPath(path, code), body);
+  return send(method, projectApiPath(path, code), body, init);
 }
 
 /** `request` for the server's cross-project routes (TCK-st5d): the path
@@ -146,13 +147,19 @@ export function globalRequest<T>(method: string, path: string, body?: unknown): 
   return send(method, path, body);
 }
 
-async function send<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function send<T>(
+  method: string,
+  url: string,
+  body?: unknown,
+  init?: Pick<RequestInit, "keepalive">,
+): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
   let response: Response;
   try {
     response = await fetch(url, {
+      ...init,
       method,
       headers,
       // A string body is ALREADY wire JSON (taskUpdate's merge-patch —

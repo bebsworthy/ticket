@@ -69,6 +69,7 @@ describe("assetKind", () => {
   it("humanSize", () => {
     expect(humanSize(12)).toBe("12 B");
     expect(humanSize(1234)).toBe("1.2 KiB");
+    expect(humanSize(182 * 1024 + 300)).toBe("182 KiB");
     expect(humanSize(5 * 1024 * 1024)).toBe("5.0 MiB");
   });
 });

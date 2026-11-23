@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-sf0w — A new assets panel.** A ticket's assets are a list with a
+  tile per kind, captions and versions. Add files by the button, a drop or a
+  paste: each shows its progress and can be cancelled, a failed one stays with
+  the server's message and Retry, and a name that is taken asks whether to
+  replace or keep both. Captions and names are edited in place, a file can be
+  replaced, its versions listed, and a text file edited in the page with a
+  live preview; a save over someone else's version asks first. Remove takes
+  one click with eight seconds to undo it. The list is fully usable from the
+  keyboard, and on a phone its menus are bottom sheets.
 - **TCK-8n07 — Asset files can be moved, and merged.** Renaming a file in
   a ticket's `assets/` by hand (or an interrupted `asset update --name`) is a
   rename now: id, caption and references stay, and the report says

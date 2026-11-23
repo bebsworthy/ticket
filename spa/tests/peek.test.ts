@@ -50,6 +50,34 @@ describe("createPeek", () => {
     expect(back).toHaveBeenCalledTimes(1);
   });
 
+  it("an open before the close's step back lands pushes after it", () => {
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    const peek = createPeek();
+    peek.show("TCK-0001");
+    peek.close();
+    const push = vi.spyOn(history, "pushState");
+    peek.show("TCK-0002");
+    expect(peek.id).toBe("TCK-0002");
+    expect(push).not.toHaveBeenCalled();
+    // The step back lands on the entry from before the first open.
+    history.replaceState(null, "", "/TCK/q?q=q-a");
+    peek.onPopState();
+    expect(peek.id).toBe("TCK-0002");
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(location.search).toBe("?q=q-a&peek=TCK-0002");
+    peek.close(); // its own push again
+    expect(back).toHaveBeenCalledTimes(2);
+
+    // Opened and closed again inside the window: one step back, no push.
+    peek.show("TCK-0003");
+    peek.close();
+    expect(back).toHaveBeenCalledTimes(2);
+    history.replaceState(null, "", "/TCK/q?q=q-a");
+    peek.onPopState();
+    expect(peek.id).toBeNull();
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
   it("a close without its own push replaces (a cold ?peek= load)", () => {
     navigate("/TCK/q?peek=TCK-0001");
     const back = vi.spyOn(history, "back");

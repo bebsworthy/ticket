@@ -1172,7 +1172,7 @@ describe("the detail page for a soft-deleted ticket (TCK-c04z)", () => {
         throw new Error("the description did not render");
       }
     });
-    for (const testid of ["editor-edit", "title-edit", "copy-brief", "relations-add", "asset-add-input"]) {
+    for (const testid of ["editor-edit", "title-edit", "copy-brief", "relations-add", "asset-add", "asset-add-input", "asset-replace-input"]) {
       expect(has(target, testid), testid).toBe(false);
     }
     expect(target.querySelector("select[data-testid=header-status]")).toBeNull();

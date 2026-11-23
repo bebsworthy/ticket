@@ -77,6 +77,9 @@ export function createPeek(options: PeekOptions = {}): Peek {
   let id = $state<string | null>(new URLSearchParams(location.search).get(param));
   // True while the current history entry is the one this peek pushed.
   let pushed = false;
+  // True from a close's `history.back()` (asynchronous) to its popstate: an
+  // open in between pushes only then, or that step back would undo it.
+  let returning = false;
   let opener: HTMLElement | null = null;
 
   function refocus(): void {
@@ -89,8 +92,11 @@ export function createPeek(options: PeekOptions = {}): Peek {
   function close(): void {
     if (id === null || !canLeave()) return;
     id = null;
-    if (pushed) {
+    if (returning) {
+      // Opened and closed before the step back landed: nothing was pushed.
+    } else if (pushed) {
       pushed = false;
+      returning = true;
       history.back(); // lands on the pre-peek entry (same route: no remount)
     } else {
       history.replaceState(null, "", url(null));
@@ -110,14 +116,23 @@ export function createPeek(options: PeekOptions = {}): Peek {
       if (opening) {
         const active = document.activeElement;
         opener = from ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+        if (returning) return;
         history.pushState(null, "", url(next));
         pushed = true;
-      } else {
+      } else if (!returning) {
         history.replaceState(null, "", url(next));
       }
     },
     close,
     onPopState(): void {
+      if (returning) {
+        returning = false;
+        if (id !== null) {
+          history.pushState(null, "", url(id));
+          pushed = true;
+          return;
+        }
+      }
       pushed = false;
       const was = id;
       id = new URLSearchParams(location.search).get(param);

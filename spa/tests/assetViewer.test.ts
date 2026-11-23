@@ -282,6 +282,24 @@ describe("AssetViewer by kind", () => {
     expect(mermaidMock.themes).toEqual([]);
   });
 
+  it("`text` shows an unsaved edit instead of the bytes: HTML in the same sandbox, under the byte route's CSP", async () => {
+    const show = (asset: AssetRow, text: string): HTMLElement => {
+      cleanup?.();
+      const mounted = mountInto(AssetViewer, { ticketId: ID, asset, assetUrls: urls(asset), scheme: "light" as const, text });
+      cleanup = mounted.destroy;
+      return mounted.target;
+    };
+    const frame = show(row("html"), "<h1>draft</h1>").querySelector("iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.hasAttribute("src")).toBe(false);
+    expect(frame.getAttribute("srcdoc")).toMatch(/^<!doctype html><meta http-equiv="Content-Security-Policy" content="[^"]*default-src 'none'[^"]*">.*<h1>draft<\/h1>/s);
+    const svg = show(row("svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>').querySelector("img.av-img")!;
+    expect(svg.getAttribute("src")).toMatch(/^data:image\/svg\+xml/);
+    const md = show(row("markdown"), "# Draft");
+    await settled(() => expect(md.querySelector("h1")?.textContent).toBe("Draft"));
+    expect(fetches).toEqual([]);
+  });
+
   it("view=source shows html/svg/markdown/mermaid as code", async () => {
     for (const kind of ["html", "svg", "markdown", "mermaid"] as const) {
       const asset = row(kind);
@@ -315,13 +333,14 @@ describe("AssetViewerDialog", () => {
 
   const q = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
 
-  it("the header: filename, caption, kind, size, n of N, open and download", () => {
+  it("the header: kind badge, filename, size · age · id, open and download; the footer: caption, n of N", () => {
     dialog(0);
     expect(q("asset-viewer-title")?.textContent).toBe("file-image.png");
     const meta = q("asset-viewer-meta")?.textContent?.replace(/\s+/g, " ");
-    expect(meta).toContain("the bug");
-    expect(meta).toContain("Image");
-    expect(meta).toContain("100 B");
+    expect(meta).toMatch(/100 B · added .+ · a-image/);
+    expect(document.querySelector(".av-badge")?.getAttribute("title")).toBe("Image");
+    expect(q("asset-viewer-version")).toBeNull(); // a v1 has no chip
+    expect(q("asset-viewer-caption")?.textContent?.trim()).toBe("the bug");
     expect(q("asset-viewer-pos")?.textContent).toBe("1 of 3");
     expect(q("asset-viewer-open")?.getAttribute("href")).toBe(urlOf(assets[0]!));
     expect(q("asset-viewer-open")?.getAttribute("rel")).toContain("noreferrer");
@@ -362,6 +381,39 @@ describe("AssetViewerDialog", () => {
     q("asset-viewer-close")!.click();
     flushSync();
     expect(state.closed).toBe(1);
+  });
+
+  it("a replaced asset shows its version, and when it was replaced", () => {
+    const mounted = mountInto(AssetViewerDialog, {
+      ticketId: ID,
+      assets: [row("html", { version: 3 })],
+      index: 0,
+      assetUrls: urls(...assets),
+      scheme: "light",
+      onClose: () => undefined,
+    });
+    cleanup = mounted.destroy;
+    expect(q("asset-viewer-version")?.textContent).toBe("v3");
+    expect(q("asset-viewer-meta")?.textContent).toContain("replaced");
+  });
+
+  it("renders the host's caption slot in place of the plain caption", async () => {
+    const { createRawSnippet } = await import("svelte");
+    const caption = createRawSnippet((asset: () => AssetRow) => ({
+      render: () => `<span data-testid="host-caption">${asset().id}</span>`,
+    }));
+    const mounted = mountInto(AssetViewerDialog, {
+      ticketId: ID,
+      assets,
+      index: 0,
+      assetUrls: urls(...assets),
+      scheme: "light",
+      onClose: () => undefined,
+      caption,
+    });
+    cleanup = mounted.destroy;
+    expect(q("host-caption")?.textContent).toBe("a-image");
+    expect(q("asset-viewer-caption")).toBeNull();
   });
 
   it("renders the actions snippet with the shown asset", async () => {

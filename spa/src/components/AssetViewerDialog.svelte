@@ -3,8 +3,8 @@
   // hosting AssetViewer for one of a ticket's assets, with ←/→ across the
   // host's list. Hosts load it with `import()` on first open (a lazy
   // chunk). The Detail page owns one instance (its `?asset=<aid>` query);
-  // the assets panel (TCK-sf0w) fills `actions`, markdown embeds
-  // (TCK-xfx1) reuse it as is.
+  // the assets panel (TCK-sf0w) fills `actions` and `caption`, markdown
+  // embeds (TCK-xfx1) reuse it as is.
   //
   // A Bits UI Dialog (as ShortcutHelp): focus trap, Esc and outside-press
   // dismissal. `onClose` is the host's: it restores focus to its opener.
@@ -13,7 +13,9 @@
   import type { Snippet } from "svelte";
   import { assetBytesUrl, assetDownloadUrl } from "../api/assets.ts";
   import type { AssetRow } from "../api/types.ts";
-  import { hasSourceView, humanSize, KIND_META, kindShort } from "../lib/assetKind.ts";
+  import { hasSourceView, humanSize, kindColor, KIND_META, kindShort } from "../lib/assetKind.ts";
+  import { absoluteStamp, ageAgo } from "../lib/questions.ts";
+  import AssetIcon from "./assets/AssetIcon.svelte";
   import AssetViewer from "./AssetViewer.svelte";
 
   let {
@@ -24,6 +26,7 @@
     scheme,
     onClose,
     actions,
+    caption,
   }: {
     ticketId: string;
     /** The ticket's live assets, in the host's order. */
@@ -36,6 +39,8 @@
     onClose: () => void;
     /** Extra header buttons (TCK-sf0w's row actions). */
     actions?: Snippet<[AssetRow]>;
+    /** The footer's caption, in place of the plain text (TCK-sf0w). */
+    caption?: Snippet<[AssetRow]>;
   } = $props();
 
   let dialogEl: HTMLElement | undefined = $state();
@@ -92,12 +97,19 @@
       >
         <div class="av-dialog" data-testid="asset-viewer-dialog" data-asset={asset.id} tabindex="-1" bind:this={dialogEl}>
           <header class="av-head">
-            <span class="av-badge" data-kind={asset.kind} title={KIND_META[asset.kind].label}>{kindShort(asset)}</span>
+            <span class="av-badge" data-kind={asset.kind} style:--kc={kindColor(asset.kind)} title={KIND_META[asset.kind].label}
+              >{kindShort(asset)}</span
+            >
             <div class="av-title">
-              <Dialog.Title class="av-fn" data-testid="asset-viewer-title">{asset.filename}</Dialog.Title>
+              <div class="av-name">
+                <Dialog.Title class="av-fn" data-testid="asset-viewer-title">{asset.filename}</Dialog.Title>
+                {#if asset.version > 1}<span class="av-ver" data-testid="asset-viewer-version">v{asset.version}</span>{/if}
+              </div>
               <p class="av-meta" data-testid="asset-viewer-meta">
-                {#if asset.caption}<span class="av-caption">{asset.caption}</span>{" · "}{/if}{KIND_META[asset.kind].label}
-                · {humanSize(asset.size)} · <span data-testid="asset-viewer-pos">{index + 1} of {assets.length}</span>
+                {humanSize(asset.size)} · <span title={absoluteStamp(asset.updated_at)}
+                  >{asset.version > 1 ? "replaced" : "added"} {ageAgo(asset.version > 1 ? asset.updated_at : asset.created_at)}</span
+                >
+                · {asset.id}
               </p>
             </div>
             <div class="av-tools">
@@ -117,24 +129,28 @@
                   >
                 </div>
               {/if}
+              {#if actions}{@render actions(asset)}{/if}
               <a
-                class="tk-btn tk-btn-ghost tk-btn-sm"
+                class="tk-iconbtn"
+                href={assetDownloadUrl(url)}
+                download={asset.filename}
+                referrerpolicy="no-referrer"
+                aria-label="Download"
+                title="Download"
+                data-testid="asset-viewer-download"><AssetIcon name="down" /></a
+              >
+              <a
+                class="tk-iconbtn"
                 href={url}
                 target="_blank"
                 rel="noopener noreferrer"
                 referrerpolicy="no-referrer"
-                data-testid="asset-viewer-open">Open in new tab</a
+                aria-label="Open in new tab"
+                title="Open in new tab"
+                data-testid="asset-viewer-open"><AssetIcon name="open" /></a
               >
-              <a
-                class="tk-btn tk-btn-ghost tk-btn-sm"
-                href={assetDownloadUrl(url)}
-                download={asset.filename}
-                referrerpolicy="no-referrer"
-                data-testid="asset-viewer-download">Download</a
-              >
-              {#if actions}{@render actions(asset)}{/if}
-              <Dialog.Close class="tk-btn tk-btn-ghost tk-btn-sm av-close" aria-label="Close (Esc)" data-testid="asset-viewer-close"
-                >✕</Dialog.Close
+              <Dialog.Close class="tk-iconbtn" aria-label="Close (Esc)" title="Close (Esc)" data-testid="asset-viewer-close"
+                ><AssetIcon name="x" /></Dialog.Close
               >
             </div>
           </header>
@@ -149,7 +165,7 @@
                 aria-label="Previous asset (←)"
                 data-testid="asset-viewer-prev"
                 disabled={!hasPrev}
-                onclick={() => step(-1)}>‹</button
+                onclick={() => step(-1)}><AssetIcon name="left" /></button
               >
               <button
                 type="button"
@@ -157,10 +173,18 @@
                 aria-label="Next asset (→)"
                 data-testid="asset-viewer-next"
                 disabled={!hasNext}
-                onclick={() => step(1)}>›</button
+                onclick={() => step(1)}><AssetIcon name="right" /></button
               >
             {/if}
           </div>
+          <footer class="av-foot">
+            {#if caption}
+              {@render caption(asset)}
+            {:else}
+              <span class="av-caption" data-testid="asset-viewer-caption">{asset.caption ?? ""}</span>
+            {/if}
+            <span class="av-pos" data-testid="asset-viewer-pos">{index + 1} of {assets.length}</span>
+          </footer>
         </div>
       </Dialog.Content>
     </Dialog.Root>
@@ -198,13 +222,13 @@
     border-bottom: 1px solid var(--tk-border);
     display: flex;
     flex-wrap: wrap;
-    gap: var(--tk-space-1) var(--tk-space-3);
-    padding: var(--tk-space-2) var(--tk-space-2) var(--tk-space-2) var(--tk-space-3);
+    gap: var(--tk-space-1) 10px;
+    padding: 8px 10px 8px 14px;
   }
   .av-badge {
-    background: color-mix(in srgb, var(--tk-accent) 14%, transparent);
+    background: color-mix(in srgb, var(--kc) 14%, transparent);
     border-radius: 4px;
-    color: var(--tk-accent);
+    color: var(--kc);
     flex: none;
     font: 600 10px/1.6 var(--tk-font-mono);
     padding: 0 6px;
@@ -213,7 +237,13 @@
     flex: 1 1 12rem;
     min-width: 0;
   }
-  .av-title :global(.av-fn) {
+  .av-name {
+    align-items: center;
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
+  .av-name :global(.av-fn) {
     font-family: var(--tk-font-mono);
     font-size: var(--tk-font-size);
     font-weight: 600;
@@ -222,20 +252,40 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .av-ver {
+    border: 1px solid var(--tk-border);
+    border-radius: 999px;
+    color: var(--tk-text-muted);
+    flex: none;
+    font: 500 10px/1.5 var(--tk-font-mono);
+    padding: 0 5px;
+  }
   .av-meta {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-xs);
     margin: 0;
     overflow-wrap: anywhere;
   }
+  .av-foot {
+    align-items: center;
+    border-top: 1px solid var(--tk-border);
+    display: flex;
+    font-size: var(--tk-font-size-sm);
+    gap: 10px;
+    padding: 7px 14px;
+  }
   .av-caption {
-    color: var(--tk-text);
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .av-pos {
+    color: var(--tk-text-muted);
+    flex: none;
+    font-size: var(--tk-font-size-xs);
   }
   .av-dialog:focus {
     outline: none;
-  }
-  .av-tools a {
-    text-decoration: none;
   }
   .av-tools {
     align-items: center;
@@ -273,14 +323,12 @@
     background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: 50%;
-    box-shadow: 0 1px 4px rgb(0 0 0 / 25%);
+    box-shadow: var(--tk-shadow-pop);
     color: var(--tk-text);
     cursor: pointer;
     display: grid;
-    font-size: 20px;
     height: 34px;
-    line-height: 1;
-    padding: 0 0 3px;
+    padding: 0;
     place-items: center;
     position: absolute;
     top: 50%;
@@ -296,7 +344,21 @@
   .av-next {
     right: 6px;
   }
+  @media (max-width: 767.98px), (pointer: coarse) {
+    .av-dialog :global(.tk-btn),
+    .av-seg button {
+      min-height: 40px;
+    }
+    .av-nav {
+      height: 40px;
+      width: 40px;
+    }
+  }
   @media (max-width: 48rem) {
+    .av-tools {
+      justify-content: flex-end;
+      margin-left: auto;
+    }
     .anchored :global(.av-overlay) {
       padding: 0;
     }

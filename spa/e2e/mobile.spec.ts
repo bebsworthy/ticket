@@ -18,7 +18,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { nextFrames, useProject } from "./fixture.ts";
 
 test.describe.configure({ mode: "serial" });
@@ -317,6 +317,112 @@ test.describe("mobile markdown media (spawned server, hermetic temp project)", (
       })),
     );
     for (const box of widths) expect(box.right).toBeLessThanOrEqual(box.viewport + 0.5);
+  });
+});
+
+// TCK-sf0w: the assets panel at phone width — no sideways scroll, 40px
+// targets, the ⋯ menu and the versions as bottom sheets.
+test.describe("mobile assets panel (spawned server, hermetic temp project)", () => {
+  const p = useProject("MAP", () => {
+    cli(["task", "new", "Phone assets", "--status", "todo"]); // MAP-0001
+    const long = "a-very-long-file-name-that-does-not-fit-on-a-phone-screen-at-all-2026-final.md";
+    writeFileSync(join(p.dir, long), "# Long\n");
+    writeFileSync(join(p.dir, "wizard.html"), "<!doctype html><h1>Wizard</h1>\n");
+    for (const name of [long, "wizard.html"]) {
+      cli(["task", r("MAP-0001"), "asset", "add", join(p.dir, name), "--caption", "A caption that is rather long for a phone as well"]);
+    }
+  });
+  const { cli, r } = p;
+
+  const overflow = (page: Page) =>
+    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+  /** Every visible control of `scope` is at least 40px in both directions. */
+  async function bigTargets(page: Page, scope: string): Promise<void> {
+    const small = await page.locator(scope).evaluate((root) =>
+      [...root.querySelectorAll<HTMLElement>("button, a, [role=menuitem]")]
+        .map((el) => ({ el, box: el.getBoundingClientRect() }))
+        .filter(({ el, box }) => box.width > 0 && getComputedStyle(el).visibility !== "hidden")
+        .filter(({ box }) => box.width < 40 || box.height < 40)
+        .map(({ el, box }) => `${el.dataset.testid ?? el.textContent}: ${box.width}×${box.height}`),
+    );
+    expect(small).toEqual([]);
+  }
+
+  test("rows, buttons and sheets fit; the sheet's actions work", async ({ page }) => {
+    await page.goto(r(`${p.base}/MAP/t/MAP-0001`));
+    const panel = page.getByTestId("assets-panel");
+    await panel.scrollIntoViewIfNeeded();
+    await expect(panel.getByTestId("asset-list").locator("li")).toHaveCount(2);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await bigTargets(page, '[data-testid="assets-panel"]');
+    await expect(panel.getByTestId("asset-photo")).toBeVisible();
+    await expect(page.getByTestId("asset-photo-input")).toHaveAttribute("accept", "image/*");
+
+    await panel.locator('[data-testid^="asset-more-"]').last().tap();
+    const sheet = page.getByTestId("asset-menu");
+    await expect(sheet).toHaveAttribute("data-sheet");
+    await expect(sheet).toHaveAttribute("role", "menu");
+    const box = (await sheet.boundingBox())!;
+    const viewport = page.viewportSize()!;
+    expect(Math.round(box.x)).toBe(0);
+    expect(Math.round(box.width)).toBe(viewport.width);
+    expect(Math.round(box.y + box.height)).toBe(viewport.height);
+    await bigTargets(page, '[data-testid="asset-menu"]');
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+
+    // The caption has no button of its own here: it is the sheet's.
+    await sheet.getByTestId("asset-menu-caption").tap();
+    await expect(sheet).toHaveCount(0);
+    const input = panel.locator('[data-testid^="asset-caption-input-"]');
+    await expect(input).toBeFocused();
+    await input.fill("Short");
+    await input.press("Enter");
+    await expect(panel.locator('[data-testid^="asset-caption-"]').last()).toHaveText("Short");
+
+    await panel.locator('[data-testid^="asset-more-"]').last().tap();
+    await page.getByTestId("asset-menu-versions").tap();
+    await expect(page.getByTestId("asset-versions")).toHaveAttribute("data-sheet");
+    await expect(page.getByTestId("asset-version-row-1")).toBeVisible();
+    await page.getByTestId("asset-versions-close").tap();
+    await expect(page.getByTestId("asset-versions")).toHaveCount(0);
+
+    // A tap on the row opens the viewer, full screen.
+    await panel.getByTestId("asset-list").locator("li").last().tap();
+    await expect(page.getByTestId("asset-viewer")).toBeVisible();
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await bigTargets(page, '[data-testid="asset-viewer-dialog"]');
+  });
+
+  test("the text editor fits: source over preview, full screen", async ({ page }) => {
+    await page.goto(r(`${p.base}/MAP/t/MAP-0001`));
+    const panel = page.getByTestId("assets-panel");
+    await panel.locator('[data-testid^="asset-more-"]').first().tap();
+    await page.getByTestId("asset-menu-edit").tap();
+    const source = page.getByTestId("asset-editor-text");
+    const preview = page.getByTestId("asset-editor-preview");
+    await expect(preview.locator("h1")).toHaveText("Long");
+    const [top, bottom] = [(await source.boundingBox())!, (await preview.boundingBox())!];
+    expect(bottom.y).toBeGreaterThanOrEqual(top.y + top.height - 1);
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await bigTargets(page, '[data-testid="asset-editor-dialog"]');
+    await source.fill("# Phone edit\n");
+    await page.getByTestId("asset-editor-save").tap();
+    await expect(page.getByTestId("asset-editor-meta")).toContainText("Editing v2");
+  });
+
+  test("the peek drawer: the same rows, no sideways scroll", async ({ page }) => {
+    await page.goto(r(`${p.base}/MAP?peek=MAP-0001`));
+    const panel = page.getByTestId("assets-panel");
+    await expect(panel.getByTestId("asset-list").locator("li")).toHaveCount(2);
+    await panel.scrollIntoViewIfNeeded();
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    const drawer = await panel.evaluate((el) => {
+      const host = el.closest<HTMLElement>(".peek") ?? document.documentElement;
+      return host.scrollWidth - host.clientWidth;
+    });
+    expect(drawer).toBeLessThanOrEqual(0);
+    await bigTargets(page, '[data-testid="assets-panel"]');
   });
 });
 

@@ -47,6 +47,11 @@ export function kindOf(row: Pick<AssetRow, "kind">): AssetKind {
   return row.kind;
 }
 
+/** The kind's tile and badge ink (tokens.css). */
+export function kindColor(kind: AssetKind): string {
+  return `var(--tk-kind-${kind})`;
+}
+
 /** The tile text for `row`: the kind's `short`, or for `other` the
  * upper-cased extension (at most 5 characters; `FILE` without one). */
 export function kindShort(row: Pick<AssetRow, "kind" | "filename">): string {
@@ -81,10 +86,12 @@ export function hasSourceView(kind: AssetKind): boolean {
   return kind === "html" || kind === "svg" || kind === "markdown" || kind === "mermaid";
 }
 
-/** `1234` → `1.2 KiB` (the panel's and the viewer's size text). */
+/** `1234` → `1.2 KiB`, `186000` → `182 KiB` (the panel's and the viewer's
+ * size text). */
 export function humanSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kib = bytes / 1024;
-  if (kib < 1024) return `${kib.toFixed(1)} KiB`;
+  if (kib < 10) return `${kib.toFixed(1)} KiB`;
+  if (Math.round(kib) < 1024) return `${Math.round(kib)} KiB`;
   return `${(kib / 1024).toFixed(1)} MiB`;
 }

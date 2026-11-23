@@ -102,9 +102,11 @@
   import ActorLabel from "../components/ActorLabel.svelte";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
-  import AssetsPanel from "../components/AssetsPanel.svelte";
+  import AssetsPanel from "../components/assets/AssetsPanel.svelte";
+  import AssetActions from "../components/assets/AssetActions.svelte";
+  import AssetCaption from "../components/assets/AssetCaption.svelte";
   import { theme as colorTheme } from "../lib/theme.svelte.ts";
-  import { assetUpload } from "../api/assets.ts";
+  import { removals } from "../lib/assetRemoval.svelte.ts";
   import { assetUrlMap } from "../lib/assetUrls.ts";
   import type { AssetRow } from "../api/types.ts";
   import SimilarPanel from "../components/SimilarPanel.svelte";
@@ -186,28 +188,6 @@
   // TCK-hg07: the same map reaches every markdown surface here — the
   // editor preview, comment bodies and the Q&A text/suggestions.
   const assetUrls = $derived(assetUrlMap(ticketId, projectCode, show.data?.assets));
-
-  // Paste-to-attach: a screenshot on the clipboard uploads to THIS ticket
-  // when the detail view is mounted and the pane is not dirty. Named
-  // files keep their names; unnamed (image clipboard) get a timestamp.
-  async function pasteAttach(event: ClipboardEvent): Promise<void> {
-    if (isDeleted) return;
-    const files = event.clipboardData?.files;
-    if (!files || files.length === 0) return;
-    event.preventDefault();
-    try {
-      for (const file of Array.from(files)) {
-        const name = file.name && file.name !== "image.png"
-          ? file.name
-          : `pasted-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
-        await assetUpload(ticketId, file, name);
-      }
-      invalidate(`/api/tasks/${ticketId}`);
-      toast("pasted file attached");
-    } catch (cause) {
-      toast(`paste attach failed: ${String(cause)}`);
-    }
-  }
 
   // The transitive blocked-by path (TCK-0028): the sidebar's chain line.
   // Keyed under the ticket family so every task/link invalidation (SSE and
@@ -363,12 +343,13 @@
   let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
   let toastSeq = 0;
 
-  function toast(text: string, actions: ToastAction[] = []): void {
+  /** Show a toast for `ms`; the result takes it down early. */
+  function toast(text: string, actions: ToastAction[] = [], ms = actions.length > 0 ? 9000 : 6000): () => void {
     const entry = { id: ++toastSeq, text, actions: actions.slice(0, 2) };
     toasts = [...toasts, entry];
-    setTimeout(() => {
-      toasts = toasts.filter((row) => row.id !== entry.id);
-    }, actions.length > 0 ? 9000 : 6000);
+    const dismiss = (): void => dismissToast(entry.id);
+    setTimeout(dismiss, ms);
+    return dismiss;
   }
 
   function dismissToast(id: number): void {
@@ -601,7 +582,7 @@
 
   // Detail-local floating surfaces own their keys (Esc ladder, `e`).
   const FLOATING =
-    '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"], [data-testid="asset-viewer"]';
+    '[data-testid="relations-picker"], [data-testid="comment-thread"], [data-testid="comment-composer"], [data-testid="asset-viewer"], [data-testid="asset-editor"], [data-testid="asset-menu"], [data-testid="asset-versions"]';
 
   /** TCK-0099: open the edit session on the active document and put the
    * caret in the source (the `e` key and the toolbar's Edit). */
@@ -720,6 +701,7 @@
 
   $effect(() => {
     router.setLeaveGuard(() => {
+      if (assetEditorDirty && !confirm("This asset has unsaved edits — leave and lose them?")) return false;
       if (!panes.desc.dirty && !panes.spec.dirty) return true;
       return confirm("This ticket has unsaved edits — leave? (kept as a draft)");
     });
@@ -936,20 +918,33 @@
   // asset is local state. The dialog is a lazy chunk, loaded on first open.
   const assetPeek = createPeek({ param: "asset", guard: false, restoreFocus: true });
   let localAsset = $state<string | null>(null);
+  let localOpener: HTMLElement | null = null;
   const openAssetId = $derived(embedded ? localAsset : assetPeek.id);
-  const liveAssets = $derived((show.data?.assets ?? []) as AssetRow[]);
+  const assets = $derived((show.data?.assets ?? []) as AssetRow[]);
+  const liveAssets = $derived(assets.filter((row) => !removals.has(projectCode, ticketId, row.id)));
   const assetIndex = $derived(openAssetId === null ? -1 : liveAssets.findIndex((row) => row.id === openAssetId));
+  /** The panel: the viewer's header acts through it (TCK-sf0w). */
+  let assetsPanel = $state<ReturnType<typeof AssetsPanel>>();
+  let assetEditorDirty = $state(false);
   let AssetViewerDialog = $state<typeof import("../components/AssetViewerDialog.svelte").default | null>(null);
 
   /** Open the viewer on `aid` (the panel's rows; TCK-xfx1's embeds). */
   function openAsset(aid: string): void {
-    if (embedded) localAsset = aid;
-    else assetPeek.show(aid);
+    if (!embedded) {
+      assetPeek.show(aid);
+      return;
+    }
+    if (localAsset === null) localOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    localAsset = aid;
   }
 
   function closeAsset(): void {
-    if (embedded) localAsset = null;
-    else assetPeek.close();
+    if (!embedded) {
+      assetPeek.close();
+      return;
+    }
+    localAsset = null;
+    if (localOpener?.isConnected) localOpener.focus({ preventScroll: true });
   }
 
   $effect(() => {
@@ -1239,7 +1234,6 @@
     assetPeek.onPopState();
   }}
   onbeforeunload={onBeforeUnload}
-  onpaste={pasteAttach}
 />
 
 <section class="detail" class:peek={embedded} data-testid="detail" data-deleted={isDeleted ? "" : undefined}>
@@ -2009,16 +2003,18 @@
           readonly={isDeleted}
         />
 
-        <!-- TCK-0088: the assets panel — upload (button/drop), copy-
-             markdown for the canonical relative reference, inline caption
-             edit, hand-rolled lightbox. Mutations invalidate the ticket
-             family; the SSE `asset` kind does the same for CLI writes. -->
+        <!-- TCK-sf0w (TCK-0088): the assets. Mutations invalidate the
+             ticket family; the SSE `asset` kind does the same for CLI
+             writes. -->
         <AssetsPanel
           id={ticketId}
-          assets={(show.data.assets ?? []) as AssetRow[]}
+          code={projectCode}
+          {assets}
           onToast={toast}
           readonly={isDeleted}
           onOpen={openAsset}
+          bind:editorDirty={assetEditorDirty}
+          bind:this={assetsPanel}
         />
 
         <!-- TCK-0060: the similar-tickets panel — fetched on mount through
@@ -2132,7 +2128,24 @@
     {assetUrls}
     scheme={colorTheme.applied}
     onClose={closeAsset}
-  />
+  >
+    {#snippet actions(asset)}
+      <AssetActions
+        {asset}
+        {ticketId}
+        code={projectCode}
+        readonly={isDeleted}
+        onAction={(action) => assetsPanel?.act(action, asset)}
+      />
+    {/snippet}
+    {#snippet caption(asset)}
+      {#if isDeleted}
+        <span class="viewer-caption">{asset.caption ?? ""}</span>
+      {:else}
+        <AssetCaption {asset} {ticketId} code={projectCode} />
+      {/if}
+    {/snippet}
+  </AssetViewerDialog>
 {/if}
 
 <style>
@@ -2950,7 +2963,7 @@
     gap: var(--tk-space-2);
     position: fixed;
     right: calc(var(--tk-space-4) + env(safe-area-inset-right, 0px));
-    z-index: 200;
+    z-index: 450; /* over the asset viewer and editor: their actions toast */
   }
   .toast {
     background: var(--tk-text);
@@ -2970,6 +2983,12 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--tk-space-2);
+    min-width: min(20rem, calc(100vw - 2 * var(--tk-space-4)));
+  }
+  .viewer-caption {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .toast-text {
     flex: 1 1 14rem;

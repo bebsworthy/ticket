@@ -3,9 +3,9 @@ id: TCK-sf0w
 
 title: 'Assets panel redesign — list, add (drop/paste/pick), caption, rename, replace, remove'
 
-status: backlog
-closed:
-status_changed: 2026-11-16T18:51:44Z
+status: done
+closed: 2026-11-23T23:10:41Z
+status_changed: 2026-11-23T23:10:41Z
 
 theme: web-ui
 
@@ -19,7 +19,9 @@ related: []
 
 parent: TCK-2fpe
 
-rank: 6029312
+rank:
+
+assignee: claude-orchestrator
 ---
 
 # Description

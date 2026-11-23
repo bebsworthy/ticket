@@ -52,6 +52,18 @@
      theme: the fill is already light enough to be its own ink. */
   --tk-status-doing-ink: #975200;
 
+  /* TCK-sf0w: asset kinds — tile and badge ink, on the surface and on its
+     own 12% tint of it (>= 3:1, tests/tokens.test.ts). */
+  --tk-kind-image: #8250df;
+  --tk-kind-svg: #1a7f37;
+  --tk-kind-html: #bc4c00;
+  --tk-kind-markdown: #0969da;
+  --tk-kind-mermaid: #bf3989;
+  --tk-kind-json: #9a6700;
+  --tk-kind-pdf: #cf222e;
+  --tk-kind-text: #57606a;
+  --tk-kind-other: #6e7781;
+
   /* spacing / radius */
   --tk-space-1: 4px;
   --tk-space-2: 8px;
@@ -230,6 +242,78 @@ body {
   padding: 0 var(--tk-space-2);
 }
 
+/* TCK-sf0w: a square icon-only button (its name rides `aria-label`), a key
+   cap, and the bottom sheet a menu or popover becomes on a phone. */
+.tk-iconbtn {
+  align-items: center;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--tk-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  height: 26px;
+  justify-content: center;
+  padding: 0;
+  text-decoration: none;
+  width: 26px;
+}
+.tk-iconbtn:hover {
+  background: color-mix(in srgb, var(--tk-text) 8%, transparent);
+  color: var(--tk-text);
+}
+.tk-iconbtn[aria-expanded="true"] {
+  background: var(--tk-surface);
+  border-color: var(--tk-border);
+  color: var(--tk-text);
+}
+.tk-kbd {
+  background: var(--tk-surface);
+  border: 1px solid var(--tk-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--tk-text);
+  font: 10px/1.6 var(--tk-font-mono);
+  padding: 0 4px;
+}
+.tk-sheet {
+  background: var(--tk-surface-raised);
+  border-radius: 16px 16px 0 0;
+  bottom: 0;
+  box-shadow: 0 -8px 30px rgb(0 0 0 / 25%);
+  box-sizing: border-box;
+  left: 0;
+  max-height: 85vh;
+  overflow-y: auto;
+  padding: var(--tk-space-2) var(--tk-space-2) calc(20px + env(safe-area-inset-bottom, 0px));
+  position: fixed;
+  right: 0;
+  z-index: 420;
+}
+.tk-sheet::before {
+  background: var(--tk-border);
+  border-radius: 2px;
+  content: "";
+  display: block;
+  height: 4px;
+  margin: 2px auto 8px;
+  width: 36px;
+}
+.tk-sheet-scrim {
+  background: rgb(0 0 0 / 35%);
+  inset: 0;
+  pointer-events: auto;
+  position: fixed;
+  z-index: 419;
+}
+@media (max-width: 767.98px), (pointer: coarse) {
+  .tk-iconbtn {
+    height: 40px;
+    width: 40px;
+  }
+}
+
 /*
  * TCK-0101: the heading hierarchy — three levels, defined once.
  *
@@ -340,4 +424,14 @@ body {
   /* TCK-0101: the light fill clears AA as text here (7.32:1 on the
      surface, >= 4.75:1 on an 18% tint over the raised surface). */
   --tk-status-doing-ink: var(--tk-status-doing);
+
+  --tk-kind-image: #b083f0;
+  --tk-kind-svg: #57ab5a;
+  --tk-kind-html: #f0883e;
+  --tk-kind-markdown: #539bf5;
+  --tk-kind-mermaid: #e275ad;
+  --tk-kind-json: #d4a72c;
+  --tk-kind-pdf: #f47067;
+  --tk-kind-text: #97a1ac;
+  --tk-kind-other: #8b949e;
 }

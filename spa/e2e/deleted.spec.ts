@@ -5,6 +5,8 @@
 // watcher's synthesized `deleted`/`restored` task events), and the board
 // keeps a tombstone off its columns.
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { useProject, settle, trackWrites } from "./fixture.ts";
 import { card, sseProbe } from "./helpers.ts";
@@ -25,6 +27,9 @@ test.describe("a soft-deleted ticket's detail page", () => {
       input: '{"question":"Keep this one?","suggestions":[{"text":"yes"},{"text":"no"}]}',
     });
     cli(["task", r("DEL-0001"), "link", "add", "related", r("DEL-0004")]);
+    cli(["task", "new", "Assets kept", "--status", "todo"]); // DEL-0005
+    writeFileSync(join(p.dir, "notes.md"), "# Kept notes\n");
+    cli(["task", r("DEL-0005"), "asset", "add", join(p.dir, "notes.md"), "--caption", "The notes"]);
   });
   const { cli, r } = p;
 
@@ -101,6 +106,41 @@ test.describe("a soft-deleted ticket's detail page", () => {
       probe.close();
     }
     expect(loads).toBe(0);
+  });
+
+  test("the assets still read: open, copy, versions, download; nothing adds, edits or removes (TCK-sf0w)", async ({ page }) => {
+    cli(["task", r("DEL-0005"), "delete"]);
+    const writes = trackWrites(page);
+    await page.goto(r(`${p.base}/DEL/t/DEL-0005`));
+    const panel = page.getByTestId("assets-panel");
+    await expect(panel).toContainText("notes.md");
+    await expect(panel).toContainText("The notes");
+    for (const testid of ["asset-add", "asset-add-input", "asset-replace-input", "asset-choose"]) {
+      await expect(page.getByTestId(testid)).toHaveCount(0);
+    }
+    const open = panel.locator('[data-testid^="asset-open-"]');
+    await open.focus();
+    for (const key of ["Delete", "F2"]) await page.keyboard.press(key);
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(["x"], "x.png", { type: "image/png" }));
+      document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      document
+        .querySelector('[data-testid="assets-panel"]')!
+        .dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+    });
+    await open.focus();
+    await page.keyboard.press(".");
+    await expect(page.getByRole("menuitem")).toHaveText([/^Open/, /^Copy reference/, "Versions (1)", "Download"]);
+    await page.keyboard.press("Escape");
+    await open.click();
+    const viewer = page.getByTestId("asset-viewer");
+    await expect(viewer.locator("h1")).toHaveText("Kept notes");
+    await expect(viewer.getByTestId("asset-viewer-edit")).toHaveCount(0);
+    await expect(viewer.getByTestId("asset-viewer-replace")).toHaveCount(0);
+    await expect(viewer.getByTestId("asset-viewer-edit-caption")).toHaveCount(0);
+    await settle(page);
+    expect(writes()).toEqual([]);
   });
 
   test("the board does not list a deleted ticket", async ({ page }) => {

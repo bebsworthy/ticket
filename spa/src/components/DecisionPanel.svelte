@@ -397,8 +397,9 @@
 
   function onWindowKeydown(event: KeyboardEvent): void {
     if (!keys || event.defaultPrevented) return;
-    // TCK-srfk: keys typed inside the ticket drawer are the drawer's.
-    if ((event.target as Element | null)?.closest?.(".peek")) return;
+    // TCK-srfk: keys typed inside the ticket drawer are the drawer's; so are
+    // a surface's with shortcuts of its own (TCK-sf0w, lib/ownKeys.ts).
+    if ((event.target as Element | null)?.closest?.(".peek, [data-own-keys]")) return;
     const state = keyState(event);
     if (state.typing) return; // the box's own handler
     act(event, decisionKey(event.key, state));

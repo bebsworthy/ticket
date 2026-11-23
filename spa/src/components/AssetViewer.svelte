@@ -15,6 +15,9 @@
   //
   // Text-backed kinds stream through `fetchAssetText` with the limits in
   // lib/assetText.ts; a failed fetch or binary bytes show the file card.
+  // The text editor (TCK-sf0w) passes its unsaved `text` instead: nothing is
+  // fetched, HTML goes into the frame as `srcdoc` under the byte route's CSP
+  // and SVG into the <img> as a data URL.
   import { MediaQuery } from "svelte/reactivity";
   import { assetBytesUrl, assetDownloadUrl } from "../api/assets.ts";
   import type { AssetRow } from "../api/types.ts";
@@ -30,6 +33,7 @@
     type AssetText,
   } from "../lib/assetText.ts";
   import { diagramDataUrl, renderDiagram, type Rendered } from "../lib/markdown/mermaid.ts";
+  import AssetIcon from "./assets/AssetIcon.svelte";
   import MarkdownView from "./MarkdownView.svelte";
 
   let {
@@ -38,6 +42,7 @@
     assetUrls,
     scheme,
     view = "rendered",
+    text: given,
   }: {
     ticketId: string;
     asset: AssetRow;
@@ -47,6 +52,8 @@
     scheme: "light" | "dark";
     /** `source` shows html/svg/markdown/mermaid as code. */
     view?: "rendered" | "source";
+    /** Show this in place of the asset's bytes (an unsaved edit). */
+    text?: string;
   } = $props();
 
   type Mode = "image" | "svg" | "html" | "pdf" | "card" | "markdown" | "mermaid" | "json" | "code";
@@ -82,7 +89,7 @@
   $effect(() => {
     const target = url;
     const limit = fetchLimit;
-    if (limit === 0) {
+    if (limit === 0 || given !== undefined) {
       loaded = null;
       return;
     }
@@ -99,7 +106,7 @@
     return () => pass.abort();
   });
 
-  const text = $derived(loaded?.status === "ok" && !loaded.binary ? loaded.text : null);
+  const text = $derived(given ?? (loaded?.status === "ok" && !loaded.binary ? loaded.text : null));
   const truncated = $derived(loaded?.status === "ok" && loaded.truncated);
   /** A failed fetch or binary bytes: the file card. */
   const unreadable = $derived(loaded?.status === "error" || (loaded?.status === "ok" && loaded.binary));
@@ -135,6 +142,14 @@
   // PDF on a touch device: buttons (jsdom ships no matchMedia).
   const coarseQuery = typeof matchMedia === "function" ? new MediaQuery("(pointer: coarse)", false) : null;
   const coarse = $derived(coarseQuery?.current ?? false);
+
+  // The byte route's CSP for a document (the Rust ASSET_CSP_DOCUMENT; the
+  // frame's own `sandbox` covers the rest): no remote loads. Ahead of the
+  // text, so nothing in it loads first; the doctype keeps standards mode.
+  function previewDocument(source: string): string {
+    const csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+    return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${csp}">${source}`;
+  }
 
   let zoomed = $state(false);
   $effect(() => {
@@ -177,16 +192,17 @@
     </div>
   {:else if mode === "svg"}
     <div class="av-scroll av-checker">
-      <img class="av-img av-svg" src={url} alt={asset.caption ?? asset.filename} referrerpolicy="no-referrer" />
+      <img class="av-img av-svg" src={given === undefined ? url : diagramDataUrl(given)} alt={asset.caption ?? asset.filename} referrerpolicy="no-referrer" />
     </div>
   {:else if mode === "html"}
     <p class="av-sandbox" data-testid="av-sandbox-note">
-      Sandboxed preview — scripts, forms and same-origin access are off.
+      <AssetIcon name="lock" />Sandboxed preview — scripts, forms and same-origin access are off.
     </p>
     <iframe
       class="av-frame av-html"
       sandbox=""
-      src={url}
+      src={given === undefined ? url : undefined}
+      srcdoc={given === undefined ? undefined : previewDocument(given)}
       referrerpolicy="no-referrer"
       loading="lazy"
       title={asset.filename}
@@ -299,12 +315,15 @@
     width: 100%;
   }
   .av-sandbox {
+    align-items: center;
     background: color-mix(in srgb, var(--tk-status-doing) 10%, transparent);
     border-bottom: 1px solid var(--tk-border);
     color: var(--tk-text-muted);
+    display: flex;
     font-size: var(--tk-font-size-xs);
+    gap: 6px;
     margin: 0;
-    padding: var(--tk-space-1) var(--tk-space-3);
+    padding: 5px 14px;
   }
   .av-doc {
     flex: 1;

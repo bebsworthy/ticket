@@ -299,6 +299,20 @@ discover a new gotcha, add it here under its area.
   all of the process's POSIX locks on it. `fs::metadata` is fine.
 - When a view is stale because the server announced nothing, extend the
   server's watcher fingerprints rather than adding client polling.
+- A surface with single-key shortcuts of its own carries `data-own-keys` and
+  `onkeydown={ownKeys}` (`lib/ownKeys.ts`); a page-wide capture handler must
+  skip `[data-own-keys]`.
+- A menu, popover or sheet opened from the detail sidebar is portalled: the
+  sidebar is a sticky scroller (it clips and stacks), and `.decide-page` is a
+  size container, which makes `position: fixed` relative to it.
+- A Bits menu trigger opens on a touch's `pointerup`; the tap's `click` then
+  hits whatever opened under the finger. A bottom sheet opens on the `click`
+  (`AssetMenu.svelte`). Only Playwright's `tap()` shows it, never `click()`.
+- `history.back()` is asynchronous: a `pushState` before its `popstate` is
+  undone by it. A step that can follow a close waits (`lib/peek.svelte.ts`).
+- A deferred write (an undo window) lives at module level, keyed
+  `projectKey` + id, hides by that key, and is sent with `keepalive` on
+  `pagehide` and when its owner goes.
 - Copy is sentence case; buttons use `.tk-btn` plus one variant
   (`tokens.test.ts` pins the rules).
 - Playwright serves its own hermetic world on port 7879 and never reuses a

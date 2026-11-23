@@ -108,7 +108,7 @@ test.describe("embedded SPA: the lazy asset viewer chunk", () => {
       }
     });
     await page.goto(r(`${p.base}/EMV/t/EMV-0001`));
-    await expect(page.getByTestId("asset-grid")).toBeVisible();
+    await expect(page.getByTestId("asset-list")).toBeVisible();
     expect(chunks.some((chunk) => /AssetViewerDialog-[0-9a-f]{12}\.js$/.test(chunk.url))).toBe(false);
     await page.locator('[data-testid^="asset-open-"]').first().click();
     await expect(page.getByTestId("asset-viewer").locator("h1")).toHaveText("Lazy viewer");

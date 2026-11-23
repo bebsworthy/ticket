@@ -65,6 +65,9 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
   const body = (page: Page) => viewer(page).getByTestId("asset-viewer-body");
 
   async function openRow(page: Page, id: string): Promise<void> {
+    const rest = page.getByTestId("asset-show-all"); // the list collapses past eight
+    await expect(page.getByTestId("asset-list")).toBeVisible();
+    if ((await rest.count()) > 0 && (await rest.getAttribute("aria-expanded")) === "false") await rest.click();
     await page.getByTestId(`asset-open-${id}`).click();
     await expect(page.getByTestId("asset-viewer-dialog")).toHaveAttribute("data-asset", id);
   }
@@ -77,7 +80,7 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
       if (referer !== undefined) referers.push(`${request.url()} ← ${referer}`);
     });
     await page.goto(r(`${p.base}/AVW/t/AVW-0001`));
-    await expect(page.getByTestId("asset-grid")).toBeVisible();
+    await expect(page.getByTestId("asset-list")).toBeVisible();
     const all = await rows("AVW-0001");
     expect(all.map((row) => row.kind).sort()).toEqual(
       ["html", "image", "json", "markdown", "mermaid", "other", "pdf", "svg", "text"],
@@ -188,7 +191,7 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
 
     // An unknown (or legacy-shaped) id is ignored.
     await page.goto(r(`${p.base}/AVW/t/AVW-0001?asset=a-nosuch1`));
-    await expect(page.getByTestId("asset-grid")).toBeVisible();
+    await expect(page.getByTestId("asset-list")).toBeVisible();
     await settle(page);
     await expect(viewer(page)).toHaveCount(0);
   });
