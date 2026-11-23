@@ -3,9 +3,9 @@ id: TCK-ecm6
 
 title: 'Plan view: blocker lists overflow waiting cards; show only blockers outside the plan order'
 
-status: doing
-closed:
-status_changed: 2026-11-23T09:30:42Z
+status: done
+closed: 2026-11-23T10:20:49Z
+status_changed: 2026-11-23T10:20:49Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-6bqf]
 
 parent:
 
-rank: 131072
+rank:
 
 assignee: agent-plan-blockers
 ---
