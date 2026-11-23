@@ -4,9 +4,9 @@ was: TCK-0127
 
 title: Multi-user and multi-agent collaboration
 
-status: doing
-closed:
-status_changed: 2026-11-13T20:04:18Z
+status: done
+closed: 2026-11-23T09:01:27Z
+status_changed: 2026-11-23T09:01:27Z
 
 theme: mirror-sync
 
@@ -20,7 +20,7 @@ related: [TCK-mawc]
 
 parent:
 
-rank: 131072
+rank:
 ---
 
 # Description

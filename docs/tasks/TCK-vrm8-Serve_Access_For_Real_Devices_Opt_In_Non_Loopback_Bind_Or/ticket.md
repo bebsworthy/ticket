@@ -16,7 +16,7 @@ created: 2026-08-29T12:44:53Z
 
 blocks: []
 
-related: []
+related: [TCK-s46e, TCK-s5yr]
 
 parent:
 
