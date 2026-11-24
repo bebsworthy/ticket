@@ -446,19 +446,6 @@ describe("the question page (/:code/q/:qid)", () => {
     expect(location.pathname).toBe("/TCK/q/q-three");
   });
 
-  it("Esc closing the phone menu is consumed — the page stays", async () => {
-    await open("/TCK/q/q-one");
-    await settled(() => expect(doc()).not.toBeNull());
-    (document.querySelector('[data-testid="nav-menu"]') as HTMLButtonElement).click();
-    flushSync();
-    expect(document.querySelector('[data-testid="shell-menu"]')?.classList.contains("open")).toBe(true);
-    expect(press("Escape").defaultPrevented).toBe(true);
-    expect(document.querySelector('[data-testid="shell-menu"]')?.classList.contains("open")).toBe(false);
-    expect(location.pathname).toBe("/TCK/q/q-one");
-    press("Escape");
-    expect(location.pathname).toBe("/TCK/q");
-  });
-
   // --- the ticket drawer (TCK-srfk) ---
 
   it("o opens the ticket drawer (?peek=), opened from the question; the panel stays; Esc returns, then leaves", async () => {

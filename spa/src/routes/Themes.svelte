@@ -29,6 +29,7 @@
   import { themeSlugPreview, deriveThemeSlug, SLUG_MAX } from "../lib/themeSlug.ts";
   import { THEME_PRESETS, assignColors, isHexColor, isPreset, leastUsedPreset } from "../lib/themeColors.ts";
   import { lastLane } from "../lib/lastView.ts";
+  import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
 
   let { code }: { code: string } = $props();
@@ -276,7 +277,7 @@
   }
 </script>
 
-<section class="themes" data-testid="themes">
+<section class="themes" class:wide={!layout.underRem(64)} data-testid="themes">
   <h1 class="tk-page-title">{code} themes</h1>
 
   {#snippet themeRow(row: ThemeRow, unused: boolean)}
@@ -764,21 +765,19 @@
     width: 1%; /* shrink-to-fit: the identity column takes the slack */
   }
   /* TCK-0100: the table and the create form side by side on wide
-     screens; stacked (form below) under 64rem. */
+     pages; stacked (form below) under 64rem. */
   .layout {
     align-items: start;
     display: grid;
     gap: var(--tk-space-5);
     grid-template-columns: minmax(0, 1fr);
   }
-  @media (min-width: 64rem) {
-    .layout {
-      grid-template-columns: minmax(0, 1fr) 24rem;
-    }
-    .create {
-      position: sticky;
-      top: var(--tk-space-4);
-    }
+  .wide .layout {
+    grid-template-columns: minmax(0, 1fr) 24rem;
+  }
+  .wide .create {
+    position: sticky;
+    top: var(--tk-space-4);
   }
   .tablecol {
     display: flex;

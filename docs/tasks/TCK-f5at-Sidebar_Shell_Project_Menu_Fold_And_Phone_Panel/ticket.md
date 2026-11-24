@@ -3,9 +3,9 @@ id: TCK-f5at
 
 title: 'Sidebar shell: project menu, fold and phone panel'
 
-status: todo
-closed:
-status_changed: 2026-11-24T03:33:56Z
+status: done
+closed: 2026-11-24T04:53:15Z
+status_changed: 2026-11-24T04:53:15Z
 
 theme: web-ui
 
@@ -19,7 +19,9 @@ related: []
 
 parent: TCK-a1hx
 
-rank: 196608
+rank:
+
+assignee: agent:claude for Boyd
 ---
 
 # Description

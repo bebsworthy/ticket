@@ -25,7 +25,7 @@
 import { join } from "node:path";
 import { expect, test, type Request } from "@playwright/test";
 import { settle, useProject } from "./fixture.ts";
-import { card, column, sseProbe } from "./helpers.ts";
+import { card, column, expectProject, sseProbe, switchProject } from "./helpers.ts";
 
 /** The feed retries after 3 s (events/feed.svelte.ts): room for a retry
  * that lands just after a slow restart, on a loaded machine. */
@@ -136,7 +136,7 @@ test.describe("resilience (spawned server, hermetic temp project)", () => {
   test("unknown-id deep link: detail-error inside an intact shell", async ({ page }) => {
     await page.goto(`${p.base}/RES/t/RES-zzzz`);
     await expect(page.getByTestId("detail-error")).toBeVisible();
-    await expect(page.getByTestId("project-switcher")).toHaveValue("RES");
+    await expectProject(page, "RES");
     await expect(page.getByTestId("nav-board")).toBeVisible();
     await page.getByTestId("nav-board").click();
     await expect(card(page, r("RES-0001"))).toBeVisible();
@@ -169,7 +169,7 @@ test.describe("resilience (spawned server, hermetic temp project)", () => {
     await expect(card(page, r("RES-0001"))).toBeVisible();
     await expect.poll(() => live("RES")).toBe(1);
 
-    await page.getByTestId("project-switcher").selectOption("RSB");
+    await switchProject(page, "RSB");
     await expect(page).toHaveURL(`${p.base}/RSB/board`);
     await expect(card(page, r("RSB-0001"))).toBeVisible();
     await expect.poll(() => live("RES")).toBe(0);

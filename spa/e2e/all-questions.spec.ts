@@ -10,6 +10,7 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, write
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { settle, trackWrites, useProject, type Project } from "./fixture.ts";
+import { expectProject, switchProject } from "./helpers.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -112,7 +113,7 @@ test.describe("cross-project inbox (server with no boot project, three projects)
     await broken.locator("summary").click();
     await expect(broken.locator("p")).toBeVisible();
     // The shell has no project here.
-    await expect(page.getByTestId("project-switcher")).toHaveValue("q");
+    await expect(page.getByTestId("project-switcher")).toContainText("All questions");
     await expect(page.getByTestId("nav-board")).toHaveCount(0);
   });
 
@@ -126,7 +127,7 @@ test.describe("cross-project inbox (server with no boot project, three projects)
     page.on("requestfailed", (request) => closed.push(new URL(request.url()).pathname));
     await openInbox(page, p);
     expect(streams).toEqual(["/api/events"]);
-    await page.getByTestId("project-switcher").selectOption("BET");
+    await switchProject(page, "BET");
     await expect(page.getByTestId("board")).toBeVisible();
     await expect.poll(() => closed).toContain("/api/events");
     expect(streams).toEqual(["/api/events", "/api/projects/BET/events"]);
@@ -285,7 +286,7 @@ test.describe("cross-project inbox (server with no boot project, three projects)
     await page.keyboard.press("j");
     await page.keyboard.press("o");
     await expect(page).toHaveURL(new RegExp(`/${project}/t/${project}-`));
-    await expect(page.getByTestId("project-switcher")).toHaveValue(project);
+    await expectProject(page, project);
     await page.goBack();
     await expect(page.getByTestId("questions-inbox")).toHaveAttribute("data-scope", "all");
   });
@@ -298,9 +299,9 @@ test.describe("cross-project inbox (server with no boot project, three projects)
     await expect(page).toHaveURL(/\/q$/);
     await expect(page.getByTestId("inbox-row")).toHaveCount(2);
 
-    await page.getByTestId("project-switcher").selectOption("ALP");
+    await switchProject(page, "ALP");
     await expect(page.getByTestId("board")).toBeVisible();
-    await page.getByTestId("project-switcher").selectOption({ label: "All questions" });
+    await switchProject(page, { all: true });
     await expect(page).toHaveURL(/\/q$/);
     await expect(page.getByTestId("inbox-row")).toHaveCount(2);
 

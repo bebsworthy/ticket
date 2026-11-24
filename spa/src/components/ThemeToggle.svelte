@@ -1,89 +1,54 @@
 <script lang="ts">
-  // ThemeToggle (P4, TCK-0036; tri-state since TCK-0100): a three-way
-  // segmented choice — System / Light / Dark — instead of a button that
-  // showed the CURRENT mode (so a click's effect was a guess). The state,
-  // storage, and the live OS following live in lib/theme.svelte.ts
-  // (lifted there in TCK-0055 so the palette's theme commands drive the
-  // SAME switch) — this control is one view of it. Radio semantics: the
-  // pressed segment is the active mode; arrows move between segments.
+  // ThemeToggle (P4, TCK-0036; tri-state since TCK-0100; a button with a
+  // small menu since TCK-f5at) — the color theme: System / Light / Dark.
+  // The state, storage, and the live OS following live in
+  // lib/theme.svelte.ts (lifted there in TCK-0055 so the palette's theme
+  // commands drive the SAME switch) — this control is one view of it.
+  import { DropdownMenu } from "bits-ui";
+  import { ownKeys } from "../lib/ownKeys.ts";
   import { THEME_MODES, setThemeMode, theme, type ThemeMode } from "../lib/theme.svelte.ts";
+  import Icon from "./Icon.svelte";
 
-  const GLYPH: Record<ThemeMode, string> = { system: "◐", light: "☀", dark: "☾" };
   const LABEL: Record<ThemeMode, string> = {
-    system: "System theme (follows the OS)",
-    light: "Light theme",
-    dark: "Dark theme",
+    system: "System",
+    light: "Light",
+    dark: "Dark",
   };
-
-  function onKeydown(event: KeyboardEvent): void {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    event.preventDefault();
-    const index = THEME_MODES.indexOf(theme.mode);
-    const delta = event.key === "ArrowRight" ? 1 : -1;
-    const next = THEME_MODES[(index + delta + THEME_MODES.length) % THEME_MODES.length]!;
-    setThemeMode(next);
-    (event.currentTarget as HTMLElement)
-      .querySelector<HTMLButtonElement>(`[data-mode="${next}"]`)
-      ?.focus();
-  }
+  const name = $derived(`Color theme: ${LABEL[theme.mode]}`);
 </script>
 
-<div
-  class="theme-toggle"
-  role="radiogroup"
-  aria-label="Theme"
-  tabindex="-1"
-  data-testid="theme-toggle"
-  data-mode={theme.mode}
-  onkeydown={onKeydown}
->
-  {#each THEME_MODES as mode (mode)}
-    <button
-      type="button"
-      role="radio"
-      class="seg"
-      class:on={theme.mode === mode}
-      aria-checked={theme.mode === mode}
-      aria-label={LABEL[mode]}
-      title={LABEL[mode]}
-      tabindex={theme.mode === mode ? 0 : -1}
-      data-mode={mode}
-      data-testid={`theme-mode-${mode}`}
-      onclick={() => setThemeMode(mode)}
+<DropdownMenu.Root>
+  <DropdownMenu.Trigger
+    type="button"
+    class="tk-iconbtn"
+    aria-label={name}
+    title={name}
+    data-testid="theme-toggle"
+    data-mode={theme.mode}
+  >
+    <Icon name="color" />
+  </DropdownMenu.Trigger>
+  <DropdownMenu.Portal>
+    <DropdownMenu.Content
+      class="tk-menu"
+      side="top"
+      align="start"
+      sideOffset={4}
+      collisionPadding={8}
+      strategy="fixed"
+      preventScroll={false}
+      loop
+      data-own-keys
+      data-testid="theme-menu"
+      onkeydown={ownKeys}
     >
-      <span aria-hidden="true">{GLYPH[mode]}</span>
-    </button>
-  {/each}
-</div>
-
-<style>
-  .theme-toggle {
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    display: inline-flex;
-    overflow: hidden;
-  }
-  .seg {
-    background: none;
-    border: none;
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    line-height: 1.4;
-    padding: 2px 7px;
-  }
-  .seg + .seg {
-    border-left: 1px solid var(--tk-border);
-  }
-  .seg:hover {
-    color: var(--tk-text);
-  }
-  .seg.on {
-    background: color-mix(in srgb, var(--tk-accent) 16%, var(--tk-surface));
-    color: var(--tk-text);
-  }
-  .seg:focus-visible {
-    outline-offset: -2px;
-  }
-</style>
+      <DropdownMenu.RadioGroup value={theme.mode} onValueChange={(mode) => setThemeMode(mode as ThemeMode)}>
+        {#each THEME_MODES as mode (mode)}
+          <DropdownMenu.RadioItem class="tk-menu-item" value={mode} data-testid={`theme-mode-${mode}`}>
+            <span class="tk-menu-check">{#if theme.mode === mode}<Icon name="check" />{/if}</span>{LABEL[mode]}
+          </DropdownMenu.RadioItem>
+        {/each}
+      </DropdownMenu.RadioGroup>
+    </DropdownMenu.Content>
+  </DropdownMenu.Portal>
+</DropdownMenu.Root>

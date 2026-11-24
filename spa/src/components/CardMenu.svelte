@@ -139,17 +139,20 @@
     page;
     if (!menu || !kebab) return;
     const clamp = (): void => {
+      menu.style.maxHeight = "";
       const width = menu.offsetWidth;
       const height = menu.offsetHeight;
       if (width === 0 || height === 0) return;
       const k = kebab.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      // vertical: flip above when below would overflow and above fits
-      const fitsBelow = k.bottom + 4 + height <= vh - 8;
-      const fitsAbove = k.top - 4 - height >= 8;
-      const desired = !fitsBelow && fitsAbove ? "top" : "bottom";
+      // vertical: flip above when below would overflow and above fits; where
+      // neither does, the roomier side, and the menu scrolls inside
+      const below = vh - 12 - k.bottom;
+      const above = k.top - 12;
+      const desired = height <= below || (height > above && below >= above) ? "bottom" : "top";
       if (desired !== menuSide) menuSide = desired;
+      if (height > below && height > above) menu.style.maxHeight = `${Math.floor(Math.max(below, above))}px`;
       // horizontal: right edge on the kebab's right edge, clamped inward
       const left = k.right - width;
       const clamped = Math.max(8, Math.min(left, vw - width - 8));

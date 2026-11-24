@@ -9,6 +9,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { useProject } from "./fixture.ts";
+import { pickTheme } from "./helpers.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -110,14 +111,14 @@ test.describe("markdown media (spawned server, hermetic temp project)", () => {
 
   test("dark mode re-themes the diagram without a reload", async ({ page }) => {
     await page.goto(r(`${p.base}/MDR/t/MDR-0001`));
-    await page.getByTestId("theme-mode-light").click();
+    await pickTheme(page, "light");
     await diagramLoaded(page);
     const img = page.locator('[data-testid="md-diagram"] img').first();
     const light = await img.getAttribute("src");
-    await page.getByTestId("theme-mode-dark").click();
+    await pickTheme(page, "dark");
     await expect.poll(() => img.getAttribute("src")).not.toBe(light);
     await diagramLoaded(page);
-    await page.getByTestId("theme-mode-system").click();
+    await pickTheme(page, "system");
   });
 
   test("invalid mermaid shows its source plus a warning, never a blank", async ({ page }) => {

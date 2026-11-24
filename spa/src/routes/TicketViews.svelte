@@ -74,30 +74,20 @@
     flex-direction: column;
     gap: var(--tk-space-3);
   }
-  /* B2 (TCK-0035): the workspace fills the viewport under the shell chrome
-     (5rem: top bar and page padding) so drags and scans do not dead-end
-     in empty page. dvh (TCK-0078 F6): mobile toolbars make vh lie. At
-     phone width the fixed height is dropped (the wrapping filter row
-     breaks the arithmetic) and the page scrolls naturally. */
+  /* B2 (TCK-0035): the workspace fills the height the shell gives the page
+     (App.svelte) so drags and scans do not dead-end in empty page. */
   .views.fill {
-    height: calc(100vh - 5rem);
-    height: calc(100dvh - 5rem);
+    flex: 1;
+    min-height: 0;
   }
   .views.fill > :global(section) {
     flex: 1;
     min-height: 0;
   }
-  @media (max-width: 48rem) {
-    .views.fill {
-      height: auto;
-    }
-  }
   /* The list's split view: the row yields the peek's width with the list
      (Board.svelte), so its options stay in reach. */
-  @media (min-width: 64rem) {
-    .views:has(> :global(.board.split)) > :global(.filters) {
-      padding-right: calc(min(44rem, 92vw) - var(--tk-space-4));
-    }
+  .views:has(> :global(.board.split)) > :global(.filters) {
+    padding-right: calc(min(44rem, 92vw) - var(--tk-space-4));
   }
   .sr {
     clip: rect(0 0 0 0);

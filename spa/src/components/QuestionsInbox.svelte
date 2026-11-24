@@ -35,7 +35,6 @@
   //   Esc order: a panel box, then the drawer (focus back to its opener),
   //   then the inbox's own. Keys typed inside the drawer stay the drawer's.
   import { tick, untrack } from "svelte";
-  import { MediaQuery } from "svelte/reactivity";
   import {
     questionAnswer,
     questionApprove,
@@ -75,6 +74,7 @@
   import { inboxKey } from "../lib/inboxKeys.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
+  import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { assetIndex, assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import { projectKey, type QueryEntry } from "../state/queries.svelte.ts";
@@ -153,12 +153,8 @@
 
   // --- layout ---------------------------------------------------------------------------
 
-  // jsdom ships no matchMedia; browsers always do.
-  const media = (query: string): MediaQuery | null =>
-    typeof matchMedia === "function" ? new MediaQuery(query, false) : null;
-  const phoneQuery = media("(max-width: 48rem)");
-  const stackedQuery = media("(max-width: 900px)");
-  const phone = $derived(phoneQuery?.current ?? false);
+  const phone = $derived(layout.phone);
+  const stacked = $derived(layout.under(900));
 
   // --- tabs, the chip, the struck rows --------------------------------------------------
 
@@ -289,7 +285,7 @@
     if (how === "pointer" || how === "key") cancelAdvance();
     selectedKey = key;
     if (how === "pointer") {
-      if (stackedQuery?.current) void tick().then(() => panelEl?.scrollIntoView?.({ block: "start" }));
+      if (stacked) void tick().then(() => panelEl?.scrollIntoView?.({ block: "start" }));
       return;
     }
     void tick().then(() => {
@@ -300,7 +296,7 @@
           `[data-testid="inbox-row"][data-project="${CSS.escape(row.project)}"][data-qid="${CSS.escape(row.id)}"]`,
         );
       if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "nearest" });
-      if (how === "key" && stackedQuery?.current) panelEl?.scrollIntoView?.({ block: "nearest" });
+      if (how === "key" && stacked) panelEl?.scrollIntoView?.({ block: "nearest" });
     });
   }
 
@@ -540,7 +536,8 @@
 
 <section
   class="inbox"
-  class:docked={peek !== null && peek.id !== null}
+  class:docked={peek !== null && peek.id !== null && layout.docks}
+  class:stacked
   data-testid="questions-inbox"
   data-scope={scope ?? "all"}
 >
@@ -833,19 +830,24 @@
 </section>
 
 <style>
+  .inbox {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+  }
   .split {
     background: var(--tk-bg);
     border: 1px solid var(--tk-border);
     border-radius: 10px;
     display: grid;
+    flex: 1;
     grid-template-columns: minmax(18rem, 22rem) minmax(0, 1fr);
-    min-height: min(620px, calc(100vh - 8rem));
     /* clip, not hidden: a hidden overflow would trap the sticky panel. */
     overflow: clip;
   }
   .split.solo {
+    flex: none;
     grid-template-columns: minmax(0, 1fr);
-    min-height: 0;
   }
   .list {
     background: var(--tk-surface);
@@ -1160,41 +1162,37 @@
     position: absolute;
     width: 1px;
   }
-  /* Under 900px: stacked, the list above the panel. */
-  /* TCK-srfk: with the ticket drawer open (docked from 62.5rem, see
-     PeekDrawer), the inbox yields the drawer's width — the drawer's
-     min(44rem, 50vw) minus the shell's own right gutter — and folds the
-     triage list away, so the whole question stays readable beside it. */
-  @media (min-width: 62.5rem) {
-    .inbox.docked {
-      margin-right: max(0px, calc(min(44rem, 50vw) - (100vw - 100%) / 2 + var(--tk-space-3)));
-    }
-    .docked .split {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .docked .list {
-      display: none;
-    }
+  /* TCK-srfk: with the ticket drawer docked (see PeekDrawer), the inbox
+     yields the drawer's width — minus the shell's own right gutter — and
+     folds the triage list away, so the whole question stays readable
+     beside it. */
+  .inbox.docked {
+    margin-right: max(0px, calc(min(44rem, (100vw - var(--shell-side, 0px)) / 2) - (100vw - var(--shell-side, 0px) - 100%) / 2 + var(--tk-space-3)));
   }
-  @media (max-width: 900px) {
-    .split {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .list {
-      border-bottom: 1px solid var(--tk-border);
-      border-right: 0;
-    }
-    .panel {
-      max-height: none;
-      position: static;
-    }
+  .docked .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .docked .list {
+    display: none;
+  }
+  /* Stacked on a narrow page: the list above the panel. */
+  .stacked .split {
+    flex: none;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stacked .list {
+    border-bottom: 1px solid var(--tk-border);
+    border-right: 0;
+  }
+  .stacked .panel {
+    max-height: none;
+    position: static;
   }
   @media (max-width: 48rem) {
     .split {
       border-radius: var(--tk-radius);
-      min-height: 0;
     }
-    .list {
+    .inbox .list {
       border-bottom: 0;
     }
   }

@@ -414,6 +414,13 @@ const drivers: Record<string, () => Promise<void>> = {
     expect(help.open).toBe(true);
     await settled(() => expect(document.querySelector('[data-testid="shortcut-help"]')).not.toBeNull());
   },
+  "global-sidebar": async () => {
+    await board();
+    const side = document.querySelector('[data-testid="sidebar"]')!;
+    const before = side.classList.contains("folded");
+    press("[");
+    expect(side.classList.contains("folded")).toBe(!before);
+  },
   "detail-edit": async () => {
     await detail();
     press("e");

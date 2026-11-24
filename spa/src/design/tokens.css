@@ -314,6 +314,50 @@ body {
   }
 }
 
+/* TCK-f5at: the shell's menus (portalled, so no scoped rule reaches them). */
+.tk-menu {
+  background: var(--tk-surface-raised);
+  border: 1px solid var(--tk-border);
+  border-radius: 8px;
+  box-shadow: var(--tk-shadow-pop);
+  box-sizing: border-box;
+  padding: 6px;
+  z-index: 420;
+}
+.tk-menu-item {
+  align-items: center;
+  border-radius: 5px;
+  color: var(--tk-text);
+  cursor: pointer;
+  display: flex;
+  font-size: var(--tk-font-size-sm);
+  gap: var(--tk-space-2);
+  min-height: 30px;
+  outline: none;
+  padding: 0 8px;
+  text-decoration: none;
+}
+.tk-menu-item:hover,
+.tk-menu-item:focus,
+.tk-menu-item[data-highlighted] {
+  background: color-mix(in srgb, var(--tk-accent) 12%, transparent);
+}
+.tk-menu-check {
+  color: var(--tk-accent);
+  flex: none;
+  width: 16px;
+}
+.tk-menu-sep {
+  background: var(--tk-border);
+  height: 1px;
+  margin: 6px 2px;
+}
+@media (max-width: 767.98px), (pointer: coarse) {
+  .tk-menu-item {
+    min-height: 40px;
+  }
+}
+
 /* TCK-xfx1: files dragged over a markdown textarea that takes them. */
 .tk-drop-target {
   outline: 2px dashed var(--tk-accent);

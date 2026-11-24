@@ -12,7 +12,7 @@ import { canonicalPath, isPlainClick, navSection, parseRoute, router } from "../
 import { closePalette, palette, togglePalette } from "../src/lib/palette.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import { captureDefault, envelopeError, jsonResponse, mountInto, navigate, ok, sseStream, apiUrl } from "./helpers.ts";
+import { captureDefault, envelopeError, jsonResponse, mountInto, navigate, ok, openMenu, settled, sseStream, apiUrl } from "./helpers.ts";
 
 // --- the mocked world -------------------------------------------------------------
 
@@ -100,6 +100,9 @@ let served: string | null = "TCK";
 let projectsOverride: (() => Response) | null = null;
 // TCK-0055: every /api/search call the palette makes, in order — the
 // full-text fallback contract (title first; "all" only on a 3+-char miss).
+// TCK-f5at: the project menu's reads of every project's open questions.
+const globalReads: string[] = [];
+let globalFails = false;
 const searchCalls: Array<{ q: string | null; scope: string | null }> = [];
 // TCK-0094: every exact-id show the palette probes (GET /api/tasks/{id}).
 const showCalls: string[] = [];
@@ -129,6 +132,19 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     // The board (TCK-0024) fetches both status groups explicitly.
     const group = url.searchParams.getAll("status")[0];
     return respond(group === "closed" ? CLOSED : TASKS);
+  }
+  if (path === "/api/questions" && url.project === null) {
+    globalReads.push(url.pathname + url.search);
+    if (globalFails) return Promise.resolve(envelopeError(500, "storage", "no"));
+    return respond({
+      projects: [
+        { shortcode: "TCK", open: 3, doing: 1, to_decide: 2, error: null },
+        { shortcode: "ALP", open: null, doing: null, to_decide: null, error: { code: "storage", message: "gone", details: null } },
+      ],
+      rows: [],
+      total: 0,
+      shown: 0,
+    });
   }
   if (path === "/api/questions") {
     // The inbox (open+answered in one call) and the nav badge (open only).
@@ -280,7 +296,10 @@ async function waitForCount(selector: string, inner: string, count: number): Pro
 
 beforeEach(() => {
   resetQueries();
+  localStorage.clear();
   navigate("/");
+  globalReads.length = 0;
+  globalFails = false;
   healthFails = false;
   served = "TCK";
   projectsOverride = null;
@@ -341,15 +360,12 @@ describe("App route smoke (jsdom)", () => {
     expect(location.pathname).toBe("/TCK/board");
   });
 
-  it("TCK-r08t: the header's mark opens the picker itself, boot project or not, and Back keeps it", async () => {
-    await goto("/TCK");
+  it("TCK-r08t: a 404's `Pick a project` opens the picker itself, boot project or not, and Back keeps it", async () => {
+    await goto("/-weird-/x");
     const target = mountApp();
-    await waitForNode('[data-testid="ticket-card"]');
-    const mark = target.querySelector<HTMLAnchorElement>('[data-testid="nav-home"]')!;
-    expect(mark.getAttribute("href")).toBe("/"); // ⌘-click: a new tab on the server's own home
-    expect(mark.getAttribute("aria-label")).toBe("All projects");
-    expect(mark.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-    mark.click();
+    const pick = (await waitForNode('[data-testid="notfound-back"]')) as HTMLAnchorElement;
+    expect(pick.getAttribute("href")).toBe("/"); // ⌘-click: a new tab on the server's own home
+    pick.click();
     await waitForCount('[data-testid="project-list"]', '[data-testid="project-card"]', 2);
     const note = await waitForNode('[data-testid="root-primary"]'); // health answered: no redirect
     expect(note.textContent?.trim()).toBe("Serving TCK · 3 open");
@@ -362,22 +378,6 @@ describe("App route smoke (jsdom)", () => {
     mountApp();
     await waitForNode('[data-testid="root-primary"]');
     expect(location.pathname).toBe("/");
-  });
-
-  it("TCK-r08t: a modified click on the mark is the browser's", async () => {
-    await goto("/TCK");
-    const target = mountApp();
-    await waitForNode('[data-testid="ticket-card"]');
-    const event = new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true });
-    let prevented = true;
-    const seen = (e: Event): void => {
-      prevented = e.defaultPrevented;
-      e.preventDefault(); // jsdom does not navigate
-    };
-    window.addEventListener("click", seen, { once: true });
-    target.querySelector('[data-testid="nav-home"]')!.dispatchEvent(event);
-    expect(prevented).toBe(false);
-    expect(location.pathname).toBe("/TCK/board");
   });
 
   it("no boot project and an empty registry: the init hint", async () => {
@@ -426,17 +426,132 @@ describe("App route smoke (jsdom)", () => {
     expect(target.querySelector('[data-status="canceled"]')).toBeTruthy();
   });
 
-  it("the switcher lists the registry projects with the route's code selected", async () => {
+  const items = (): HTMLAnchorElement[] => [
+    ...document.querySelectorAll<HTMLAnchorElement>('[data-testid="project-item"]'),
+  ];
+  const text = (el: Element): string => (el.textContent ?? "").replace(/\s+/g, " ").trim();
+
+  it("TCK-f5at: the project menu lists the registry as links, the route's project checked; questions are read on open", async () => {
     await goto("/TCK");
-    const target = mountApp();
-    const select = await waitForCount(
-      '[data-testid="project-switcher"]',
-      "option",
-      3,
-    );
-    const options = [...select.querySelectorAll("option")].map((o) => o.getAttribute("value"));
-    expect(options).toEqual(["TCK", "ALP", "q"]); // TCK-st5d: `All questions` is last
-    expect((select as HTMLSelectElement).value).toBe("TCK");
+    mountApp();
+    await waitForNode('[data-testid="ticket-card"]');
+    const trigger = document.querySelector('[data-testid="project-switcher"]')!;
+    expect(text(trigger)).toBe("Project TCK");
+    expect(items()).toHaveLength(0);
+    expect(globalReads).toEqual([]);
+    openMenu("project-switcher");
+    await waitForNode('[data-testid="project-item"] .count');
+    expect(globalReads).toEqual(["/api/questions?status=open"]);
+    expect(items().map(text)).toEqual(["TCK 3 open 2", "ALP (unavailable)"]);
+    expect(items().map((item) => item.getAttribute("href"))).toEqual(["/TCK/board", "/ALP/board"]);
+    expect(items().map((item) => item.getAttribute("aria-current"))).toEqual(["true", null]);
+    const all = document.querySelector('[data-testid="project-item-all"]')!;
+    expect(text(all)).toBe("All questions 2");
+    expect(all.getAttribute("href")).toBe("/q");
+    // A modified click is the browser's; a plain one routes and keeps the page.
+    expect(captureDefault(items()[1]!, { metaKey: true })).toBe(false);
+    expect(location.pathname).toBe("/TCK/board");
+    openMenu("project-switcher");
+    await waitForNode('[data-testid="project-item"]');
+    items()[1]!.click();
+    flushSync();
+    expect(location.pathname).toBe("/ALP/board");
+    await settled(() => expect(items()).toHaveLength(0));
+  });
+
+  it("TCK-f5at: a failed questions read hides the counts only", async () => {
+    globalFails = true;
+    await goto("/TCK");
+    mountApp();
+    openMenu("project-switcher");
+    await settled(() => expect(items().map(text)).toEqual(["TCK 3 open", "ALP (unavailable)"]));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(document.querySelector('[data-testid="project-menu"] .count')).toBeNull();
+    expect(text(document.querySelector('[data-testid="project-item-all"]')!)).toBe("All questions");
+  });
+
+  it("TCK-f5at: no registered project: the served one and the `ticket init` hint", async () => {
+    projectsOverride = () => ok([]);
+    await goto("/ZED");
+    mountApp();
+    openMenu("project-switcher");
+    const hint = await waitForNode('[data-testid="project-none"]');
+    expect(hint.textContent).toContain("ticket init");
+    expect(items().map(text)).toEqual(["ZED"]);
+  });
+
+  it("TCK-f5at: the sidebar folds with the button, remembers it, and keeps the focus on the button", async () => {
+    await goto("/TCK");
+    mountApp();
+    await waitForNode('[data-testid="ticket-card"]');
+    const side = () => document.querySelector('[data-testid="sidebar"]')!;
+    const fold = () => document.querySelector<HTMLButtonElement>('[data-testid="nav-fold"]')!;
+    // jsdom's window is 1024 wide: folded by itself, and nothing stored.
+    expect(side().classList.contains("folded")).toBe(true);
+    expect(fold().getAttribute("aria-expanded")).toBe("false");
+    expect(localStorage.getItem("ticket.spa.sidebar")).toBeNull();
+    const board = document.querySelector('[data-testid="nav-board"]')!;
+    expect(board.textContent?.trim()).toBe("Board"); // named, the label only hidden
+    expect(board.getAttribute("title")).toBe("Board");
+    fold().click();
+    flushSync();
+    expect(side().classList.contains("folded")).toBe(false);
+    expect(fold().getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem("ticket.spa.sidebar")).toBe("open");
+    await settled(() => expect(document.activeElement).toBe(fold()));
+    expect(document.querySelector('[data-testid="nav-board"]')!.getAttribute("title")).toBeNull();
+    cleanup?.();
+    cleanup = null;
+    mountApp();
+    expect(side().classList.contains("folded")).toBe(false);
+    fold().click();
+    flushSync();
+    expect(localStorage.getItem("ticket.spa.sidebar")).toBe("folded");
+  });
+
+  it("TCK-f5at: with nothing stored the fold follows the window's width, live", async () => {
+    const before = window.innerWidth;
+    const size = (width: number) => {
+      Object.defineProperty(window, "innerWidth", { value: width, configurable: true, writable: true });
+      window.dispatchEvent(new Event("resize"));
+      flushSync();
+    };
+    try {
+      await goto("/TCK");
+      mountApp();
+      const folded = () => document.querySelector('[data-testid="sidebar"]')!.classList.contains("folded");
+      size(1200);
+      expect(folded()).toBe(false);
+      size(1199);
+      expect(folded()).toBe(true);
+    } finally {
+      size(before);
+    }
+  });
+
+  it("TCK-f5at: `[` folds — however the layout types it — and not while typing, in a menu or as another shortcut", async () => {
+    await goto("/TCK");
+    mountApp();
+    await waitForNode('[data-testid="ticket-card"]');
+    const folded = () => document.querySelector('[data-testid="sidebar"]')!.classList.contains("folded");
+    const press = (init: KeyboardEventInit, on: Element = document.body) => {
+      on.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true, cancelable: true, ...init }));
+      flushSync();
+    };
+    const toggles = (init: KeyboardEventInit, on?: Element): boolean => {
+      const before = folded();
+      press(init, on);
+      return folded() !== before;
+    };
+    expect(toggles({})).toBe(true);
+    expect(toggles({ altKey: true, shiftKey: true })).toBe(true); // AZERTY: ⌥⇧5
+    expect(toggles({ altKey: true, ctrlKey: true })).toBe(true); // AltGr
+    expect(toggles({ metaKey: true })).toBe(false); // ⌘[ is Back
+    expect(toggles({ ctrlKey: true })).toBe(false);
+    expect(toggles({}, document.querySelector('[data-testid="filter-text"]')!)).toBe(false);
+    openMenu("project-switcher");
+    const item = await waitForNode('[data-testid="project-item"]');
+    expect(toggles({}, item)).toBe(false);
   });
 
   it("the detail deep link renders meta + markdown through MarkdownView", async () => {
@@ -724,8 +839,7 @@ describe("App route smoke (jsdom)", () => {
     // The shell is there: nav + the switcher on the path's project.
     expect(target.querySelector('[data-testid="nav-board"]')).toBeTruthy();
     expect(target.querySelector('[data-testid="nav-board"]')?.getAttribute("aria-current")).toBeNull();
-    const select = target.querySelector<HTMLSelectElement>('[data-testid="project-switcher"]');
-    expect(select?.value).toBe("TCK");
+    expect(target.querySelector('[data-testid="project-switcher"]')?.getAttribute("data-code")).toBe("TCK");
     const back = target.querySelector<HTMLAnchorElement>('[data-testid="notfound-back"]')!;
     expect(back.getAttribute("href")).toBe("/TCK");
     back.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
@@ -737,7 +851,13 @@ describe("App route smoke (jsdom)", () => {
     await goto("/-weird-/x");
     const target = mountApp();
     await waitForNode('[data-testid="notfound"]');
-    expect(target.querySelector('[data-testid="nav-board"]')).toBeNull(); // no project → no nav
+    // No project: the menu, search, help and the color theme are left.
+    expect(target.querySelector('nav[aria-label="Views"]')).toBeNull();
+    expect(target.querySelector('[data-testid="nav-new-ticket"]')).toBeNull();
+    expect(target.querySelector('[data-testid="project-switcher"] .code')?.textContent).toBe("Projects");
+    for (const id of ["nav-palette", "nav-help", "theme-toggle"]) {
+      expect(target.querySelector(`[data-testid="${id}"]`), id).toBeTruthy();
+    }
     expect(target.querySelector('[data-testid="notfound-back"]')?.getAttribute("href")).toBe("/");
   });
 
@@ -778,6 +898,7 @@ describe("App route smoke (jsdom)", () => {
   });
 
   it("TCK-0100: the Search button opens the palette; ? opens the shortcut sheet", async () => {
+    localStorage.setItem("ticket.spa.sidebar", "open");
     await goto("/TCK");
     const target = mountApp();
     await waitForNode('[data-testid="ticket-card"]');
@@ -798,68 +919,43 @@ describe("App route smoke (jsdom)", () => {
 
   it("TCK-0100: the theme control is a system / light / dark choice, persisted", async () => {
     await goto("/TCK");
-    const target = mountApp();
+    mountApp();
     await waitForNode('[data-testid="theme-toggle"]');
-    const mode = (name: string) => target.querySelector<HTMLButtonElement>(`[data-testid="theme-mode-${name}"]`)!;
-    mode("dark").click();
-    flushSync();
+    const mode = (name: string) => document.querySelector<HTMLElement>(`[data-testid="theme-mode-${name}"]`)!;
+    const pick = async (name: string): Promise<void> => {
+      openMenu("theme-toggle");
+      await waitForNode(`[data-testid="theme-mode-${name}"]`);
+      mode(name).click();
+      flushSync();
+      await settled(() => expect(mode(name)).toBeNull());
+    };
+    await pick("dark");
     expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("ticket.spa.theme")).toBe("dark");
+    openMenu("theme-toggle");
+    await waitForNode('[data-testid="theme-mode-dark"]');
     expect(mode("dark").getAttribute("aria-checked")).toBe("true");
     expect(mode("system").getAttribute("aria-checked")).toBe("false");
-    expect(localStorage.getItem("ticket.spa.theme")).toBe("dark");
     mode("light").click();
     flushSync();
     expect(document.documentElement.dataset.theme).toBe("light");
-    mode("system").click();
-    flushSync();
+    await settled(() => expect(mode("light")).toBeNull());
+    await pick("system");
     expect(localStorage.getItem("ticket.spa.theme")).toBe("system");
-    expect(mode("system").getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector('[data-testid="theme-toggle"]')?.getAttribute("data-mode")).toBe("system");
     // jsdom has no matchMedia → "system" resolves to light.
     expect(document.documentElement.dataset.theme).toBe("light");
   });
 
-  it("TCK-0100: the phone menu button toggles the nav panel; navigation closes it", async () => {
-    await goto("/TCK");
-    const target = mountApp();
-    await waitForNode('[data-testid="ticket-card"]');
-    const button = target.querySelector<HTMLButtonElement>('[data-testid="nav-menu"]')!;
-    const menu = target.querySelector('[data-testid="shell-menu"]')!;
-    expect(button.getAttribute("aria-expanded")).toBe("false");
-    expect(button.getAttribute("aria-controls")).toBe("shell-menu");
-    button.click();
-    flushSync();
-    expect(button.getAttribute("aria-expanded")).toBe("true");
-    expect(menu.classList.contains("open")).toBe(true);
-    target.querySelector<HTMLAnchorElement>('[data-testid="nav-themes"]')!.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
-    );
-    await waitForNode('[data-testid="themes-table"]');
-    expect(button.getAttribute("aria-expanded")).toBe("false");
-    // Escape closes it too.
-    button.click();
-    flushSync();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    flushSync();
-    expect(button.getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it("TCK-0100: the switcher shows a served project that isn't in the registry (never blank)", async () => {
+  it("TCK-0100: the project menu shows a served project that isn't in the registry", async () => {
     await goto("/ZED");
-    const target = mountApp();
-    const select = await waitForCount('[data-testid="project-switcher"]', "option", 4);
-    const options = [...select.querySelectorAll("option")].map((o) => o.getAttribute("value"));
-    expect(options).toEqual(["ZED", "TCK", "ALP", "q"]);
-    expect((select as HTMLSelectElement).value).toBe("ZED");
+    mountApp();
+    openMenu("project-switcher");
     // TCK-590a: the count is the open tickets (3 of 4).
-    expect([...select.querySelectorAll("option")].map((o) => o.textContent?.trim())).toEqual([
-      "ZED",
-      "TCK · 3",
-      "ALP (unavailable)",
-      "All questions",
-    ]);
-    // No visible "Project" label — the accessible name stays.
-    expect(target.querySelector(".switcher")?.textContent?.trim()).toMatch(/^Project/);
-    expect(target.querySelector(".switcher .sr")?.textContent).toBe("Project");
+    await settled(() => expect(items().map(text)).toEqual(["ZED", expect.stringMatching(/^TCK 3 open/), "ALP (unavailable)"]));
+    expect(items()[0]!.getAttribute("aria-current")).toBe("true");
+    expect(document.querySelector('[data-testid="project-switcher"]')?.getAttribute("aria-label")).toBeNull();
+    expect(text(document.querySelector('[data-testid="project-switcher"]')!)).toBe("Project ZED");
   });
 });
 

@@ -3,21 +3,18 @@
   // routes share — the active project context (the API path prefix), the SSE
   // feed lifecycle (one ProjectFeed, restarted on project switch; on `/q`
   // the GlobalFeed instead, TCK-st5d), and the fallback/sync banners
-  // (TCK-0021 client contract). Below the header it switches on the parsed
-  // route; `{#key pageKey}` remounts on every navigation (route objects are
+  // (TCK-0021 client contract). Beside the sidebar (TCK-f5at) it switches
+  // on the parsed route; `{#key pageKey}` remounts on every navigation (route objects are
   // fresh per change), so per-route query keys are always created with the
   // current params — except between a project's ticket views, whose host
   // keeps the filter row (TCK-jg75).
-  import { isPlainClick, router, type Section } from "./lib/router.svelte.ts";
+  import { isPlainClick, router } from "./lib/router.svelte.ts";
   import { GlobalFeed, ProjectFeed } from "./events/feed.svelte.ts";
-  import ProjectSwitcher from "./components/ProjectSwitcher.svelte";
-  import QuestionsBadge from "./components/QuestionsBadge.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
   import ShortcutHelp from "./components/ShortcutHelp.svelte";
-  import ThemeToggle from "./components/ThemeToggle.svelte";
-  import TicketMark from "./components/TicketMark.svelte";
+  import Sidebar from "./components/Sidebar.svelte";
   import { isTicketView } from "./lib/lastView.ts";
-  import { currentSection, newTicketIn, views } from "./lib/ticketViews.svelte.ts";
+  import { layout } from "./lib/layout.svelte.ts";
   import { togglePalette } from "./lib/palette.svelte.ts";
   import { help } from "./lib/help.svelte.ts";
   import Root from "./routes/Root.svelte";
@@ -38,27 +35,22 @@
   // The feed follows REAL project routes only (a 404's code may name no
   // project — a stream to it would only ever report "paused").
   const feedCode = $derived(route.name === "notfound" ? null : code);
-  const section = $derived(currentSection());
+  /** The picker (`/`) is the only page without the sidebar. */
+  const shell = $derived(route.name !== "root");
+  layout.load();
   /** Same key = same page component: one for all ticket views. */
   const pageKey = $derived(isTicketView(route.name) ? `views:${code}` : route);
 
-  const viewTabs: { section: Section; label: string }[] = [
-    { section: "board", label: "Board" },
-    { section: "list", label: "List" },
-    { section: "timeline", label: "Timeline" },
-    { section: "plan", label: "Plan" },
-    { section: "questions", label: "Questions" },
-    { section: "themes", label: "Themes" },
-  ];
+  /** Views exactly as tall as the window: they scroll inside. */
+  const fills = $derived(route.name === "board" || route.name === "list" || route.name === "timeline");
+  /** Views at least as tall as the window: the page scrolls. */
+  const stretches = $derived(route.name === "plan" || route.name === "questions" || route.name === "inbox");
 
   const feed = new ProjectFeed();
   const globalFeed = new GlobalFeed();
 
   // Feed mount-tracking follows the route (the views/detail/themes/questions
-  // carry `code`; root/notfound have none — the picker decides there). The
-  // nav badge's project-scoped query lives in QuestionsBadge, remounted
-  // per project (`{#key code}`) so each project owns its cache entry
-  // (GATE-3 warm-switch hardening — projectKey'd entries).
+  // carry `code`; root/notfound have none — the picker decides there).
   $effect(() => {
     const active = feedCode;
     if (active === null) feed.stop();
@@ -75,20 +67,6 @@
     globalFeed.stop();
   });
 
-  // TCK-0100: the phone header's menu (nav + search + help + theme behind
-  // one button). Any navigation closes it.
-  let menuOpen = $state(false);
-  $effect(() => {
-    void route;
-    menuOpen = false;
-  });
-
-  /** The ⌘K hint in the platform's own words. */
-  const paletteKeys =
-    typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
-      ? "⌘K"
-      : "Ctrl K";
-
   /** In-app link interception (TCK-0098's rule): a plain click routes
    * client-side; ⌘/ctrl/middle-click keep the browser's new-tab paths. */
   function follow(event: MouseEvent, path: string): void {
@@ -104,140 +82,41 @@
     router.goToPicker();
   }
 
-  function openPalette(): void {
-    menuOpen = false;
-    togglePalette();
-  }
-
-  function openHelp(): void {
-    menuOpen = false;
-    help.open = true;
-  }
-
-  /** Outside press closes the phone menu (the header itself is inside). */
-  function onShellPointerdown(event: PointerEvent): void {
-    if (!menuOpen) return;
-    if ((event.target as Element | null)?.closest?.("header.top")) return;
-    menuOpen = false;
-  }
-
-  // G2 (TCK-0034): the shell-level keys — ⌘K palette, `?` help sheet.
+  // G2 (TCK-0034): the shell-level keys — ⌘K palette, `?` help sheet,
+  // `[` folds the sidebar (TCK-f5at).
   // Typing targets win everywhere; view-local bindings (j/k, /, digits)
   // stay owned by the Board and the filter row, so they can never
   // double-handle.
   function onShellKeydown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
       event.preventDefault();
-      menuOpen = false;
+      layout.panel = false;
       togglePalette();
       return;
     }
-    if (event.key === "Escape" && menuOpen) {
-      // TCK-7v8m: consumed — a view's own Esc (the question page's "back
-      // to the inbox") must not also fire.
+    const el = event.target as Element | null;
+    if (el?.closest?.("input, textarea, select, [contenteditable]")) return;
+    if (event.key === "[" && !layout.phone && shell) {
+      // Layouts differ: AZERTY types it as ⌥⇧5, others as AltGr, which is
+      // ctrl+alt. Only ctrl or meta on its own makes it another shortcut.
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) return;
+      if (event.defaultPrevented || el?.closest?.('[data-own-keys], [role="menu"], [role="dialog"]')) return;
       event.preventDefault();
-      menuOpen = false;
+      layout.toggle();
       return;
     }
     if (event.key !== "?" || event.metaKey || event.ctrlKey || event.altKey) return;
-    const el = event.target as Element | null;
-    if (el?.closest("input, textarea, select, [contenteditable]")) return;
     event.preventDefault();
     help.open = true;
   }
 </script>
 
-<svelte:window onkeydown={onShellKeydown} onpointerdown={onShellPointerdown} />
+<svelte:window onkeydown={onShellKeydown} />
 
-<div class="app">
-  {#if code || everyProject}
-    <header class="top">
-      <a class="home" href="/" aria-label="All projects" title="All projects" data-testid="nav-home" onclick={followToPicker}>
-        <TicketMark size={22} />
-      </a>
-      <ProjectSwitcher {code} />
-      <!-- TCK-0100: ONE tab style for the views (links — ⌘-click opens a
-           new tab), the tools on the right, `+ New` the single primary
-           button. At phone width everything but the switcher, `+ New` and
-           the menu button folds into the #shell-menu panel. -->
-      <div class="menu" class:open={menuOpen} id="shell-menu" data-testid="shell-menu">
-        {#if code}
-          <nav class="tabs" aria-label="Views">
-            {#each viewTabs as tab (tab.section)}
-              {@const href = tab.section === "themes" ? `/${code}/themes` : tab.section === "questions" ? `/${code}/q` : views.href(tab.section, code)}
-              <a
-                class="tab"
-                class:active={section === tab.section}
-                {href}
-                aria-current={section === tab.section ? "page" : undefined}
-                data-testid={`nav-${tab.section}`}
-                onclick={(event) => follow(event, href)}
-              >
-                {tab.label}
-                {#if tab.section === "questions"}
-                  {#key code}
-                    <QuestionsBadge {code} />
-                  {/key}
-                {/if}
-              </a>
-            {/each}
-          </nav>
-        {/if}
-        <div class="tools">
-          <!-- TCK-0100: the palette and the shortcut sheet are visible
-               everywhere now (TCK-0078 showed them on coarse pointers
-               only, so desktop had no visible search entry). -->
-          <button
-            type="button"
-            class="tk-btn tk-btn-secondary search"
-            data-testid="nav-palette"
-            aria-label="Search and commands"
-            aria-keyshortcuts="Meta+K Control+K"
-            onclick={openPalette}
-          >
-            <span>Search</span>
-            <kbd>{paletteKeys}</kbd>
-          </button>
-          <button
-            type="button"
-            class="tk-btn tk-btn-ghost"
-            data-testid="nav-help"
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts (?)"
-            onclick={openHelp}
-          >
-            ?
-          </button>
-          <ThemeToggle />
-        </div>
-      </div>
-      <!-- G1 (TCK-0033): creation lives on every project page — press
-           from any view; the board (or list) receives the request and
-           opens the composer. -->
-      {#if code}
-        <button
-          type="button"
-          class="tk-btn tk-btn-primary new"
-          data-testid="nav-new-ticket"
-          onclick={() => newTicketIn(code)}
-        >
-          + New
-        </button>
-      {/if}
-      <button
-        type="button"
-        class="tk-btn tk-btn-ghost menu-toggle"
-        data-testid="nav-menu"
-        aria-label="Menu"
-        aria-expanded={menuOpen}
-        aria-controls="shell-menu"
-        onclick={() => (menuOpen = !menuOpen)}
-      >
-        <span aria-hidden="true">{menuOpen ? "✕" : "☰"}</span>
-      </button>
-    </header>
-  {/if}
+<div class="app" class:phone={layout.phone} style:--shell-side={`${shell ? layout.side : 0}px`}>
+  {#if shell}<Sidebar {code} />{/if}
 
+  <div class="column" class:fill={fills && !layout.phone}>
   {#if feed.paused || globalFeed.paused}
     <p class="banner warn" data-testid="feed-paused">
       Live updates paused — refetching on a timer until the stream reconnects
@@ -250,7 +129,7 @@
     </p>
   {/if}
 
-  <main class="main">
+  <main class="main" class:flexed={fills || stretches}>
     {#key pageKey}
       {#if route.name === "root"}
         <Root />
@@ -290,8 +169,9 @@
       {/if}
     {/key}
   </main>
+  </div>
 
-  {#if code || everyProject}
+  {#if shell}
     {#key code}
       <CommandPalette {code} />
     {/key}
@@ -302,172 +182,23 @@
 <style>
   .app {
     display: flex;
-    flex-direction: column;
     min-height: 100vh;
+    min-height: 100dvh;
   }
-  .top {
-    align-items: center;
-    border-bottom: 1px solid var(--tk-border);
-    display: flex;
-    gap: var(--tk-space-4);
-    position: relative; /* the phone menu panel anchors here */
-    /* TCK-0078 (F13): with viewport-fit=cover the shell hugs the notch —
-       the header carries the top inset; env() is 0 everywhere it doesn't
-       apply. */
-    padding: calc(var(--tk-space-2) + env(safe-area-inset-top, 0px))
-      calc(var(--tk-space-4) + env(safe-area-inset-right, 0px)) var(--tk-space-2)
-      calc(var(--tk-space-4) + env(safe-area-inset-left, 0px));
+  .app.phone {
+    flex-direction: column;
   }
-  .home {
-    align-items: center;
-    border-radius: var(--tk-radius);
-    display: inline-flex;
-    justify-content: flex-start;
-    /* A bigger target than the mark, which keeps its place. */
-    margin: calc(-1 * var(--tk-space-1));
-    padding: var(--tk-space-1);
-  }
-  @media (pointer: coarse) {
-    .home {
-      min-height: 2.25rem;
-      min-width: 2.25rem;
-    }
-  }
-  .menu {
-    align-items: center;
+  .column {
     display: flex;
     flex: 1;
-    gap: var(--tk-space-4);
-    justify-content: space-between;
+    flex-direction: column;
     min-width: 0;
   }
-  /* TCK-0100: one tab style — muted text, the active view in full ink
-     with an accent underline that sits on the header's bottom border. */
-  .tabs {
-    align-self: stretch;
-    display: flex;
-    gap: var(--tk-space-1);
-  }
-  .tab {
-    align-items: center;
-    border-bottom: 2px solid transparent;
-    color: var(--tk-text-muted);
-    display: inline-flex;
-    font-size: var(--tk-font-size-sm);
-    margin-bottom: calc(-1 * var(--tk-space-2) - 1px);
-    padding: 0 var(--tk-space-2);
-    text-decoration: none;
-    white-space: nowrap;
-  }
-  .tab:hover {
-    color: var(--tk-text);
-  }
-  .tab.active {
-    border-bottom-color: var(--tk-accent);
-    color: var(--tk-text);
-    font-weight: 600;
-  }
-  .tools {
-    align-items: center;
-    display: flex;
-    gap: var(--tk-space-2);
-    margin-left: auto; /* `/q` has no tabs before it */
-  }
-  /* The palette opener reads as a search field: label left, key hint right. */
-  .search {
-    color: var(--tk-text-muted);
-    justify-content: space-between;
-    min-width: 10rem;
-  }
-  .search kbd {
-    border: 1px solid var(--tk-border);
-    border-radius: 4px;
-    font-family: var(--tk-font-mono);
-    font-size: var(--tk-font-size-xs);
-    padding: 0 var(--tk-space-1);
-  }
-  @media (pointer: coarse) {
-    .search kbd {
-      display: none; /* no keyboard to press it on */
-    }
-  }
-  /* TCK-r08t: just above phone width the mark's place (and List's tab,
-     TCK-jg75) comes out of the search field and the gaps. */
-  @media (max-width: 60rem) {
-    .top,
-    .menu {
-      gap: var(--tk-space-2);
-    }
-    .tabs {
-      gap: 0;
-    }
-    .tab {
-      padding: 0 var(--tk-space-1);
-    }
-    .search {
-      min-width: 0;
-    }
-    .search kbd {
-      display: none;
-    }
-  }
-  .menu-toggle {
-    display: none;
-    font-size: var(--tk-font-size);
-  }
-  /* TCK-0100 (TCK-0078's 48rem breakpoint): at phone width the header is
-     ONE row — switcher · + New · menu — and the nav, search, help, and
-     theme choice drop into a panel under it. */
-  @media (max-width: 48rem) {
-    .top {
-      gap: var(--tk-space-2);
-    }
-    .top :global(.switcher) {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-    .menu-toggle {
-      display: inline-flex;
-    }
-    .menu {
-      align-items: stretch;
-      background: var(--tk-surface-raised);
-      border-bottom: 1px solid var(--tk-border);
-      box-shadow: var(--tk-shadow-pop);
-      display: none;
-      flex-direction: column;
-      gap: var(--tk-space-3);
-      left: 0;
-      padding: var(--tk-space-2) calc(var(--tk-space-4) + env(safe-area-inset-right, 0px))
-        var(--tk-space-3) calc(var(--tk-space-4) + env(safe-area-inset-left, 0px));
-      position: absolute;
-      right: 0;
-      top: 100%;
-      z-index: 250;
-    }
-    .menu.open {
-      display: flex;
-    }
-    .tabs {
-      flex-direction: column;
-    }
-    .tab {
-      border-bottom: none;
-      border-left: 2px solid transparent;
-      font-size: var(--tk-font-size);
-      margin: 0;
-      padding: var(--tk-space-2) var(--tk-space-3);
-    }
-    .tab.active {
-      border-left-color: var(--tk-accent);
-    }
-    .tools {
-      flex-wrap: wrap;
-      margin-left: 0;
-    }
-    .search {
-      flex: 1;
-    }
+  /* dvh (TCK-0078 F6): mobile toolbars make vh lie. At phone width the
+     page scrolls naturally. */
+  .column.fill {
+    height: 100vh;
+    height: 100dvh;
   }
   .notfound {
     display: flex;
@@ -509,5 +240,12 @@
     max-width: 100rem;
     padding: var(--tk-space-4);
     width: 100%;
+  }
+  .main.flexed {
+    display: flex;
+    flex-direction: column;
+  }
+  .fill > .main {
+    min-height: 0;
   }
 </style>

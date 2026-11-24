@@ -391,7 +391,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
 
     // Short viewport: below no longer fits, so the menu FLIPS above the
     // kebab and stays fully inside the viewport.
-    await page.setViewportSize({ width: 1280, height: 400 });
+    await page.setViewportSize({ width: 1280, height: 380 });
     await kebab.click();
     await page.getByTestId("card-menu-move").click();
     await expect(page.getByTestId("card-menu")).toBeVisible();
@@ -437,8 +437,18 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     };
     const open = await openCount();
     expect(open).toBeLessThan(5);
-    const brdOption = page.getByTestId("project-switcher").locator("option", { hasText: "·" });
-    await expect(brdOption).toHaveText(`BRD · ${open}`);
+    const brdCount = page.locator('[data-testid="project-item"][data-code="BRD"] .project-open');
+    /** The menu's count, as it stands when opened. */
+    const expectCount = async (count: number): Promise<void> => {
+      await page.getByTestId("project-switcher").click();
+      await expect(brdCount).toHaveText(`${count} open`, { timeout: 1500 });
+      await page.keyboard.press("Escape");
+      await expect(brdCount).toHaveCount(0);
+    };
+    await page.getByTestId("composer-cancel").click();
+    await expectCount(open);
+    await page.getByTestId("nav-new-ticket").click();
+    await expect(title).toBeFocused();
     await title.fill("Composer-born ticket");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("ticket-composer")).toHaveCount(0);
@@ -454,14 +464,14 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0006"]'))).toBeVisible();
     // The create's SSE push refetches /api/projects, so the switcher bumps
     // with no reload (~1s SSE budget; the two-tab test's 1500ms slack).
-    await expect(brdOption).toHaveText(`BRD · ${open + 1}`, { timeout: 1500 });
+    await expectCount(open + 1);
     // TCK-590a: a close takes it out of the count, live, and a reopen back.
     const move = (status: string) =>
       request.patch(r(`${p.base}/api/projects/BRD/tasks/BRD-0006`), { data: { status } });
     expect((await move("done")).status()).toBe(200);
-    await expect(brdOption).toHaveText(`BRD · ${open}`, { timeout: 1500 });
+    await expectCount(open);
     expect((await move("todo")).status()).toBe(200);
-    await expect(brdOption).toHaveText(`BRD · ${open + 1}`, { timeout: 1500 });
+    await expectCount(open + 1);
     // Exactly ONE ticket: the explicit keydown submit must suppress the
     // form's implicit Enter submission, or BRD-0007 would be minted too.
     await expect

@@ -302,3 +302,12 @@ export function fakeApi(seed: FakeApiSeed = {}, overrides?: FakeOverride): FakeA
   );
   return api;
 }
+
+/** Open the Bits menu whose trigger carries `testid` (its content is
+ * portalled: query the document for the items). */
+export function openMenu(testid: string): void {
+  const trigger = document.querySelector<HTMLElement>(`[data-testid="${testid}"]`)!;
+  trigger.focus();
+  trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  flushSync();
+}

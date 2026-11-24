@@ -87,6 +87,7 @@
   // TCK-0058: the multi-selection state machine (pure lib, see there).
   import { columnStep, prune, rangeTo, toggle } from "../lib/boardSelection.ts";
   import type { LaneView } from "../lib/lastView.ts";
+  import { layout } from "../lib/layout.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { views } from "../lib/ticketViews.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
@@ -1271,7 +1272,7 @@
 
 <svelte:window onkeydown={onBoardKeydown} onpopstate={onPopState} />
 
-<section class="board" class:split={view === "list" && peekId !== null} data-testid="board">
+<section class="board" class:split={view === "list" && peekId !== null && !layout.underRem(64)} data-testid="board">
   {#if openQuery?.error && !openData}
     <p class="error" data-testid="board-error">{(openQuery.error as Error).message}</p>
   {:else}
@@ -1800,12 +1801,11 @@
   .lsub {
     font-size: var(--tk-font-size-xs);
   }
-  /* Split view: on wide screens the list yields the peek's width instead
-     of sliding under it (the drawer is fixed to the viewport's right). */
-  @media (min-width: 64rem) {
-    .board.split {
-      padding-right: calc(min(44rem, 92vw) - var(--tk-space-4));
-    }
+  /* Split view: where the page is wide enough, the list yields the peek's
+     width instead of sliding under it (the drawer is fixed to the window's
+     right). */
+  .board.split {
+    padding-right: calc(min(44rem, 92vw) - var(--tk-space-4));
   }
   .workspace {
     display: flex;

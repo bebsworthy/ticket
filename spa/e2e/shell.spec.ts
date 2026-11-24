@@ -16,6 +16,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { useProject } from "./fixture.ts";
+import { expectProject, pickTheme } from "./helpers.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -50,14 +51,13 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     expect(projects.data).toEqual([]); // the precondition: unregistered
     await page.goto(`${p.base}/`);
     await expect(page.getByTestId("board")).toBeVisible();
-    const select = page.getByTestId("project-switcher");
-    await expect(select).toHaveValue("SHL");
-    await expect(select.locator("option")).toHaveText(["SHL", "All questions"]);
-    // No visible "Project" label; the select keeps its accessible name.
-    // The "Project" label is screen-reader-only now (a 1px clipped box).
-    const label = await page.getByTestId("project-switcher-label").boundingBox();
-    expect(label === null || label.width <= 1).toBe(true);
-    await expect(page.getByRole("combobox", { name: "Project" })).toBeVisible();
+    await expectProject(page, "SHL");
+    // No visible "Project" label: it is in the button's accessible name.
+    const button = page.getByRole("button", { name: "Project SHL" });
+    await button.click();
+    await expect(page.getByTestId("project-item")).toHaveText(["SHL"]);
+    await expect(page.getByTestId("project-none")).toContainText("ticket init");
+    await expect(page.getByTestId("project-item-all")).toBeVisible();
   });
 
   test("one tab style, ONE active tab; a ticket opened directly sits under the last view", async ({ page }) => {
@@ -76,8 +76,8 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await page.goto(r(`${p.base}/SHL/t/SHL-0001`));
     await expect(page.getByTestId("detail")).toBeVisible();
     await expect(current).toHaveAttribute("data-testid", "nav-board");
-    // + New stays the single primary button in the header.
-    await expect(page.locator("header.top .tk-btn-primary")).toHaveCount(1);
+    // New ticket stays the single primary button of the shell.
+    await expect(page.getByTestId("sidebar").locator(".tk-btn-primary")).toHaveCount(1);
   });
 
   test("a visible Search ⌘K control opens the palette on desktop", async ({ page }) => {
@@ -87,7 +87,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(search).toContainText("Search");
     await expect(search.locator("kbd")).toHaveText(/⌘K|Ctrl K/);
     await expect(page.getByTestId("nav-help")).toBeVisible();
-    await expect(page.getByTestId("nav-menu")).toBeHidden(); // phone-only
+    await expect(page.getByTestId("nav-menu")).toHaveCount(0); // phone-only
     await search.click();
     await expect(page.getByTestId("command-palette")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -99,20 +99,20 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await page.goto(`${p.base}/SHL`);
     const html = page.locator("html");
     // First visit = system, which follows the (dark) OS.
-    await expect(page.getByTestId("theme-mode-system")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-mode", "system");
     await expect(html).toHaveAttribute("data-theme", "dark");
     await page.emulateMedia({ colorScheme: "light" });
     await expect(html).toHaveAttribute("data-theme", "light"); // live, no reload
 
-    await page.getByTestId("theme-mode-dark").click();
+    await pickTheme(page, "dark");
     await expect(html).toHaveAttribute("data-theme", "dark");
-    await expect(page.getByTestId("theme-mode-dark")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-mode", "dark");
     await page.reload();
     await expect(html).toHaveAttribute("data-theme", "dark"); // persisted
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.getByTestId("theme-mode-light").click();
+    await pickTheme(page, "light");
     await expect(html).toHaveAttribute("data-theme", "light"); // explicit beats the OS
-    await page.getByTestId("theme-mode-system").click();
+    await pickTheme(page, "system");
     await expect(html).toHaveAttribute("data-theme", "dark");
 
     // The palette's "Toggle dark mode" still drives the same switch.
@@ -120,7 +120,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await page.getByTestId("palette-input").fill("toggle dark");
     await page.keyboard.press("Enter");
     await expect(html).toHaveAttribute("data-theme", "light");
-    await expect(page.getByTestId("theme-mode-light")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("theme-toggle")).toHaveAttribute("data-mode", "light");
   });
 
   test("the 404 renders inside the shell with nav and a link back to the board", async ({ page }) => {
@@ -128,7 +128,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(page.getByTestId("notfound")).toBeVisible();
     await expect(page.getByTestId("notfound")).toContainText("/SHL/nowhere/at/all");
     await expect(page.getByTestId("nav-board")).toBeVisible();
-    await expect(page.getByTestId("project-switcher")).toHaveValue("SHL");
+    await expectProject(page, "SHL");
     await page.getByTestId("notfound-back").click();
     await expect(page.getByTestId("board")).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/SHL/board");
@@ -178,7 +178,7 @@ test.describe("root picker (server with no boot project)", () => {
     await page.getByTestId("project-card").filter({ hasText: "PKR" }).click();
     await expect(page.getByTestId("board")).toBeVisible();
     await expect(page.getByTestId("ticket-card")).toHaveText(/Picker fixture/);
-    await expect(page.getByTestId("project-switcher")).toHaveValue("PKR");
+    await expectProject(page, "PKR");
     expect(new URL(page.url()).pathname).toBe("/PKR/board");
     // "/" is a real page here, so Back returns to it.
     await page.goBack();

@@ -28,6 +28,7 @@
   import type { ProjectFeed } from "../events/feed.svelte.ts";
   import { historyList } from "../api/history.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
+  import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { absoluteStamp } from "../lib/questions.ts";
   import { statusColor } from "../lib/statusColor.ts";
@@ -250,7 +251,7 @@
 
 <svelte:window onpopstate={peek.onPopState} onkeydown={onKeydown} />
 
-<section class="history" data-testid="history">
+<section class="history" class:narrow={layout.underRem(48)} data-testid="history">
   {#if feed.data}
     <p class="summary" data-testid="history-summary">
       {summary.count}
@@ -658,16 +659,14 @@
   .error {
     color: var(--tk-danger);
   }
-  @media (max-width: 48rem) {
-    .history {
-      --label-w: 10rem;
-    }
-    .label {
-      grid-template-columns: 8px minmax(0, 1fr);
-    }
-    .label .title,
-    .label .metric {
-      display: none;
-    }
+  .history.narrow {
+    --label-w: 10rem;
+  }
+  .narrow .label {
+    grid-template-columns: 8px minmax(0, 1fr);
+  }
+  .narrow .label .title,
+  .narrow .label .metric {
+    display: none;
   }
 </style>

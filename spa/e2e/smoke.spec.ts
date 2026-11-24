@@ -50,18 +50,16 @@ async function taskTitled(request: unknown, title: string): Promise<TaskRow> {
 test.describe("SPA smoke (ticket serve + built dist)", () => {
   test("root redirects to the primary and the switcher lists the registry", async ({ page }) => {
     await page.goto("/");
-    const select = page.getByTestId("project-switcher");
-    await expect(select).toBeVisible();
-    const options = select.locator("option");
-    expect(await options.count()).toBeGreaterThanOrEqual(1);
+    await page.getByTestId("project-switcher").click();
+    await expect(page.locator('[data-testid="project-item"][data-code="KITE"]')).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("Escape");
     // The root route redirected into the primary's board.
     await expect(page.getByTestId("board")).toBeVisible();
   });
 
-  test("the header's mark opens the picker, Back and a reload keep it (TCK-r08t)", async ({ page, request }) => {
-    await page.goto("/");
-    await expect(page.getByTestId("board")).toBeVisible();
-    await page.getByTestId("nav-home").click();
+  test("the 404's `Pick a project` opens the picker, Back and a reload keep it (TCK-r08t)", async ({ page, request }) => {
+    await page.goto("/-weird-/x");
+    await page.getByTestId("notfound-back").click();
     await expect(page.getByTestId("project-card").first()).toBeVisible();
     await expect(page.getByTestId("root-primary")).toBeVisible();
     await page.reload();

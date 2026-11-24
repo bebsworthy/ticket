@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { useProject } from "./fixture.ts";
+import { switchProject } from "./helpers.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -120,10 +121,10 @@ test.describe("ticket views (spawned server, hermetic temp projects)", () => {
   test("a project switch keeps the view and drops the filters", async ({ page }) => {
     await page.goto(`${p.base}/TVW/timeline?theme=storage&range=7d`);
     await expect(row(page, "TVW-0002")).toBeVisible();
-    await page.getByTestId("project-switcher").selectOption("OTV");
+    await switchProject(page, "OTV");
     await at(page, "/OTV/timeline");
     await expect(page.getByTestId("filter-theme")).toHaveValue("");
-    await page.getByTestId("project-switcher").selectOption("TVW");
+    await switchProject(page, "TVW");
     await at(page, "/TVW/timeline");
   });
 

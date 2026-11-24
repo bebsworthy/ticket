@@ -69,6 +69,7 @@
     ThemeRow,
   } from "../api/types.ts";
   import { invalidateTaskLists, type ProjectFeed, type SseEvent } from "../events/feed.svelte.ts";
+  import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
@@ -1256,7 +1257,13 @@
   onbeforeunload={onBeforeUnload}
 />
 
-<section class="detail" class:peek={embedded} data-testid="detail" data-deleted={isDeleted ? "" : undefined}>
+<section
+  class="detail"
+  class:peek={embedded}
+  class:narrow={layout.underRem(60)}
+  class:stacked={layout.under(900)}
+  class:tight={layout.underRem(45, embedded)}
+  data-testid="detail" data-deleted={isDeleted ? "" : undefined}>
   {#if show.error && !show.data}
     <p class="error" data-testid="detail-error">{(show.error as Error).message}</p>
   {:else if ticket && show.data}
@@ -2242,18 +2249,16 @@
     position: sticky;
     top: 0;
   }
-  @media (max-width: 900px) {
-    .decide-wrap.deciding {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .decide-col {
-      border-left: none;
-      border-top: 1px solid var(--tk-border);
-      max-height: none;
-      overflow-y: visible;
-      padding: var(--tk-space-4) 0 0;
-      position: static;
-    }
+  .stacked .decide-wrap.deciding {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stacked .decide-col {
+    border-left: none;
+    border-top: 1px solid var(--tk-border);
+    max-height: none;
+    overflow-y: visible;
+    padding: var(--tk-space-4) 0 0;
+    position: static;
   }
   .decide-banner {
     align-items: center;
@@ -2281,15 +2286,13 @@
   .decide-banner .mono {
     font-family: var(--tk-font-mono);
   }
-  @media (max-width: 60rem) {
-    .grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    /* TCK-0090: DOM order rules the stack — the document (id/title/
-       desc) leads, the sidebar (metadata) follows. Supersedes TCK-0078
-       F8's metadata-first `order: -1`, which buried the content below
-       the fold; the ≤45rem sticky Save bar below is untouched. */
+  .narrow .grid {
+    grid-template-columns: minmax(0, 1fr);
   }
+  /* TCK-0090: DOM order rules the stack — the document (id/title/
+     desc) leads, the sidebar (metadata) follows. Supersedes TCK-0078
+     F8's metadata-first `order: -1`, which buried the content below
+     the fold; the ≤45rem sticky Save bar below is untouched. */
   .head {
     border-bottom: 1px solid var(--tk-border);
     margin-bottom: var(--tk-space-3);
@@ -2560,30 +2563,27 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     overflow: hidden;
   }
-  @media (max-width: 45rem) {
-    .split {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    /* TCK-0078 (F6/F8): the stacked editor gets a sticky action bar —
-       Save visible without scrolling — and a shorter source floor so the
-       preview is reachable sooner. Full-bleed via the shell's 16px
-       padding; the bottom inset keeps the bar off the home indicator.
-       TCK-0099: the bar is the doc toolbar in its edit state, reordered
-       below the split (flex `order`) and stuck to the bottom instead of
-       the top. */
-    .source {
-      min-height: 16rem;
-    }
-    .toolbar.editing {
-      border-bottom: none;
-      border-top: 1px solid var(--tk-border);
-      bottom: 0;
-      margin: var(--tk-space-2) calc(-1 * var(--tk-space-4)) 0;
-      order: 2;
-      padding: var(--tk-space-2) var(--tk-space-4)
-        calc(var(--tk-space-2) + env(safe-area-inset-bottom, 0px));
-      top: auto;
-    }
+  .tight .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* TCK-0078 (F6/F8): the stacked editor gets a sticky action bar —
+     Save visible without scrolling — and a shorter source floor so the
+     preview is reachable sooner. Full-bleed via the shell's 16px
+     padding; the bottom inset keeps the bar off the home indicator.
+     TCK-0099: the bar is the doc toolbar in its edit state, reordered
+     below the split (flex `order`) and stuck to the bottom instead of
+     the top. */
+  .tight .source {
+    min-height: 16rem;
+  }
+  .tight .toolbar.editing {
+    border-bottom: none;
+    border-top: 1px solid var(--tk-border);
+    bottom: 0;
+    margin: var(--tk-space-2) calc(-1 * var(--tk-space-4)) 0;
+    order: 2;
+    padding: var(--tk-space-2) var(--tk-space-4) calc(var(--tk-space-2) + env(safe-area-inset-bottom, 0px));
+    top: auto;
   }
   .source {
     background: var(--tk-bg);
@@ -2929,14 +2929,12 @@
     position: sticky;
     top: 0;
   }
-  @media (max-width: 60rem) {
-    .side {
-      border-left: none;
-      max-height: none;
-      overflow-y: visible;
-      padding-left: 0;
-      position: static;
-    }
+  .narrow .side {
+    border-left: none;
+    max-height: none;
+    overflow-y: visible;
+    padding-left: 0;
+    position: static;
   }
   /* TCK-0101: the sidebar heading is .tk-section-label, each field's
      label .tk-field-label (tokens.css); only the stacking is local. */

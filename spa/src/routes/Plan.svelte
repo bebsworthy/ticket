@@ -24,6 +24,7 @@
   import { views } from "../lib/ticketViews.svelte.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import { actorText } from "../lib/actor.ts";
+  import { layout as shell } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import {
     afterDeps,
@@ -205,7 +206,7 @@
   </article>
 {/snippet}
 
-<section class="plan" data-testid="plan">
+<section class="plan" class:narrow={shell.underRem(48)} data-testid="plan">
   {#if plan.data && counts && plan.data.streams.length > 0}
     <p class="summary" data-testid="plan-summary">
       <span class="chip" data-state="ready">{counts.ready} ready</span>
@@ -657,12 +658,10 @@
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-xs);
   }
-  @media (max-width: 48rem) {
-    .layout {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .side {
-      position: static;
-    }
+  .narrow .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .narrow .side {
+    position: static;
   }
 </style>

@@ -42,6 +42,7 @@
   import { ConflictError } from "../api/envelope.ts";
   import type { AssetRow, QuestionInboxData, QuestionInboxRow, QuestionView } from "../api/types.ts";
   import { invalidate, projectKey, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
+  import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { actorText } from "../lib/actor.ts";
   import { detailFocusLink, questionMarkdown, questionPageLink } from "../lib/questions.ts";
@@ -354,7 +355,7 @@
 
 <svelte:window onkeydown={onKeydown} onpopstate={peek.onPopState} />
 
-<section class="page" class:docked={peek.id !== null} data-testid="question-page" data-qid={target}>
+<section class="page" class:docked={peek.id !== null && layout.docks} data-testid="question-page" data-qid={target}>
   <nav class="nav" aria-label="Question navigation">
     <a class="back" href={inboxPath} data-testid="qp-back" onclick={back}>← Questions</a>
   </nav>
@@ -449,13 +450,11 @@
     max-width: 760px;
     min-width: 0;
   }
-  /* TCK-srfk: with the ticket drawer open (docked from 62.5rem, see
-     PeekDrawer), the page moves left and yields the drawer's width. */
-  @media (min-width: 62.5rem) {
-    .page.docked {
-      margin-left: 0;
-      margin-right: max(0px, calc(min(44rem, 50vw) - (100vw - 100%) / 2 + var(--tk-space-3)));
-    }
+  /* TCK-srfk: with the ticket drawer docked (see PeekDrawer), the page
+     moves left and yields the drawer's width. */
+  .page.docked {
+    margin-left: 0;
+    margin-right: max(0px, calc(min(44rem, (100vw - var(--shell-side, 0px)) / 2) - (100vw - var(--shell-side, 0px) - 100%) / 2 + var(--tk-space-3)));
   }
   .nav {
     align-items: center;

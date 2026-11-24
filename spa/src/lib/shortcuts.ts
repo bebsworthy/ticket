@@ -53,6 +53,7 @@ export const shortcuts: readonly Shortcut[] = [
   { id: "question-escape", scope: "question", keys: "esc", description: "Close the open text box, then back to the inbox" },
   { id: "global-palette", scope: "global", keys: "⌘K / ctrl K", description: "Command palette — jump or run" },
   { id: "global-help", scope: "global", keys: "?", description: "This sheet" },
+  { id: "global-sidebar", scope: "global", keys: "[", description: "Fold or unfold the sidebar" },
   // TCK-0099: the detail page's edit key.
   { id: "detail-edit", scope: "global", keys: "e (detail)", description: "Edit the open description or spec" },
   { id: "detail-save", scope: "global", keys: "⌘S (detail)", description: "Save the open editor pane" },

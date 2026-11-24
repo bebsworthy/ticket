@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-f5at — Sidebar.** A sidebar replaces the top bar and the views get its
+  height. The mark and the project's code open a project menu with open tickets
+  and questions to decide per project, and All questions. The sidebar folds to
+  icons (its button or `[`; remembered, folded on narrower windows until you
+  choose) and slides in on a phone. The mark no longer opens the project picker.
 - **TCK-rxzg — Filters and the peek drawer on Plan.** The plan has the shared
   filter row: tickets that don't match are hidden, a stream says how many it
   hides and whether the next one is among them, and progress and order still

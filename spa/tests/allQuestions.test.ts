@@ -15,7 +15,7 @@ import { parseRoute, router } from "../src/lib/router.svelte.ts";
 import { undo } from "../src/lib/undo.svelte.ts";
 import { invalidate, resetQueries, trackMounted, useQuery } from "../src/state/queries.svelte.ts";
 import type { ErrorBody, GlobalInboxRow } from "../src/api/types.ts";
-import { envelopeError, mountInto, navigate, ok, settled } from "./helpers.ts";
+import { envelopeError, mountInto, navigate, ok, openMenu, settled } from "./helpers.ts";
 
 function row(project: string, id: string, patch: Partial<GlobalInboxRow> = {}): GlobalInboxRow {
   return {
@@ -245,7 +245,7 @@ describe("the route", () => {
     await openInbox();
     expect(one("nav-board")).toBeNull();
     expect(one("nav-new-ticket")).toBeNull();
-    expect((one("project-switcher") as HTMLSelectElement).value).toBe("q");
+    expect(text(one("project-switcher"))).toContain("All questions");
     expect(all("inbox-group").map(text)).toEqual([
       "TCK · TCK-0001 TCK host",
       "ALP · ALP-0001 ALP host",
@@ -760,10 +760,9 @@ describe("the ways in", () => {
     const server = fakeServer(SHARED());
     open("/TCK/q");
     await settled(() => expect(all("inbox-row").length).toBe(2));
-    const select = one("project-switcher") as HTMLSelectElement;
-    select.value = "q";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    flushSync();
+    openMenu("project-switcher");
+    await settled(() => expect(one("project-item-all")).not.toBeNull());
+    click(one("project-item-all"));
     expect(location.pathname).toBe("/q");
     await settled(() => expect(all("inbox-row").length).toBe(3));
 

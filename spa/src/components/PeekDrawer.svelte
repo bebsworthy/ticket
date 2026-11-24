@@ -8,6 +8,7 @@
   // Hosts: the board, the history timeline, the questions inbox and the
   // question page.
   import type { ProjectFeed } from "../events/feed.svelte.ts";
+  import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import Detail from "../routes/Detail.svelte";
 
@@ -30,16 +31,17 @@
     /** The drawer's testid; the bar's buttons are `<testid>-full` / `-close`. */
     testid?: string;
     label?: string;
-    /** The question surfaces: from 62.5rem the drawer is `min(44rem,
-     * 50vw)` wide and the host reserves that width (it pushes, never
-     * covers, the question); below it overlays as everywhere else. */
+    /** The question surfaces: where the page has the room (`layout.docks`)
+     * the drawer takes at most half of it and the host reserves that width
+     * (it pushes, never covers, the question); else it overlays as
+     * everywhere else. */
     docked?: boolean;
   } = $props();
 
   const fullHref = $derived(`/${code}/t/${encodeURIComponent(id)}`);
 </script>
 
-<aside class="peek" class:docked data-testid={testid} aria-label={label ?? `Peek ${id}`}>
+<aside class="peek" class:docked={docked && layout.docks} data-testid={testid} aria-label={label ?? `Peek ${id}`}>
   <div class="peek-bar">
     {#if from}
       <span class="from" data-testid={`${testid}-from`}
@@ -108,10 +110,8 @@
   }
   /* Keep in step with the hosts' reserved inset (QuestionsInbox.svelte,
      QuestionPage.svelte). */
-  @media (min-width: 62.5rem) {
-    .peek.docked {
-      width: min(44rem, 50vw);
-    }
+  .peek.docked {
+    width: min(44rem, (100vw - var(--shell-side, 0px)) / 2);
   }
   @media (max-width: 48rem) {
     .peek {

@@ -100,3 +100,22 @@ export async function sseProbe(
   await frame("hello");
   return { next: frame, close: () => controller.abort() };
 }
+
+/** The project menu (TCK-f5at): the row of `code`, or All questions. */
+export async function switchProject(page: Page, to: string | { all: true }): Promise<void> {
+  await page.getByTestId("project-switcher").click();
+  if (typeof to === "string") await page.locator(`[data-testid="project-item"][data-code="${to}"]`).click();
+  else await page.getByTestId("project-item-all").click();
+}
+
+/** The project the shell is on (null: none). */
+export async function expectProject(page: Page, code: string): Promise<void> {
+  await expect(page.getByTestId("project-switcher")).toHaveAttribute("data-code", code);
+}
+
+/** The sidebar's color theme menu. */
+export async function pickTheme(page: Page, mode: "system" | "light" | "dark"): Promise<void> {
+  await page.getByTestId("theme-toggle").click();
+  await page.getByTestId(`theme-mode-${mode}`).click();
+  await expect(page.getByTestId("theme-menu")).toHaveCount(0);
+}

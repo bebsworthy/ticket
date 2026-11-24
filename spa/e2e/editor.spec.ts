@@ -334,7 +334,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe("dark");
     // …and the accent buttons invert their foreground in dark mode
     // (--tk-on-accent #12161c on the lightened accent, not white).
-    const onAccent = await page.getByRole("button", { name: "+ New" }).evaluate(
+    const onAccent = await page.getByTestId("nav-new-ticket").evaluate(
       (el) => getComputedStyle(el).color,
     );
     expect(onAccent).toBe("rgb(18, 22, 28)");
@@ -474,7 +474,6 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
 
     // The breadcrumb + the active Board nav.
     await expect(page.getByTestId("breadcrumb")).toHaveText(new RegExp(`EDT\\s*/\\s*doing\\s*/\\s*${id}`));
-    await expect(page.getByTestId("nav-board")).toHaveClass(/active/);
     await expect(page.getByTestId("nav-board")).toHaveAttribute("aria-current", "page");
 
     // The long spec: the toolbar sits ABOVE the document and stays pinned

@@ -305,6 +305,12 @@ discover a new gotcha, add it here under its area.
 - A menu, popover or sheet opened from the detail sidebar is portalled: the
   sidebar is a sticky scroller (it clips and stacks), and `.decide-page` is a
   size container, which makes `position: fixed` relative to it.
+- A layout breakpoint asks `lib/layout.svelte.ts` (`layout.under(px)`), not a
+  `@media (max-width)`: the sidebar takes 52 or 208 px of the window. Media
+  queries stay for touch and the phone (48rem). Don't import
+  `svelte/reactivity/window`: it calls `matchMedia` at import, which jsdom lacks.
+- A Bits dialog misses the first tap outside on a touch screen: its overlay
+  closes it on `click` too (`Sidebar.svelte`).
 - A Bits menu trigger opens on a touch's `pointerup`; the tap's `click` then
   hits whatever opened under the finger. A bottom sheet opens on the `click`
   (`AssetMenu.svelte`). Only Playwright's `tap()` shows it, never `click()`.

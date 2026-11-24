@@ -8,9 +8,8 @@
 //
 // Covers the ruled acceptance: cards no longer claim touch gestures
 // (touch-action released; a touch press never arms the drag — while a
-// mouse press still does), the shell fits 360px in ONE header row with nav,
-// search, help, and the theme choice behind the menu button (TCK-0100) and
-// no horizontal page scroll, the palette/help entries exist on touch (menu)
+// mouse press still does), the shell fits 360px in ONE row with everything
+// else in the menu button's panel (TCK-f5at) and no horizontal page scroll, the palette/help entries exist on touch (menu)
 // and on desktop (header), a kebab Move-to…
 // completes a status change by tap, and on the stacked detail the
 // metadata leads while the edit-mode Save bar stays in the viewport.
@@ -20,6 +19,7 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { expect, test, type Page } from "@playwright/test";
 import { nextFrames, useProject } from "./fixture.ts";
+import { pickTheme, switchProject } from "./helpers.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -86,49 +86,76 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     await expect(page.locator(r('[data-status="idea"] [data-id="MOB-0002"]'))).toBeVisible();
   });
 
-  test("shell fits 360px: ONE header row; the menu reveals nav, search, help, theme; no horizontal scroll", async ({
+  test("shell fits 360px: ONE row; the menu button's panel has the rest; no horizontal scroll", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.goto(`${p.base}/MOB`);
     await expect(page.getByTestId("board")).toBeVisible();
 
-    // TCK-0100: the chrome is one compact row — switcher · + New · menu —
-    // (TCK-0078's wrap took three rows, ~145px) and no visible "Project".
-    const header = await page.locator("header.top").boundingBox();
-    expect(header).not.toBeNull();
-    expect(header!.height).toBeLessThan(64);
-    for (const id of ["nav-home", "project-switcher", "nav-new-ticket", "nav-menu"]) {
-      const box = await page.getByTestId(id).boundingBox();
-      expect(box, id).not.toBeNull();
-      expect(box!.x + box!.width, id).toBeLessThanOrEqual(360);
-      expect(box!.y + box!.height, id).toBeLessThanOrEqual(header!.y + header!.height);
+    // One compact row — menu button · page name · New ticket.
+    const row = page.getByTestId("phone-row");
+    const box = await row.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThan(64);
+    for (const id of ["nav-menu", "phone-page", "nav-new-ticket"]) {
+      const inner = await row.getByTestId(id).boundingBox();
+      expect(inner, id).not.toBeNull();
+      expect(inner!.x + inner!.width, id).toBeLessThanOrEqual(360);
+      expect(inner!.y + inner!.height, id).toBeLessThanOrEqual(box!.y + box!.height);
     }
-    // The "Project" label is screen-reader-only now (a 1px clipped box).
-    const label = await page.getByTestId("project-switcher-label").boundingBox();
-    expect(label === null || label.width <= 1).toBe(true);
-    await expect(page.getByTestId("nav-board")).toBeHidden();
+    await expect(page.getByTestId("phone-page")).toHaveText("Board");
+    await expect(page.getByTestId("nav-board")).toHaveCount(0);
+    await expect(page.getByTestId("nav-fold")).toHaveCount(0);
 
-    // The menu button reveals everything else, all inside 360px.
+    // The menu button opens everything else as a modal panel from the left.
     const menu = page.getByTestId("nav-menu");
+    const panel = page.getByTestId("nav-panel");
     await menu.click();
     await expect(menu).toHaveAttribute("aria-expanded", "true");
-    for (const id of ["nav-board", "nav-themes", "nav-questions", "nav-palette", "nav-help", "theme-toggle"]) {
-      const box = await page.getByTestId(id).boundingBox();
-      expect(box, id).not.toBeNull();
-      expect(box!.x, id).toBeGreaterThanOrEqual(0);
-      expect(box!.x + box!.width, id).toBeLessThanOrEqual(360);
+    for (const id of [
+      "project-switcher",
+      "nav-palette",
+      "nav-board",
+      "nav-themes",
+      "nav-questions",
+      "nav-help",
+      "theme-toggle",
+    ]) {
+      const inner = await panel.getByTestId(id).boundingBox();
+      expect(inner, id).not.toBeNull();
+      expect(inner!.x, id).toBeGreaterThanOrEqual(0);
+      expect(inner!.x + inner!.width, id).toBeLessThanOrEqual(360);
     }
-    // Navigating from the menu closes it.
+    await expect(panel.getByTestId("nav-fold")).toHaveCount(0);
+    // Focus moved in and Tab keeps it there.
+    const inside = () => panel.evaluate((el) => el.contains(document.activeElement));
+    await expect.poll(inside).toBe(true);
+    for (let i = 0; i < 14; i += 1) {
+      await page.keyboard.press("Tab");
+      expect(await inside()).toBe(true);
+    }
+    // Esc closes it, and the menu button has the focus back.
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(menu).toBeFocused();
+    // Navigating from the panel closes it.
+    await menu.click();
     await page.getByTestId("nav-themes").click();
     await expect(page.getByTestId("themes")).toBeVisible();
-    await expect(menu).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("nav-themes")).toBeHidden();
-    // An outside tap closes it too.
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId("phone-page")).toHaveText("Themes");
+    // So does going back, and a press outside it.
     await menu.click();
-    await expect(page.getByTestId("nav-board")).toBeVisible();
-    await page.locator("main").click({ position: { x: 10, y: 300 } });
-    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await expect(panel).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("board")).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await menu.click();
+    await expect(panel).toBeVisible();
+    await page.touchscreen.tap(350, 400);
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId("board")).toBeVisible();
 
     const overflow = await page.evaluate(
       () => document.scrollingElement?.scrollWidth ?? document.documentElement.scrollWidth,
@@ -136,7 +163,41 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     expect(overflow).toBeLessThanOrEqual(361);
   });
 
-  test("palette + help: menu entries on a phone; visible header buttons on desktop (TCK-0100)", async ({ page, browser }) => {
+  test("the panel: the project menu over it, the color theme, and a question page's Esc (TCK-f5at)", async ({ page }) => {
+    cli(["task", "MOB-0001", "question", "add"], {
+      input: "# Which way?\n\nContext.\n\n## Left\nBody.\n\n## Right\nBody.\n",
+    });
+    const open = await (await fetch(`${p.base}/api/projects/MOB/questions?status=open`)).json();
+    const qid = open.data.rows[0].id as string;
+    await page.goto(`${p.base}/MOB/q/${qid}`);
+    await expect(page.getByTestId("question-page")).toBeVisible();
+    await expect(page.getByTestId("phone-page")).toHaveText("Question");
+    const panel = page.getByTestId("nav-panel");
+    // Esc closes the panel and is not the page's "back to the inbox" too.
+    await page.getByTestId("nav-menu").click();
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId("question-page")).toBeVisible();
+    // The project menu opens over the panel; its Esc leaves the panel open.
+    await page.getByTestId("nav-menu").click();
+    await page.getByTestId("project-switcher").click();
+    await expect(page.locator('[data-testid="project-item"][data-code="MOB"]')).toContainText("open");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("project-menu")).toHaveCount(0);
+    await expect(panel).toBeVisible();
+    await pickTheme(page, "dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await pickTheme(page, "system");
+    await expect(panel).toBeVisible();
+    // A row of it navigates, and the panel goes.
+    await switchProject(page, { all: true });
+    await expect(page).toHaveURL(/\/q$/);
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId("phone-page")).toHaveText("All questions");
+  });
+
+  test("palette + help: in the panel on a phone; in the sidebar on desktop (TCK-0100)", async ({ page, browser }) => {
     await page.goto(`${p.base}/MOB`);
     // Touch context: both live in the phone menu and both open.
     await page.getByTestId("nav-menu").click();
@@ -151,8 +212,8 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     await page.getByTestId("help-overlay").click({ position: { x: 8, y: 8 } });
     await expect(page.getByTestId("shortcut-help")).toHaveCount(0);
 
-    // Desktop context (fine pointer, no touch): TCK-0100 shows the Search
-    // field and ? in the header itself — no menu button. The parent
+    // Desktop context (fine pointer, no touch): the Search
+    // field and ? are in the sidebar itself — no menu button. The parent
     // project emulates a phone, and contexts inherit its device options —
     // so the desktop regime is asserted EXPLICITLY here.
     const desktop = await browser.newContext({
@@ -165,7 +226,7 @@ test.describe("mobile (spawned server, hermetic temp project)", () => {
     await expect(page2.getByTestId("nav-palette")).toBeVisible();
     await expect(page2.getByTestId("nav-palette")).toContainText("Search");
     await expect(page2.getByTestId("nav-help")).toBeVisible();
-    await expect(page2.getByTestId("nav-menu")).toBeHidden();
+    await expect(page2.getByTestId("nav-menu")).toHaveCount(0);
     await desktop.close();
   });
 
