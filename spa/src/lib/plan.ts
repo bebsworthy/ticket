@@ -3,6 +3,7 @@
 // The server computes every state; this module only arranges and words it.
 
 import type { PlanData, PlanFacets, PlanStream, PlanTicket } from "../api/types.ts";
+import { actorText } from "./actor.ts";
 import { matchesFilters } from "./boardFilters.ts";
 import { sharedFilterCount, type SharedFilters } from "./sharedFilters.ts";
 
@@ -248,4 +249,51 @@ export function stateCounts(data: PlanData): Record<PlanStream["state"], number>
 /** Shown tickets across the given streams. */
 export function ticketCount(streams: ShownStream[]): number {
   return streams.reduce((sum, stream) => sum + stream.tickets.length, 0);
+}
+
+/** A stream's shown tickets as its card lists them (TCK-svpd): the open
+ * ones, and the finished ones (done, canceled, deleted) that fold away;
+ * each part keeps plan order. */
+export function foldTickets(tickets: PlanTicket[]): { open: PlanTicket[]; finished: PlanTicket[] } {
+  return {
+    open: tickets.filter((ticket) => !ticket.closed),
+    finished: tickets.filter((ticket) => ticket.closed),
+  };
+}
+
+/** The fold's line: `14 done · 1 canceled · 1 deleted`, zeros left out. */
+export function finishedLabel(finished: PlanTicket[]): string {
+  const counts = { done: 0, canceled: 0, deleted: 0 };
+  for (const ticket of finished) {
+    counts[ticket.deleted ? "deleted" : ticket.status === "canceled" ? "canceled" : "done"] += 1;
+  }
+  return Object.entries(counts)
+    .filter(([, n]) => n > 0)
+    .map(([word, n]) => `${n} ${word}`)
+    .join(" · ");
+}
+
+/** Who a stream belongs to, said once on it (TCK-svpd): its claimant, else
+ * the one assignee its tickets name — unless an open ticket is unassigned,
+ * which the stream's line would wrongly cover. */
+export function streamOwner(stream: PlanStream): { name: string; claimed: boolean } | null {
+  if (stream.claimed_by) return { name: actorText(stream.claimed_by), claimed: true };
+  if (stream.tickets.some((ticket) => !ticket.closed && !ticket.assignee)) return null;
+  const names = new Set(stream.tickets.flatMap((ticket) => (ticket.assignee ? [actorText(ticket.assignee)] : [])));
+  const [name] = names;
+  return name !== undefined && names.size === 1 ? { name, claimed: false } : null;
+}
+
+/** `claimed by X` · `assignee: X`, or null when nobody owns the stream. */
+export function ownerLabel(stream: PlanStream): string | null {
+  const owner = streamOwner(stream);
+  if (owner === null) return null;
+  return `${owner.claimed ? "claimed by " : "assignee: "}${owner.name}`;
+}
+
+/** A ticket's assignee, when its stream does not already say it. */
+export function shownAssignee(stream: PlanStream, ticket: PlanTicket): string | null {
+  if (!ticket.assignee) return null;
+  const name = actorText(ticket.assignee);
+  return streamOwner(stream)?.name === name ? null : name;
 }

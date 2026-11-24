@@ -1,20 +1,24 @@
 // The Plan view (TCK-0138; layout TCK-6bqf): the pure helpers and the
 // read-only route — steps of unfinished work ("Ready now" first), full
 // cards with "Next" only on startable streams, compact rows on waiting
-// ones, done streams folded away, the unplanned side list, empty states.
+// ones, finished tickets and done streams folded away (TCK-svpd), the unplanned side list, empty states.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Plan from "../src/routes/Plan.svelte";
 import {
   afterDeps,
   filterPlan,
+  finishedLabel,
+  foldTickets,
   hiddenLabel,
+  ownerLabel,
   planLayout,
   planOrder,
   planReleases,
   planTitle,
   progressLabel,
   progressRatio,
+  shownAssignee,
   shownBlockers,
   stateCounts,
   stateLabel,
@@ -271,6 +275,41 @@ describe("plan helpers", () => {
     expect(shown("Act", 1)).toEqual({ outOfOrder: [], inOrder: [] });
     expect(shown("Par", 0).outOfOrder).toEqual([{ where: "later in this stream", ids: ["PLN-p2"] }]);
   });
+
+  it("splits off the finished tickets and counts them by outcome (TCK-svpd)", () => {
+    const { open, finished } = foldTickets([
+      ticket("PLN-1", "done"),
+      ticket("PLN-2", "todo"),
+      ticket("PLN-3", "canceled"),
+      ticket("PLN-4", "todo", { deleted: true, closed: true }),
+      ticket("PLN-5", "doing"),
+      ticket("PLN-6", "done"),
+      ticket("PLN-7", "done", { deleted: true }),
+    ]);
+    expect(open.map((t) => t.id)).toEqual(["PLN-2", "PLN-5"]);
+    expect(finished.map((t) => t.id)).toEqual(["PLN-1", "PLN-3", "PLN-4", "PLN-6", "PLN-7"]);
+    expect(finishedLabel(finished)).toBe("2 done · 1 canceled · 2 deleted");
+    expect(finishedLabel(finished.slice(0, 1))).toBe("1 done");
+  });
+
+  it("says a stream's owner once, and a ticket's assignee only when it differs (TCK-svpd)", () => {
+    const mine = ticket("PLN-1", "todo", { assignee: "agent:ada for Bo" });
+    const other = ticket("PLN-2", "todo", { assignee: "cy" });
+    const free = ticket("PLN-3", "todo");
+    const freeDone = ticket("PLN-4", "done");
+    const claimed = stream("S", { claimed_by: "agent:ada for Bo", tickets: [mine, other, free] });
+    expect(ownerLabel(claimed)).toBe("claimed by agent · ada, on behalf of Bo");
+    expect([mine, other, free].map((t) => shownAssignee(claimed, t))).toEqual([null, "cy", null]);
+    // Unclaimed: the one assignee, finished unassigned tickets aside.
+    const shared = stream("S", { tickets: [mine, freeDone] });
+    expect(ownerLabel(shared)).toBe("assignee: agent · ada, on behalf of Bo");
+    expect(shownAssignee(shared, mine)).toBeNull();
+    // An unassigned open ticket, or two assignees: nothing to say once.
+    for (const tickets of [[mine, free], [mine, other], [freeDone], []]) {
+      expect(ownerLabel(stream("S", { tickets }))).toBeNull();
+    }
+    expect(shownAssignee(stream("S", { tickets: [mine, free] }), mine)).toBe("agent · ada, on behalf of Bo");
+  });
 });
 
 describe("the Plan route", () => {
@@ -310,16 +349,23 @@ describe("the Plan route", () => {
     expect(a.querySelector('[data-testid="plan-stream-progress"]')?.textContent).toBe("1/3 done");
     expect(a.querySelector('[data-testid="plan-stream-claim"]')?.textContent).toContain("agent-a");
     expect(a.querySelector('[data-testid="plan-stream-unblocks"]')?.textContent).toMatch(/unblocks\s*B\s*C/);
+    // Open tickets first, as full cards; the finished one folds to a row.
     const cards = [...a.querySelectorAll('[data-testid="plan-card"]')];
-    expect(cards.map((card) => card.getAttribute("data-id"))).toEqual(["PLN-a1a1", "PLN-b2b2", "PLN-c3c3"]);
-    expect(cards[0]!.classList.contains("closed")).toBe(true);
-    expect(cards[1]!.getAttribute("aria-current")).toBe("step");
-    expect(cards[1]!.querySelector('[data-testid="plan-card-next"]')).not.toBeNull();
-    expect(cards[1]!.querySelector('[data-testid="plan-card-assignee"]')?.textContent).toBe("assignee: agent-a");
-    expect(cards[2]!.querySelector('[data-testid="plan-card-out-of-order"]')?.textContent?.trim()).toBe(
+    expect(cards.map((card) => card.getAttribute("data-id"))).toEqual(["PLN-b2b2", "PLN-c3c3", "PLN-a1a1"]);
+    const fold = a.querySelector<HTMLDetailsElement>('[data-testid="plan-finished"]')!;
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector("summary")?.textContent).toBe("1 done");
+    expect(fold.contains(cards[2]!)).toBe(true);
+    expect(cards[2]!.classList.contains("compact")).toBe(true);
+    expect(cards[2]!.classList.contains("closed")).toBe(true);
+    expect(cards[0]!.getAttribute("aria-current")).toBe("step");
+    expect(cards[0]!.querySelector('[data-testid="plan-card-next"]')).not.toBeNull();
+    // The claim already says who.
+    expect(cards[0]!.querySelector('[data-testid="plan-card-assignee"]')).toBeNull();
+    expect(cards[1]!.querySelector('[data-testid="plan-card-out-of-order"]')?.textContent?.trim()).toBe(
       "blocked by PLN-zzzz (no stream) · not in plan order",
     );
-    expect(cards[1]!.getAttribute("href")).toBe("/PLN/t/PLN-b2b2");
+    expect(cards[0]!.getAttribute("href")).toBe("/PLN/t/PLN-b2b2");
     // A waiting stream: plain "Waiting" (the deps in its after list, the
     // transitive set in the tooltip), compact rows, no "Next".
     const b = target.querySelector('[data-stream="B"]')!;
@@ -329,7 +375,9 @@ describe("the Plan route", () => {
     expect(b.querySelector('[data-testid="plan-stream-after"] [data-met="false"]')?.textContent).toBe("A");
     const rows = [...b.querySelectorAll('[data-testid="plan-card"]')];
     expect(rows.every((row) => row.classList.contains("compact"))).toBe(true);
-    expect(rows[0]!.classList.contains("deleted")).toBe(true);
+    expect(rows.map((row) => row.getAttribute("data-id"))).toEqual(["PLN-e5e5", "PLN-d4d4"]);
+    expect(rows[1]!.classList.contains("deleted")).toBe(true);
+    expect(b.querySelector('[data-testid="plan-finished"] summary')?.textContent).toBe("1 deleted");
     expect(b.querySelector('[aria-current="step"]')).toBeNull();
     expect(b.querySelector('[data-testid="plan-card-next"]')).toBeNull();
     expect(target.querySelector('[data-testid="plan-done"]')).toBeNull();
@@ -345,7 +393,17 @@ describe("the Plan route", () => {
   it("folds done streams into a closed block and marks met deps", async () => {
     data = {
       streams: [
-        stream("old", { state: "done", progress: { done: 2, total: 2 }, tickets: [ticket("PLN-o1o1", "done"), ticket("PLN-o2o2", "done")] }),
+        stream("old", {
+          state: "done",
+          progress: { done: 2, total: 2 },
+          tickets: [ticket("PLN-o1o1", "done", { assignee: "old" }), ticket("PLN-o2o2", "canceled")],
+        }),
+        stream("other", {
+          after: ["old"],
+          state: "done",
+          progress: { done: 1, total: 1 },
+          tickets: [ticket("PLN-p1p1", "done", { assignee: "cy" })],
+        }),
         stream("new", { after: ["old"], wave: 1, progress: { done: 0, total: 1 }, current: "PLN-n1n1", tickets: [ticket("PLN-n1n1", "todo")] }),
       ],
       waves: [["old"], ["new"]],
@@ -357,8 +415,17 @@ describe("the Plan route", () => {
     });
     const done = target.querySelector<HTMLDetailsElement>('[data-testid="plan-done"]')!;
     expect(done.open).toBe(false);
-    expect(done.querySelector("summary")?.textContent).toMatch(/Done\s*1 stream · 2 tickets/);
-    expect(done.querySelector('[data-stream="old"]')).not.toBeNull();
+    expect(done.querySelector("summary")?.textContent).toMatch(/Done\s*2 streams · 3 tickets/);
+    // One closed line per stream; an assignee named like it goes unsaid.
+    const old = done.querySelector<HTMLDetailsElement>('[data-stream="old"]')!;
+    expect(old.open).toBe(false);
+    expect(old.querySelector("summary")?.textContent?.replace(/\s+/g, " ").trim()).toBe("old 2/2");
+    expect(old.querySelectorAll('[data-testid="plan-card"]').length).toBe(2);
+    expect(old.querySelector('[data-id="PLN-o2o2"] [data-testid="plan-card-closed"]')?.textContent).toBe("canceled");
+    expect(old.querySelector('[data-testid="plan-card-assignee"]')).toBeNull();
+    const other = done.querySelector('[data-stream="other"] summary')!;
+    expect(other.querySelector('[data-testid="plan-stream-owner"]')?.textContent).toBe("assignee: cy");
+    expect(other.querySelector('[data-met="true"]')?.textContent).toContain("old");
     const steps = target.querySelectorAll('[data-testid="plan-step"]');
     expect(steps.length).toBe(1);
     const fresh = steps[0]!.querySelector('[data-stream="new"]')!;
@@ -381,6 +448,16 @@ describe("the Plan route", () => {
     expect(a.querySelector('[data-testid="plan-stream-hidden"]')?.textContent).toBe("2 hidden by filters, including Next");
     expect(target.querySelector('[data-testid="plan-summary"]')?.textContent).toContain("3 streams");
     expect(target.querySelector('[data-testid="plan-unplanned"]')?.textContent).toContain("1 hidden by filters");
+
+    // Typed text opens the folds that hold what it found, and only then.
+    views.setShared("q", "a1a1");
+    await settled(() => {
+      expect(target.querySelector<HTMLDetailsElement>('[data-stream="A"] [data-testid="plan-finished"]')?.open).toBe(true);
+    });
+    views.setShared("q", "");
+    await settled(() => {
+      expect(target.querySelector<HTMLDetailsElement>('[data-stream="A"] [data-testid="plan-finished"]')?.open).toBe(false);
+    });
 
     // The first step drops: the second keeps its heading.
     views.setShared("q", "e5e5");

@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-svpd — Plan folds finished work.** A stream still in progress shows its
+  open tickets first and folds the finished ones into one line (`14 done · 1
+  canceled`). The Done block lists one line per stream, its tickets on a click.
+  A stream names its owner once; a ticket names only a different assignee.
 - **TCK-f5at — Sidebar.** A sidebar replaces the top bar and the views get its
   height. The mark and the project's code open a project menu with open tickets
   and questions to decide per project, and All questions. The sidebar folds to

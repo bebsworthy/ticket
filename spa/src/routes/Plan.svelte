@@ -3,9 +3,10 @@
   // work plan, READ-ONLY. The page scrolls down only: "Ready now" (every
   // ready or active stream) first, then one "Then" step per dependency
   // layer of the waiting streams, then the finished streams folded into
-  // one closed "Done" block. Streams wrap in a grid. Ready/active streams
-  // show full ticket cards with the current one marked "Next"; waiting and
-  // done streams show compact rows. A blocker shows only when the plan
+  // one closed "Done" block, one line each. Streams wrap in a grid.
+  // Ready/active streams show full ticket cards with the current one
+  // marked "Next"; waiting streams show compact rows. An unfinished
+  // stream's finished tickets fold into one line (TCK-svpd). A blocker shows only when the plan
   // order does not imply it, or it matters now (TCK-ecm6). The unplanned
   // todo tickets sit in a side list. Plans are written on the CLI (`ticket plan set`).
   //
@@ -23,31 +24,35 @@
   import { createPeek } from "../lib/peek.svelte.ts";
   import { views } from "../lib/ticketViews.svelte.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
-  import { actorText } from "../lib/actor.ts";
   import { layout as shell } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import {
     afterDeps,
     filterPlan,
+    finishedLabel,
+    foldTickets,
     hiddenLabel,
+    ownerLabel,
     planLayout,
     planOrder,
     planReleases,
     planTitle,
     progressLabel,
     progressRatio,
+    shownAssignee,
     shownBlockers,
     startable,
     stateCounts,
     stateLabel,
     stateTitle,
+    streamOwner,
     ticketCount,
     unblocks,
     type ShownBlockers,
     type ShownStream,
   } from "../lib/plan.ts";
   import { statusColor } from "../lib/statusColor.ts";
-  import type { PlanData } from "../api/types.ts";
+  import type { PlanData, PlanStream, PlanTicket } from "../api/types.ts";
 
   let { code, feed }: { code: string; feed: ProjectFeed } = $props();
   const projectCode = untrack(() => code);
@@ -69,6 +74,9 @@
       ? filterPlan(plan.data, layout, views.shared)
       : { steps: [], done: [], unplanned: [], nothing: false },
   );
+
+  // Typed text opens the folds, so that what it found shows.
+  const searching = $derived(views.shared.q.trim().length > 0);
 
   // What the filter row offers (TCK-jg75).
   $effect(() => {
@@ -106,11 +114,116 @@
   {/if}
 {/snippet}
 
+{#snippet dot(ticket: PlanTicket)}
+  <span class="dot" style="background: {statusColor(ticket.status)}" aria-hidden="true"></span>
+{/snippet}
+
+{#snippet fullCard(stream: PlanStream, ticket: PlanTicket)}
+  {@const isNext = ticket.id === stream.current}
+  {@const shown = shownBlockers(order, stream, ticket)}
+  {@const assignee = shownAssignee(stream, ticket)}
+  <a
+    class="card"
+    class:current={isNext}
+    class:peeked={ticket.id === peek.id}
+    href={href(ticket.id)}
+    data-testid="plan-card"
+    data-id={ticket.id}
+    aria-current={isNext ? "step" : undefined}
+    onclick={(event) => open(event, ticket.id)}
+  >
+    <span class="line">
+      {@render dot(ticket)}
+      <span class="id mono">{ticket.id}</span>
+      <span class="status">{ticket.status}</span>
+      {#if isNext}<span class="next" data-testid="plan-card-next">Next</span>{/if}
+    </span>
+    <span class="title">{ticket.title}</span>
+    {#if assignee !== null || shown.inOrder.length > 0 || shown.outOfOrder.length > 0}
+      <span class="flags">
+        {#if assignee !== null}<span data-testid="plan-card-assignee">assignee: {assignee}</span>{/if}
+        {@render blockers(shown)}
+      </span>
+    {/if}
+  </a>
+{/snippet}
+
+{#snippet row(stream: PlanStream, ticket: PlanTicket)}
+  {@const assignee = shownAssignee(stream, ticket)}
+  <a
+    class="card compact"
+    class:closed={ticket.closed}
+    class:deleted={ticket.deleted}
+    class:peeked={ticket.id === peek.id}
+    href={href(ticket.id)}
+    data-testid="plan-card"
+    data-id={ticket.id}
+    onclick={(event) => open(event, ticket.id)}
+  >
+    {@render dot(ticket)}
+    <span class="id mono">{ticket.id}</span>
+    <span class="title" title={ticket.title}>{ticket.title}</span>
+    {#if ticket.deleted || ticket.status === "canceled"}
+      <span class="who" data-testid="plan-card-closed">{ticket.deleted ? "deleted" : "canceled"}</span>
+    {/if}
+    {#if assignee !== null}<span class="who" data-testid="plan-card-assignee">assignee: {assignee}</span>{/if}
+    {@render blockers(shownBlockers(order, stream, ticket))}
+  </a>
+{/snippet}
+
+{#snippet rows(stream: PlanStream, tickets: PlanTicket[])}
+  <ol class="rows">
+    {#each tickets as ticket (ticket.id)}
+      <li>{@render row(stream, ticket)}</li>
+    {/each}
+  </ol>
+{/snippet}
+
+{#snippet after(data: PlanData, stream: PlanStream, lead: string)}
+  {@const deps = afterDeps(data, stream)}
+  {#if deps.length > 0}
+    <span class="deps" data-testid="plan-stream-after">
+      {lead}
+      {#each deps as dep (dep.name)}
+        <span class="dep mono" class:met={dep.met} data-met={dep.met}>
+          {#if dep.met}<span class="check" aria-label="done">✓</span>{/if}{dep.name}
+        </span>
+      {/each}
+    </span>
+  {/if}
+{/snippet}
+
+<!-- A finished stream: one line, its tickets on a click (TCK-svpd). -->
+{#snippet doneStream(data: PlanData, item: ShownStream)}
+  {@const stream = item.stream}
+  {@const hidden = hiddenLabel(item)}
+  {@const owner = streamOwner(stream)}
+  <details
+    class="done-stream"
+    data-testid="plan-stream"
+    data-stream={stream.name}
+    data-state={stream.state}
+    open={searching}
+  >
+    <summary>
+      <span class="done-name mono">{stream.name}</span>
+      <span class="hint" data-testid="plan-stream-progress">{stream.progress.done}/{stream.progress.total}</span>
+      {#if owner !== null && owner.name !== stream.name}
+        <span class="hint" data-testid="plan-stream-owner">{ownerLabel(stream)}</span>
+      {/if}
+      <span class="hint">{@render after(data, stream, "after")}</span>
+      {#if hidden !== null}<span class="hint" data-testid="plan-stream-hidden">{hidden}</span>{/if}
+    </summary>
+    {@render rows(stream, item.tickets)}
+  </details>
+{/snippet}
+
 {#snippet streamCard(data: PlanData, item: ShownStream)}
   {@const stream = item.stream}
   {@const hidden = hiddenLabel(item)}
   {@const full = startable(stream)}
-  {@const deps = afterDeps(data, stream)}
+  {@const fold = foldTickets(item.tickets)}
+  {@const owner = streamOwner(stream)}
   {@const next = full ? unblocks(data, stream) : []}
   <article
     class="stream"
@@ -127,24 +240,15 @@
     </header>
     <p class="meta">
       <span data-testid="plan-stream-progress">{progressLabel(stream)}</span>
-      {#if deps.length > 0}
-        <span class="deps" data-testid="plan-stream-after">
-          · after
-          {#each deps as dep (dep.name)}
-            <span class="dep mono" class:met={dep.met} data-met={dep.met}>
-              {#if dep.met}<span class="check" aria-label="done">✓</span>{/if}{dep.name}
-            </span>
-          {/each}
-        </span>
-      {/if}
+      {@render after(data, stream, "· after")}
       {#if next.length > 0}
         <span class="deps" data-testid="plan-stream-unblocks">
           · unblocks
           {#each next as name (name)}<span class="dep mono">{name}</span>{/each}
         </span>
       {/if}
-      {#if stream.claimed_by}
-        <span data-testid="plan-stream-claim">· claimed by {actorText(stream.claimed_by)}</span>
+      {#if owner !== null}
+        <span data-testid={owner.claimed ? "plan-stream-claim" : "plan-stream-owner"}>· {ownerLabel(stream)}</span>
       {/if}
     </p>
     {#if full}
@@ -159,49 +263,21 @@
         <span style="width: {Math.round(progressRatio(stream) * 100)}%"></span>
       </div>
     {/if}
-    <ol class={full ? "cards" : "rows"}>
-      {#each item.tickets as ticket (ticket.id)}
-        {@const isNext = full && ticket.id === stream.current}
-        {@const shown = shownBlockers(order, stream, ticket)}
-        <li>
-          <a
-            class="card"
-            class:compact={!full}
-            class:closed={ticket.closed}
-            class:deleted={ticket.deleted}
-            class:current={isNext}
-            class:peeked={ticket.id === peek.id}
-            href={href(ticket.id)}
-            data-testid="plan-card"
-            data-id={ticket.id}
-            aria-current={isNext ? "step" : undefined}
-            onclick={(event) => open(event, ticket.id)}
-          >
-            {#if full}
-              <span class="line">
-                <span class="dot" style="background: {statusColor(ticket.status)}" aria-hidden="true"></span>
-                <span class="id mono">{ticket.id}</span>
-                <span class="status">{ticket.deleted ? "deleted" : ticket.status}</span>
-                {#if isNext}<span class="next" data-testid="plan-card-next">Next</span>{/if}
-              </span>
-              <span class="title">{ticket.title}</span>
-              {#if ticket.assignee || shown.inOrder.length > 0 || shown.outOfOrder.length > 0}
-                <span class="flags">
-                  {#if ticket.assignee}<span data-testid="plan-card-assignee">assignee: {actorText(ticket.assignee)}</span>{/if}
-                  {@render blockers(shown)}
-                </span>
-              {/if}
-            {:else}
-              <span class="dot" style="background: {statusColor(ticket.status)}" aria-hidden="true"></span>
-              <span class="id mono">{ticket.id}</span>
-              <span class="title" title={ticket.title}>{ticket.title}</span>
-              {#if ticket.assignee}<span class="who" data-testid="plan-card-assignee">assignee: {actorText(ticket.assignee)}</span>{/if}
-              {@render blockers(shown)}
-            {/if}
-          </a>
-        </li>
-      {/each}
-    </ol>
+    {#if fold.open.length > 0}
+      <ol class={full ? "cards" : "rows"}>
+        {#each fold.open as ticket (ticket.id)}
+          <li>
+            {#if full}{@render fullCard(stream, ticket)}{:else}{@render row(stream, ticket)}{/if}
+          </li>
+        {/each}
+      </ol>
+    {/if}
+    {#if fold.finished.length > 0}
+      <details class="fold" data-testid="plan-finished" open={searching}>
+        <summary>{finishedLabel(fold.finished)}</summary>
+        {@render rows(stream, fold.finished)}
+      </details>
+    {/if}
     {#if hidden !== null}<p class="hidden" data-testid="plan-stream-hidden">{hidden}</p>{/if}
   </article>
 {/snippet}
@@ -209,11 +285,11 @@
 <section class="plan" class:narrow={shell.underRem(48)} data-testid="plan">
   {#if plan.data && counts && plan.data.streams.length > 0}
     <p class="summary" data-testid="plan-summary">
+      <span class="chip">{count(plan.data.streams.length, "stream")}</span>
       <span class="chip" data-state="ready">{counts.ready} ready</span>
       <span class="chip" data-state="active">{counts.active} active</span>
       <span class="chip">{counts.waiting} waiting</span>
       <span class="chip" data-state="done">{counts.done} done</span>
-      <span class="chip">{plan.data.streams.length} streams</span>
     </p>
   {/if}
 
@@ -263,9 +339,9 @@
               <span class="tk-section-label">Done</span>
               <span class="hint">{count(shown.done.length, "stream")} · {count(ticketCount(shown.done), "ticket")}</span>
             </summary>
-            <div class="grid">
+            <div class="done-streams">
               {#each shown.done as item (item.stream.name)}
-                {@render streamCard(data, item)}
+                {@render doneStream(data, item)}
               {/each}
             </div>
           </details>
@@ -382,9 +458,10 @@
     font-size: var(--tk-font-size-xs);
   }
   .grid {
+    align-items: start;
     display: grid;
     gap: var(--tk-space-3);
-    grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
   }
   .stream {
     border: 1px solid var(--tk-border);
@@ -392,6 +469,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
+    /* A lone stream stops short of the peek drawer: its cards stay
+       clickable beside it. Two 16rem columns, so one column is never cut. */
+    max-width: 33rem;
     min-width: 0;
     padding: var(--tk-space-3);
   }
@@ -430,9 +510,6 @@
   .state[data-state="active"] {
     border-color: var(--tk-status-doing);
     color: var(--tk-status-doing-ink);
-  }
-  .state[data-state="done"] {
-    border-color: var(--tk-status-done);
   }
   .meta {
     align-items: center;
@@ -609,26 +686,50 @@
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
   }
-  .done summary {
+  summary {
     align-items: baseline;
     cursor: pointer;
     display: flex;
-    gap: var(--tk-space-2);
+    flex-wrap: wrap;
+    gap: 0 var(--tk-space-2);
     list-style: none;
-    padding: var(--tk-space-2) var(--tk-space-3);
   }
-  .done summary::-webkit-details-marker {
+  summary::-webkit-details-marker {
     display: none;
   }
-  .done summary::before {
+  summary::before {
     color: var(--tk-text-muted);
     content: "▸";
   }
-  .done[open] summary::before {
+  [open] > summary::before {
     content: "▾";
   }
-  .done .grid {
-    padding: 0 var(--tk-space-3) var(--tk-space-3);
+  .done > summary {
+    padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  .done-streams {
+    padding: 0 var(--tk-space-3) var(--tk-space-2);
+  }
+  .done-stream {
+    border-top: 1px solid var(--tk-border);
+  }
+  .done-stream > summary {
+    padding: 5px 0;
+  }
+  .done-stream > .rows {
+    padding: 0 0 var(--tk-space-2) var(--tk-space-4);
+  }
+  .done-name {
+    font-size: var(--tk-font-size-sm);
+    overflow-wrap: anywhere;
+  }
+  .fold > summary {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    padding: 2px 0;
+  }
+  .fold > .rows {
+    padding-top: var(--tk-space-1);
   }
   .side {
     background: var(--tk-surface);

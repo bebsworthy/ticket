@@ -122,13 +122,28 @@ test.describe("plan view (spawned server, hermetic temp project)", () => {
     await expect(a.getByTestId("plan-stream-progress")).toHaveText("0/2 done");
     cli(["task", r("PLN-0001"), "move", "done"]);
     await expect(a.getByTestId("plan-stream-progress")).toHaveText("1/2 done", { timeout: 5000 });
-    await expect(a.getByTestId("plan-card").nth(1)).toHaveAttribute("aria-current", "step");
+    // The done ticket folds under the open one (TCK-svpd); an opened fold
+    // stays open through live updates.
+    await expect(a.getByTestId("plan-card").first()).toHaveAttribute("data-id", r("PLN-0002"));
+    await expect(a.getByTestId("plan-card").first()).toHaveAttribute("aria-current", "step");
+    const finished = a.locator(`[data-id="${r("PLN-0001")}"]`);
+    await expect(finished).toBeHidden();
+    await a.getByTestId("plan-finished").getByText("1 done").click();
+    await expect(finished).toBeVisible();
     cli(["plan", "claim", "A"], { env: { TICKET_ACTOR: "agent-e2e" } });
     await expect(a.getByTestId("plan-stream-claim")).toContainText("agent-e2e", { timeout: 5000 });
     await expect(a.getByTestId("plan-stream-state")).toHaveText("Active");
+    await expect(finished).toBeVisible();
     // Finishing A folds it into the Done block and moves B and C up to Ready now.
     cli(["task", r("PLN-0002"), "move", "done"]);
-    await expect(page.getByTestId("plan-done").locator('[data-stream="A"]')).toHaveCount(1, { timeout: 5000 });
+    const done = page.getByTestId("plan-done");
+    await expect(done.locator('[data-stream="A"]')).toHaveCount(1, { timeout: 5000 });
+    // One line per done stream, its tickets on a click.
+    await done.locator("summary").first().click();
+    await expect(done.locator('[data-stream="A"] summary')).toContainText("2/2");
+    await expect(finished).toBeHidden();
+    await done.locator('[data-stream="A"] summary').click();
+    await expect(finished).toBeVisible();
     const ready = page.getByTestId("plan-step").first();
     await expect(ready.locator('[data-testid="plan-stream"]')).toHaveCount(2);
     await expect(ready.locator('[data-stream="B"] [data-met="true"]')).toContainText("A");
