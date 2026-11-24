@@ -55,7 +55,17 @@ fn list_renders_the_table_in_board_order() {
         ids.learn_output(&create(
             &world,
             &project,
-            &["task", "new", title, "--theme", "core", "--release", "1"],
+            &[
+                "task",
+                "new",
+                title,
+                "--status",
+                "todo",
+                "--theme",
+                "core",
+                "--release",
+                "1",
+            ],
         ));
     }
     let out = ids.fake(&stdout(

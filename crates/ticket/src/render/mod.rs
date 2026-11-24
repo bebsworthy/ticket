@@ -238,7 +238,13 @@ use crate::store::{
 /// reads `B (via P)`. A plan without either renders the exact earlier bytes;
 /// MD_FMT_VERSION moves to `22` with the new goldens (ready.md,
 /// ready-explain.md, ready-none.md, plan-not-ready.md).
-pub const MD_FMT_VERSION: u32 = 22;
+/// TCK-ma7j **flags todo without a spec**: a `plan` item, an unplanned todo
+/// line and `plan ready`'s current ticket gain ` · no spec`, `ready` ends
+/// its table with a `no spec: <IDs> — …` line, and `task new --status`
+/// defaults to backlog (help-tree.txt). Output without such a ticket renders
+/// the exact earlier bytes; MD_FMT_VERSION moves to `23` with ready.md,
+/// ready-explain.md and the plan goldens, whose fixtures have no specs.
+pub const MD_FMT_VERSION: u32 = 23;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use crate::cli::CliContext;
-use crate::envelope::Output;
+use crate::envelope::{Advice, Output};
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::canonicalize_document;
 use crate::mirror;
@@ -55,6 +55,10 @@ const PATCH_FIELDS: [&str; 6] = [
 
 /// TCK-0137: the patch preconditions — accepted keys that are not fields.
 const PATCH_PRECONDITIONS: [&str; 1] = ["expect_revision"];
+
+/// The status of a ticket created without one (TCK-ma7j, SPEC §6): todo
+/// means ready to implement, which a new ticket is not yet.
+pub const NEW_STATUS: TicketStatus = TicketStatus::Backlog;
 
 // --- new -----------------------------------------------------------------------
 
@@ -128,14 +132,13 @@ pub fn cmd_new(
     parent: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let status = parse_status_arg(status)?;
+    let status = status.map_or(Ok(NEW_STATUS), parse_status_arg)?;
     let mut resolved = resolve(ctx)?;
     new_with_parent(&mut resolved, title, status, theme, release, parent)
 }
 
 /// Create a ticket and print `TCK-0043` alone on stdout line 1 (agents grep
-/// it), followed by the full ticket render. Default status `todo` (SPEC §6
-/// does not fix one — journal deviation note).
+/// it), followed by the full ticket render.
 pub fn new_with(
     resolved: &mut ResolvedProject,
     title: &str,
@@ -225,8 +228,54 @@ pub fn new_with_parent(
         json!({ "id": ticket.id, "ticket": ticket }),
     )
     .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-    .with_notes(import_notes(&[report]));
+    .with_notes(import_notes(&[report]))
+    .with_advice(status_advice(None, &ticket));
     Ok(parent::attach(out, hints))
+}
+
+/// The advice on the status `new` just entered (`old` is `None` on a
+/// creation): `todo_without_spec` (TCK-ma7j). Nothing when the status did
+/// not change.
+fn status_advice(old: Option<&Ticket>, new: &Ticket) -> Vec<Advice> {
+    let mut advice = Vec::new();
+    if old.is_some_and(|old| old.status == new.status) {
+        return advice;
+    }
+    if new.todo_without_spec() {
+        let id = &new.id;
+        advice.push(todo_without_spec(
+            id,
+            format!(
+                "{id} is in todo without a spec — todo means ready to implement.\n  \
+                 Write it now:   ticket task {id} spec set <<'EOF' … EOF\n  \
+                 Or park it:     ticket task {id} move backlog"
+            ),
+        ));
+    }
+    advice
+}
+
+/// `next`'s advice on the ticket it hands out (TCK-ma7j): a todo ticket
+/// without a spec stays in the queue, flagged.
+pub(crate) fn picked_advice(id: &str, no_spec: bool) -> Vec<Advice> {
+    if !no_spec {
+        return Vec::new();
+    }
+    vec![todo_without_spec(
+        id,
+        format!(
+            "{id} has no spec — write it before you implement it.\n  \
+             Write it now:   ticket task {id} spec set <<'EOF' … EOF"
+        ),
+    )]
+}
+
+fn todo_without_spec(id: &str, message: String) -> Advice {
+    Advice {
+        kind: "todo_without_spec",
+        message,
+        data: json!({ "id": id }),
+    }
 }
 
 /// The parent-status rule after a status-bearing write of `id`: message 1
@@ -386,7 +435,8 @@ pub fn update_with(
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]));
+            .with_notes(import_notes(&[report]))
+            .with_advice(status_advice(Some(&old), &new));
         parent::attach(out, hints)
     })
 }
@@ -399,7 +449,7 @@ pub fn cmd_move(
     bottom: bool,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let status = parse_status_arg(Some(status))?;
+    let status = parse_status_arg(status)?;
     let position = if top {
         Some(BoardPosition::Top)
     } else if bottom {
@@ -458,7 +508,8 @@ pub fn move_positioned_with(
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]));
+            .with_notes(import_notes(&[report]))
+            .with_advice(status_advice(Some(&old), &new));
         parent::attach(out, hints)
     })
 }
@@ -511,7 +562,8 @@ pub(crate) fn claim_as(
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]));
+            .with_notes(import_notes(&[report]))
+            .with_advice(status_advice(Some(&old), &new));
         parent::attach(out, hints)
     })
 }
@@ -1757,11 +1809,8 @@ fn not_found(resolved: &ResolvedProject, id: &str) -> TicketError {
 }
 
 /// Parse a `--status` / `move` argument (fails fast, before resolution).
-fn parse_status_arg(status: Option<&str>) -> Result<TicketStatus, TicketError> {
-    match status {
-        None => Ok(TicketStatus::Todo),
-        Some(raw) => TicketStatus::parse(raw).ok_or_else(|| invalid_status(raw)),
-    }
+fn parse_status_arg(status: &str) -> Result<TicketStatus, TicketError> {
+    TicketStatus::parse(status).ok_or_else(|| invalid_status(status))
 }
 
 /// Parse the PATCH `position` field (TCK-0080): `"top"`, `"bottom"`, or

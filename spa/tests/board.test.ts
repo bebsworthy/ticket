@@ -1060,13 +1060,13 @@ describe("board UX pass (TCK-0098)", () => {
     expect(cursorId(target)).toBe("TCK-0003");
   });
 
-  it("c opens the composer: todo by default, the cursor's open column when one rests there", async () => {
+  it("c opens the composer: backlog by default, the cursor's open column when one rests there", async () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0003");
     press("c");
     const status = () =>
       (target.querySelector('[data-testid="composer-status"]') as HTMLSelectElement | null)?.value ?? null;
-    await until(() => expect(status()).toBe("todo"));
+    await until(() => expect(status()).toBe("backlog"));
     (target.querySelector('[data-testid="composer-cancel"]') as HTMLElement).click();
     flushSync();
     expect(target.querySelector('[data-testid="ticket-composer"]')).toBeNull();

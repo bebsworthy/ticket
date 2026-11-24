@@ -501,7 +501,7 @@ pub enum TaskCommand {
     New {
         /// Ticket title (one line)
         title: String,
-        /// Initial status (default: todo)
+        /// Initial status (default: backlog)
         #[arg(long, value_name = "S")]
         status: Option<String>,
         /// Theme slug

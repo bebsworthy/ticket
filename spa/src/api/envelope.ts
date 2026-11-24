@@ -14,6 +14,7 @@
 // `GET /api/events`, TCK-st5d) are spelled like project-relative paths:
 // `globalRequest` sends them verbatim.
 
+import { warningTexts } from "../lib/advice.ts";
 import { getActiveProject } from "./project.ts";
 import type {
   ConflictRecord,
@@ -194,8 +195,9 @@ async function send<T>(
     // mutation/audit committed but conflicts (or drift warnings) remain.
     if (response.status === 409) {
       const data = parsed.data as SyncData;
-      const warnings = Array.isArray(data?.warnings) ? (data.warnings as string[]) : [];
-      throw new ConflictError(data ?? ({} as SyncData), warnings);
+      // Strings only: advice objects (lib/advice.ts) are not the attention.
+      const warnings = warningTexts(data);
+      throw new ConflictError({ ...data, warnings }, warnings);
     }
     return parsed.data as T;
   }

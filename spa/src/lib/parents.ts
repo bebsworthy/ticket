@@ -12,6 +12,8 @@
 // array, and the bulk reconcile, which re-reads each hinted parent after
 // the batch and recomputes from its children.
 
+import { warningTexts, type Warning } from "./advice.ts";
+
 /** `{id, title, status}` — the detail payload's parent / child entries. */
 export interface ParentRef {
   id: string;
@@ -30,7 +32,7 @@ export interface ParentHint {
 
 /** The advisory channel a mutation response may carry (HTTP stays 200). */
 export interface HintedData {
-  warnings?: string[];
+  warnings?: Warning[];
   parent_hint?: ParentHint;
   parent_hints?: ParentHint[];
 }
@@ -103,7 +105,7 @@ export function hintsOf(data: unknown): ParentHint[] {
 }
 
 /** The parent-rule message lines of a response: the LAST `hints.length`
- * entries of `data.warnings` (the server appends them after any drift
+ * strings of `data.warnings` (the server appends them after any drift
  * warnings, one per hint), each cut to its first line — message 1's
  * remaining lines are CLI recipes the toast's fix button replaces — and
  * without the trailing `…: ticket task P move S` recipe sentence (the
@@ -111,7 +113,7 @@ export function hintsOf(data: unknown): ParentHint[] {
 export function hintTexts(data: unknown): string[] {
   const hints = hintsOf(data);
   if (hints.length === 0) return [];
-  const warnings = Array.isArray((data as HintedData).warnings) ? (data as HintedData).warnings! : [];
+  const warnings = warningTexts(data);
   const tail = warnings.slice(Math.max(0, warnings.length - hints.length));
   const lines = tail
     .map((text) => stripRecipe(text.split("\n")[0]!.trim()))

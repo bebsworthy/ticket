@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-ma7j — New tickets start in backlog; todo wants a spec.** `task new`,
+  `POST /api/…/tasks` and the composer create in `backlog` unless you name a
+  status (scripts that rely on todo pass `--status todo`). Moving a ticket
+  into todo without a spec still works, and says so: a CLI warning with both
+  ways out, a toast with Write spec and Move to backlog, a "no spec" badge on
+  the card, a flag in `next`, `ready` and `plan`. In `--json` that warning is
+  an object, `{kind, message, data}`, in `data.warnings`.
 - **TCK-sc5p — `ticket ready`.** Lists every ticket that can start, in
   order; `--explain` says why the others cannot. `next`, the plan and `ready`
   now share one rule, so an open blocking question takes its ticket out of

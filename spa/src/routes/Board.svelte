@@ -48,6 +48,7 @@
     type FixAction,
     type ParentHint,
   } from "../lib/parents.ts";
+  import { noSpecLine, specEditHref, todoWithoutSpec } from "../lib/advice.ts";
   import { requestParentPicker } from "../lib/relationsCommands.svelte.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
@@ -272,18 +273,19 @@
 
   let conflict = $state<{ commands: string[]; reason: string } | null>(null);
   // G4 (TCK-0034): toasts may carry an UNDO action — a move's counter-move.
-  // TCK-0116: up to TWO actions (Undo + the parent-hint fix).
+  // TCK-0116: Undo + the parent-hint fix; TCK-ma7j: a ticket that entered
+  // todo without a spec adds Write spec + Move to backlog.
   type ToastAction = { label: string; run: () => void; testid?: string };
   let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
   let toastSeq = 0;
 
   function toast(text: string, ...actions: Array<ToastAction | undefined>): void {
     const id = ++toastSeq;
-    const kept = actions.filter((action): action is ToastAction => action !== undefined).slice(0, 2);
+    const kept = actions.filter((action): action is ToastAction => action !== undefined);
     toasts = [...toasts, { id, text, actions: kept }];
     setTimeout(() => {
       toasts = toasts.filter((entry) => entry.id !== id);
-    }, kept.some((action) => action.testid === "toast-fix") ? 9000 : 5000);
+    }, kept.some((action) => action.testid !== undefined) ? 9000 : 5000);
   }
 
   function dismissToast(id: number): void {
@@ -300,16 +302,31 @@
     return { label: fix.label, run: () => void applyFix(fix), testid: "toast-fix" };
   }
 
-  /** `label` + the response's parent-hint lines (when any fired). */
+  /** `label` + the response's no-spec and parent-hint lines (when any fired). */
   function withHintText(label: string, data: unknown): string {
-    const lines = hintTexts(data);
-    return lines.length > 0 ? `${label}\n${lines.join("\n")}` : label;
+    const bare = todoWithoutSpec(data);
+    return [label, ...(bare.length > 0 ? [noSpecLine(bare)] : []), ...hintTexts(data)].join("\n");
   }
 
-  /** Move a parent to its suggestion: the board's guarded move when the
-   * parent's card is on the board (its own toast + Undo), else a plain
-   * PATCH and a list refresh (a filtered board may not hold the parent). */
-  async function applyFix(fix: FixAction): Promise<void> {
+  /** The two ways out of todo without a spec (TCK-ma7j): write it, or park
+   * the tickets (writing is offered for one ticket only). */
+  function specActions(ids: string[]): ToastAction[] {
+    if (ids.length === 0) return [];
+    const park = {
+      label: ids.length === 1 ? "Move to backlog" : `Move ${ids.length} to backlog`,
+      run: () => void applyFixes(ids.map((id) => ({ parent: id, to: "backlog" }))),
+      testid: "toast-park",
+    };
+    const id = ids[0]!;
+    return ids.length === 1
+      ? [{ label: "Write spec", run: () => router.go(specEditHref(id)), testid: "toast-write-spec" }, park]
+      : [park];
+  }
+
+  /** Move a ticket off the toast (a parent to its suggestion): the board's
+   * guarded move when its card is on the board (its own toast + Undo), else
+   * a plain PATCH and a list refresh (a filtered board may not hold it). */
+  async function applyFix(fix: Pick<FixAction, "parent" | "to">): Promise<void> {
     if ([...openRows, ...closedRows].some((row) => row.id === fix.parent)) {
       await moveTicket(fix.parent, fix.to);
       return;
@@ -318,14 +335,18 @@
       const result = await taskUpdate(fix.parent, JSON.stringify({ status: fix.to }));
       invalidateTaskLists();
       invalidate(`/api/tasks/${fix.parent}`);
-      toast(withHintText(`${fix.parent} → ${fix.to}`, result), fixAction(hintsOf(result)));
+      toast(
+        withHintText(`${fix.parent} → ${fix.to}`, result),
+        ...specActions(todoWithoutSpec(result)),
+        fixAction(hintsOf(result)),
+      );
     } catch (error) {
       if (error instanceof ConflictError) invalidate("/api/tasks");
       toast((error as Error).message);
     }
   }
 
-  async function applyFixes(fixes: FixAction[]): Promise<void> {
+  async function applyFixes(fixes: Pick<FixAction, "parent" | "to">[]): Promise<void> {
     for (const fix of fixes) await applyFix(fix);
   }
 
@@ -477,9 +498,14 @@
       // lifetime — the counter-move rides the same guarded path.
       if (isCurrentMove(moveSeqs, id, result.seq)) {
         const label = `${result.ticket.id} → ${to}`;
+        const bare = todoWithoutSpec(result.data);
         toast(
           withHintText(label, result.data),
-          { label: "Undo", run: () => void moveTicket(id, from) },
+          // From backlog, "Move to backlog" is the Undo.
+          bare.length > 0 && from === "backlog"
+            ? undefined
+            : { label: "Undo", run: () => void moveTicket(id, from) },
+          ...specActions(bare),
           fixAction(hintsOf(result.data)),
         );
       }
@@ -530,6 +556,7 @@
     conflict = null;
     const undo: UndoStep[] = [];
     const hints: ParentHint[] = [];
+    const bare: string[] = [];
     let failure: string | null = null;
     for (const id of ids) {
       const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
@@ -546,7 +573,10 @@
       if (result.kind === "applied" || result.kind === "conflict") {
         // A 409 counts as updated: the PATCH committed; the panel rides above.
         undo.push({ id, field, from });
-        if (result.kind === "applied") hints.push(...hintsOf(result.data));
+        if (result.kind === "applied") {
+          hints.push(...hintsOf(result.data));
+          bare.push(...todoWithoutSpec(result.data));
+        }
       } else if (result.kind === "failed") {
         failure = (result.error as Error).message;
         break; // stop on first rejection — the rest stay selected for a retry
@@ -567,10 +597,15 @@
     // batch; one fix button (several parents → "Fix N parents").
     const settledHints = hints.length > 0 ? await settleBulkHints(hints) : [];
     const fixLabel = bulkFixLabel(settledHints);
-    const text = [summary(undo.length), ...settledHints.map(describeHint)].join("\n");
+    const text = [
+      summary(undo.length),
+      ...(bare.length > 0 ? [noSpecLine(bare, undo.length > 1)] : []),
+      ...settledHints.map(describeHint),
+    ].join("\n");
     toast(
       text,
       undo.length > 0 ? { label: "Undo", run: () => void replayBulkUndo(undo) } : undefined,
+      ...specActions(bare),
       fixLabel
         ? { label: fixLabel, run: () => void applyFixes(settledHints.map(fixFor)), testid: "toast-fix" }
         : undefined,
@@ -846,13 +881,13 @@
   let composer = $state<{ status: string; parent: string | null } | null>(null);
   let composerOpen = $derived(composer !== null);
 
-  function openComposer(status = "todo", parent: string | null = null): void {
+  function openComposer(status = "backlog", parent: string | null = null): void {
     composer = { status, parent };
   }
 
   $effect(() => {
     const request = consumeNewTicketRequest();
-    if (request) untrack(() => openComposer("todo", request.parent));
+    if (request) untrack(() => openComposer(undefined, request.parent));
   });
 
   // --- parent verbs (TCK-0116) ------------------------------------------------------------
@@ -900,7 +935,7 @@
           break;
         }
         case "new-child":
-          if (selectedId) openComposer("todo", selectedId);
+          if (selectedId) openComposer(undefined, selectedId);
           break;
         case "open-parent": {
           const parent = selectedId ? rowById.get(selectedId)?.parent : null;
@@ -920,7 +955,11 @@
     if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, filters)) views.clear();
     invalidate("/api/tasks");
     // TCK-0116: a child created under a parent may fire the parent rule.
-    toast(withHintText(`created ${id}`, data), fixAction(hintsOf(data)));
+    toast(
+      withHintText(`created ${id}`, data),
+      ...specActions(todoWithoutSpec(data)),
+      fixAction(hintsOf(data)),
+    );
   }
 
   // --- pointer DnD ---------------------------------------------------------------------
@@ -1207,7 +1246,7 @@
       const status = selectedId
         ? model.open.find((col) => col.tickets.some((ticket) => ticket.id === selectedId))?.status
         : undefined;
-      openComposer(status ?? "todo");
+      openComposer(status);
     } else if (event.key === "x") {
       // TCK-0058: toggle the cursor card in the bulk set. Adding advances
       // the cursor (the triage muscle — x x x sweeps down the column);
@@ -1304,7 +1343,7 @@
           onOpenParent={openParent}
           onShowChildren={() => showChildren(ticket.id)}
           onSetParent={() => setParentFor(ticket)}
-          onNewChild={() => openComposer("todo", ticket.id)}
+          onNewChild={() => openComposer(undefined, ticket.id)}
         />
       {/snippet}
 
@@ -1694,8 +1733,8 @@
 
   <div class="toasts" aria-live="polite">
     {#each toasts as entry (entry.id)}
-      <!-- TCK-0116: up to two actions (Undo + the parent-hint fix); an
-           action dismisses its toast. -->
+      <!-- TCK-0116 / TCK-ma7j: Undo, then the advice's actions, which
+           dismiss the toast. -->
       <p class="toast" data-testid="board-toast">
         <span class="toast-text">{entry.text}</span>
         {#each entry.actions as action (action.label)}
@@ -1703,7 +1742,7 @@
             type="button"
             data-testid={action.testid}
             onclick={() => {
-              if (action.testid === "toast-fix") dismissToast(entry.id);
+              if (action.testid !== undefined) dismissToast(entry.id);
               action.run();
             }}
           >{action.label}</button>

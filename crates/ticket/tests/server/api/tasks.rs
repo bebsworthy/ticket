@@ -601,7 +601,7 @@ fn history_route_lists_every_status_with_the_history() {
         .iter()
         .map(|entry| entry["status"].as_str().unwrap())
         .collect();
-    assert_eq!(statuses, ["todo", "doing", "done"]);
+    assert_eq!(statuses, ["backlog", "doing", "done"]);
     assert_eq!(row["recorded"], json!(true));
     assert_eq!(row["closed_at"], row["status_changed_at"]);
     assert!(row.get("description").is_none(), "no documents: {row}");
@@ -866,4 +866,40 @@ fn claim_routes_answer_200_409_and_unclaim() {
         Some("x"),
     );
     assert_eq!(code, 422);
+}
+
+/// TCK-ma7j: a POST without a status creates in backlog; a POST or PATCH
+/// into todo without a spec answers 200 with the CLI's warning object.
+#[test]
+fn todo_without_a_spec_warns_with_http_200() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let warned = |data: &Value| data["warnings"][0]["kind"] == "todo_without_spec";
+
+    let created = create(port, "No status");
+    assert_eq!(created["ticket"]["status"], "backlog");
+    assert!(created.get("warnings").is_none(), "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    let path = format!("/api/projects/TCK/tasks/{id}");
+    // `ok` asserts the 200.
+    let moved = ok(port, "PATCH", &path, Some(r#"{"status":"todo"}"#));
+    assert!(warned(&moved), "{moved}");
+    assert_eq!(moved["warnings"][0]["data"], json!({ "id": id }));
+    ok(port, "PATCH", &path, Some(r#"{"status":"idea"}"#));
+    ok(
+        port,
+        "PUT",
+        &format!("{path}/spec"),
+        Some(r##"{"content":"# Plan\n"}"##),
+    );
+    let moved = ok(port, "PATCH", &path, Some(r#"{"status":"todo"}"#));
+    assert!(moved.get("warnings").is_none(), "{moved}");
+
+    let born = ok(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks",
+        Some(r#"{"title":"Born in todo","status":"todo"}"#),
+    );
+    assert!(warned(&born), "{born}");
 }

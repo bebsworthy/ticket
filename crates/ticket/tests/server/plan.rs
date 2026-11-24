@@ -108,12 +108,12 @@ fn plan_routes_match_the_cli() {
     };
 
     for title in ["One", "Two", "Three"] {
-        assert_eq!(run(&["task", "new", title], None).0, 0);
+        assert_eq!(run(&["task", "new", title, "--status", "todo"], None).0, 0);
         assert_eq!(
             call(
                 "POST",
                 "/api/projects/TCK/tasks",
-                Some(&format!(r#"{{"title":"{title}"}}"#))
+                Some(&format!(r#"{{"title":"{title}","status":"todo"}}"#))
             )
             .status,
             200

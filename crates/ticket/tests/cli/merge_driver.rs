@@ -135,7 +135,7 @@ impl Side {
     }
 
     fn new_ticket(&self, title: &str) -> String {
-        self.json(&["task", "new", title], 0)["data"]["id"]
+        self.json(&["task", "new", title, "--status", "todo"], 0)["data"]["id"]
             .as_str()
             .expect("id")
             .to_string()

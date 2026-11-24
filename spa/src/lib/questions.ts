@@ -238,9 +238,9 @@ export function absoluteStamp(dateIso: string): string {
   return zone ? `${stamp} ${zone}` : stamp;
 }
 
-/** The deep-link shape the inbox hands the detail route. */
+/** The deep-link shape the inbox (and a spec link) hands the detail route. */
 export interface QuestionsDeepLink {
-  tab: "questions" | "comments" | null;
+  tab: "questions" | "comments" | "spec" | null;
   focus: string | null;
 }
 
@@ -250,8 +250,9 @@ export function parseQuestionsParams(search: string): QuestionsDeepLink {
   const params = new URLSearchParams(search);
   const tab = params.get("tab");
   return {
-    // TCK-0099: the Comments tab deep-links the same way.
-    tab: tab === "questions" || tab === "comments" ? tab : null,
+    // TCK-0099: the Comments tab deep-links the same way; TCK-ma7j: so
+    // does the spec ("Write spec").
+    tab: tab === "questions" || tab === "comments" || tab === "spec" ? tab : null,
     focus: params.get("focus"),
   };
 }

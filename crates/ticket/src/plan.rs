@@ -241,6 +241,8 @@ impl PlanFacets {
 pub struct UnplannedTicket {
     pub id: String,
     pub title: String,
+    /// Its spec is blank (TCK-ma7j).
+    pub no_spec: bool,
     pub facets: PlanFacets,
 }
 
@@ -255,6 +257,8 @@ pub struct PlanTicket {
     /// Why it cannot start (empty for a closed ticket), by the store's one
     /// readiness rule (TCK-sc5p).
     pub reasons: NotReadyReasons,
+    /// In `todo` with a blank spec (TCK-ma7j).
+    pub no_spec: bool,
     pub facets: PlanFacets,
 }
 
@@ -310,6 +314,7 @@ impl StreamView {
                 "assignee": t.assignee,
                 "blocked_by": t.reasons.blockers(),
                 "blocking_questions": t.reasons.questions(),
+                "no_spec": t.no_spec,
                 "theme": t.facets.theme,
                 "release": t.facets.release,
                 "parent": t.facets.parent,
@@ -380,6 +385,7 @@ impl PlanView {
             "unplanned": self.unplanned.iter().map(|t| json!({
                 "id": t.id,
                 "title": t.title,
+                "no_spec": t.no_spec,
                 "theme": t.facets.theme,
                 "release": t.facets.release,
                 "parent": t.facets.parent,
@@ -423,7 +429,8 @@ impl PlanView {
         if !self.unplanned.is_empty() {
             out.push_str("\n# Unplanned todo\n");
             for ticket in &self.unplanned {
-                out.push_str(&format!("- {} · {}\n", ticket.id, ticket.title));
+                let flag = if ticket.no_spec { " · no spec" } else { "" };
+                out.push_str(&format!("- {}{flag} · {}\n", ticket.id, ticket.title));
             }
         }
         out.trim_end().to_string()
@@ -431,7 +438,7 @@ impl PlanView {
 }
 
 /// `- <ID> · <status>[ · current][ · assignee: X][ · blocked by A, B]
-/// [ · waiting on blocking question Q] · <title>`
+/// [ · waiting on blocking question Q][ · no spec] · <title>`
 /// (a soft-deleted ticket: `- ~~<ID>~~ · deleted · <title>`).
 fn item_line(ticket: &PlanTicket, current: bool) -> String {
     if ticket.deleted {
@@ -452,6 +459,9 @@ fn item_line(ticket: &PlanTicket, current: bool) -> String {
     .flatten()
     {
         line.push_str(&format!(" · {phrase}"));
+    }
+    if ticket.no_spec {
+        line.push_str(" · no spec");
     }
     line.push_str(&format!(" · {}", ticket.title));
     line
@@ -544,6 +554,7 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
                 status: ticket.status.clone(),
                 deleted: ticket.deleted_at.is_some(),
                 assignee: ticket.assignee.clone(),
+                no_spec: ticket.todo_without_spec(),
                 reasons: not_ready.remove(id).unwrap_or_default(),
                 facets: PlanFacets::of(&ticket, &parents),
             });
@@ -604,6 +615,7 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
         .into_iter()
         .filter(|ticket| !planned.contains(&ticket.id))
         .map(|ticket| UnplannedTicket {
+            no_spec: ticket.todo_without_spec(),
             facets: PlanFacets::of(&ticket, &parents),
             id: ticket.id,
             title: ticket.title,
@@ -979,7 +991,11 @@ pub fn plan_ready_with(resolved: &ResolvedProject) -> Result<Output, TicketError
             stream.tickets.len()
         ));
         if let Some(current) = stream.current() {
-            out.push_str(&format!(" · current {} · {}", current.id, current.title));
+            let flag = if current.no_spec { " · no spec" } else { "" };
+            out.push_str(&format!(
+                " · current {}{flag} · {}",
+                current.id, current.title
+            ));
         }
         out.push('\n');
     }
@@ -1181,6 +1197,7 @@ fn next_stream_pick(
         }
     }
     let id = current.id.clone();
+    let advice = crate::task::picked_advice(&id, current.no_spec);
     let state = found.state.as_str();
     if let (true, Some(actor)) = (claim, actor.as_deref()) {
         let claimed = crate::task::claim_as(resolved, &id, actor, true)?;
@@ -1195,13 +1212,14 @@ fn next_stream_pick(
         });
         let mut next = Output::new(out.markdown, data)
             .with_notes(claimed.notes)
-            .with_warnings(claimed.warnings);
+            .with_warnings(claimed.warnings)
+            .with_advice(advice);
         next.raw = out.raw;
         return Ok(next);
     }
     let out = view_of_ticket(resolved, &id, brief)?;
     let data = json!({ "id": id, "stream": stream, "state": state, "view": out.data });
-    let mut next = Output::new(out.markdown, data);
+    let mut next = Output::new(out.markdown, data).with_advice(advice);
     next.raw = out.raw;
     Ok(next)
 }

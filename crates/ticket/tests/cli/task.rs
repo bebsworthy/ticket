@@ -41,7 +41,7 @@ fn db(project: &TempDir) -> Connection {
 fn create_one(world: &World, project: &TempDir, title: &str) -> String {
     let out = ticket(world)
         .current_dir(project.path())
-        .args(["task", "new", title])
+        .args(["task", "new", title, "--status", "todo"])
         .assert()
         .code(0)
         .get_output()
@@ -90,7 +90,7 @@ fn new_prints_the_bare_id_alone_on_stdout_line_1() {
         ticket::ids::is_hash_id("TCK", id),
         "line 1 is the bare hash ID: {text:?}"
     );
-    assert!(text.contains(&format!("# {id} · Implement the smurf      [TODO]")));
+    assert!(text.contains(&format!("# {id} · Implement the smurf      [BACKLOG]")));
     assert!(text.contains("theme: - · release: -"));
 
     // TCK-0128: random hash ids, distinct per ticket.
@@ -111,7 +111,7 @@ fn new_json_envelope_carries_id_and_ticket() {
         .stdout(contains(r#"{"ok":true,"data":{"id":"TCK-"#))
         .stdout(contains(r#""ticket":{"#))
         .stdout(contains(r#""title":"Json born""#))
-        .stdout(contains(r#""status":"todo""#))
+        .stdout(contains(r#""status":"backlog""#))
         // Real hashes (TCK-0005): a fresh ticket's documents are empty.
         .stdout(contains(format!(r#""desc_hash":"{}""#, doc_hash(""))));
 }
@@ -259,7 +259,7 @@ fn update_reads_a_merge_patch_from_stdin_and_prints_changed_lines() {
         changed_lines(&out.stdout),
         [
             "changed: title: Original -> Renamed",
-            "changed: status: todo -> done",
+            "changed: status: backlog -> done",
             "changed: release: 1 -> 4",
             "changed: closed: (none) -> <TS>",
         ]

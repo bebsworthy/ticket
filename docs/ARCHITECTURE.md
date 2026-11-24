@@ -92,7 +92,8 @@ Invariants:
 - **Readiness** — can this ticket start now: no open blocker (its own or
   an ancestor's), no open `blocking` question, no assignee. One rule
   (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `plan`
-  and `ready`; advisory, it never refuses a write.
+  and `ready`; advisory, it never refuses a write. A todo ticket without
+  a spec is ready and flagged (`Ticket::todo_without_spec`).
 - **Board order** — `card_rank`, a lexicographic key per open column
   (`store/rank.rs`). It is the priority order (`list`, `next`, `order`) and
   is deliberately not part of the revision.
@@ -130,7 +131,7 @@ Rust, `crates/ticket/src/`:
 |---|---|
 | `main.rs` · `lib.rs` | parse → dispatch → render → exit code |
 | `cli/mod.rs` | the clap derive tree (SPEC §6) |
-| `envelope.rs` · `render/` | JSON envelope · the markdown output contract |
+| `envelope.rs` · `render/` | JSON envelope; `Advice` is the one shape for advice with a kind (`data.warnings[]` objects, SPEC §4.4) · the markdown output contract |
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · `now_utc()` · versions and layout names |
 | `ids.rs` | ticket-id rules: suffix length, shapes, case, directory names |
 | `hashes.rs` | document hashes and the composite revision |
@@ -170,6 +171,7 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | shell | `App.svelte` (the sidebar beside a `.column` of banners and `main`, on every route but the picker), `components/Sidebar.svelte` (sidebar, rail, phone row and panel), `ProjectSwitcher.svelte` (the project menu), `ThemeToggle.svelte`, `Icon.svelte`; `lib/layout.svelte.ts` (the fold choice, phone or not, and the room a page has: `layout.under`, `underRem`, `docks`) |
 | ticket views | `lib/ticketViews.svelte.ts` (the shared filters and each view's options: the URL landed on wins, links are built from here; `originOf`, `projectPath`, `newTicketIn`), `lib/sharedFilters.ts` (their URL form), `lib/lastView.ts` (the remembered view), `components/FilterBar.svelte` and `TimelineOptions.svelte`. `router.onRoute` runs before anything renders or handles the navigation; `router.from` is a ticket page's origin, so whatever writes a history entry keeps `history.state` |
 | `src/lib/markdown/` | the tracked by-construction markdown renderer (`render.ts`, no innerHTML) and the post-render mermaid pass (`mermaid.ts`, a lazy chunk graph; see docs/build.md; `renderDiagram` renders one diagram for the asset viewer and the embeds) and asset-embed pass (`embeds.ts`: `render.ts` marks what resolves to an asset, the pass adds images, diagrams, cards and chips, no text nodes) |
+| advice | `lib/advice.ts`: the objects of `data.warnings`, read by `Board` and `Detail` for their toasts; the card's `no spec` rule |
 | asset viewer | `lib/assetKind.ts` (the one owner of per-kind helpers), `lib/assetText.ts` (streamed, limited text fetch), `components/AssetViewer.svelte` (the preview body by kind) and `AssetViewerDialog.svelte` (the modal, a lazy chunk Detail opens from `?asset=`; read-only, with `actions` and `caption` slots the host fills) |
 | assets panel | `components/assets/`: `AssetsPanel` (list, drop, paste, keyboard; `act()` is the one entry of every action, the viewer's header included), `AssetRow`, `AssetMenu`, `AssetVersions`, `UploadQueue`, `AssetTextEditor` (a lazy chunk). State that outlives a panel is at module level, keyed per project + ticket: `lib/assetUpload.svelte.ts` (the upload queue; `add(…).result` is the uploaded row) and `lib/assetRemoval.svelte.ts` (the 8 s undo, the deferred DELETE). `lib/ownKeys.ts` keeps a surface's keys from the page's shortcuts |
 | assets in editors | `lib/textInsert.ts` (`InsertSurface`: one draft and its ticket; insert at the caret, paste and drop uploads with their placeholders), `components/AssetPicker.svelte` (the Asset button of every markdown textarea), `lib/assetRefs.ts` (`referenceWithLabel`, the twin of the server's `asset_reference`), `lib/assetUrls.ts` (`assetIndex`: name or former name → row), `components/AssetViewerHost.svelte` (the viewer for the question page and the inbox) |

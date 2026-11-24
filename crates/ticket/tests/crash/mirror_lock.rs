@@ -303,6 +303,14 @@ fn a_git_child_outliving_its_sigkilled_holder_does_not_keep_the_lock() {
 #[test]
 fn concurrent_updates_of_one_ticket_never_report_a_spurious_conflict() {
     let w = world();
+    // A spec, or the move to todo warns about its absence (TCK-ma7j).
+    let out = run(
+        &w,
+        &[],
+        &["task", "KITE-0001", "spec", "set"],
+        Some("# Spec\n"),
+    );
+    assert_eq!(out.status.code(), Some(0), "spec: {}", both(&out));
     let patches = [
         r#"{"status":"doing"}"#,
         r#"{"title":"Concurrent title one"}"#,

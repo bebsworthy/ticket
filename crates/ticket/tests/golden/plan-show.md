@@ -2,7 +2,7 @@
 
 ## core
 state: ready · 0/2 · current TCK-y35y
-- TCK-y35y · todo · current · Rust workspace and CLI scaffold
+- TCK-y35y · todo · current · no spec · Rust workspace and CLI scaffold
 - TCK-pca9 · todo · blocked by TCK-y35y · Markdown output contract and list
 
 ## cli after core

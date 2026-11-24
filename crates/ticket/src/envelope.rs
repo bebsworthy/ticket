@@ -75,6 +75,22 @@ pub struct Output {
     /// appends them to `data.warnings`. Never affect the exit code (or the
     /// API's HTTP status) — exit 2 stays reserved for drift/sync.
     pub advisories: Vec<String>,
+    /// Advice with a kind (TCK-ma7j): see [`Advice`]. Exit-neutral like
+    /// [`Output::advisories`].
+    pub advice: Vec<Advice>,
+}
+
+/// One advisory message a machine can tell apart by its `kind`. Markdown
+/// mode prints `warning: <message>` to stderr; `--json` puts the object
+/// `{kind, message, data}` in `data.warnings`, whose other entries are
+/// strings: after the drift lines, before [`Output::advisories`]. Never
+/// affects the exit code (or the API's HTTP status).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Advice {
+    pub kind: &'static str,
+    /// The text without its `warning:` prefix (possibly multi-line).
+    pub message: String,
+    pub data: Value,
 }
 
 impl Output {
@@ -89,6 +105,7 @@ impl Output {
             attention: false,
             hints: Vec::new(),
             advisories: Vec::new(),
+            advice: Vec::new(),
         }
     }
 
@@ -104,6 +121,7 @@ impl Output {
             attention: false,
             hints: Vec::new(),
             advisories: Vec::new(),
+            advice: Vec::new(),
         }
     }
 
@@ -117,6 +135,12 @@ impl Output {
     /// Attach import notes (TCK-0017; exit-neutral — see [`Output::notes`]).
     pub fn with_notes(mut self, notes: Vec<String>) -> Self {
         self.notes = notes;
+        self
+    }
+
+    /// Attach advice (exit-neutral — see [`Advice`]).
+    pub fn with_advice(mut self, advice: Vec<Advice>) -> Self {
+        self.advice = advice;
         self
     }
 
@@ -177,19 +201,21 @@ pub fn success_json(data: &Value) -> String {
 /// this value inside [`success_json`], so the channels can never diverge.
 pub fn json_payload(out: &Output) -> Value {
     let mut data = out.data.clone();
-    if !out.warnings.is_empty() || !out.advisories.is_empty() {
-        // TCK-0116: advisories ride `data.warnings` AFTER the drift lines
-        // (exit-neutral — `needs_attention_code` reads `warnings` only).
-        let lines: Vec<String> = out
+    if !out.warnings.is_empty() || !out.advisories.is_empty() || !out.advice.is_empty() {
+        // TCK-0116/TCK-ma7j: advice and advisories ride `data.warnings`
+        // AFTER the drift lines (exit-neutral — `needs_attention_code`
+        // reads `warnings` only).
+        let entries: Vec<Value> = out
             .warnings
             .iter()
-            .chain(&out.advisories)
-            .cloned()
+            .map(|line| json!(line))
+            .chain(out.advice.iter().map(|advice| json!(advice)))
+            .chain(out.advisories.iter().map(|line| json!(line)))
             .collect();
-        data = merge_warnings(&data, &lines);
+        data = merge_channel(&data, "warnings", json!(entries));
     }
     if !out.notes.is_empty() {
-        data = merge_notes(&data, &out.notes);
+        data = merge_channel(&data, "notes", json!(out.notes));
     }
     data
 }
@@ -247,6 +273,12 @@ pub fn emit(out: &Output, json: bool) {
             let _ = writeln!(lock, "warning: {warning}");
             let _ = lock.flush();
         }
+        for advice in &out.advice {
+            let stderr = std::io::stderr();
+            let mut lock = stderr.lock();
+            let _ = writeln!(lock, "warning: {}", advice.message);
+            let _ = lock.flush();
+        }
         // TCK-0116 advisories: verbatim (they carry their own prefix).
         for line in &out.advisories {
             let stderr = std::io::stderr();
@@ -282,28 +314,16 @@ pub fn emit(out: &Output, json: bool) {
     let _ = lock.flush();
 }
 
-/// `data` with a `warnings` array merged in (objects gain the key;
-/// non-object payloads are wrapped so the warnings can never be lost).
-fn merge_warnings(data: &Value, warnings: &[String]) -> Value {
-    merge_channel(data, "warnings", warnings)
-}
-
-/// `data` with a `notes` array merged in — the same shape contract as
-/// [`merge_warnings`] (TCK-0017 import notes).
-fn merge_notes(data: &Value, notes: &[String]) -> Value {
-    merge_channel(data, "notes", notes)
-}
-
-/// `data` with one string-array channel merged in (objects gain the key;
+/// `data` with one array channel merged in (objects gain the key;
 /// non-object payloads are wrapped so the channel can never be lost).
-fn merge_channel(data: &Value, key: &str, lines: &[String]) -> Value {
+fn merge_channel(data: &Value, key: &str, entries: Value) -> Value {
     match data {
         Value::Object(map) => {
             let mut merged = map.clone();
-            merged.insert(key.to_string(), json!(lines));
+            merged.insert(key.to_string(), entries);
             Value::Object(merged)
         }
-        other => json!({ "data": other, key: lines }),
+        other => json!({ "data": other, key: entries }),
     }
 }
 

@@ -38,7 +38,10 @@
   // toast). The chip and the progress line live INSIDE the card link, so
   // they are pointer shortcuts only; the kebab menu's Open parent / Show
   // children are their keyboard/AT path (the TCK-0024 split).
+  //
+  // TCK-ma7j: a todo card without a spec says so (`no spec`).
   import type { BadgeCounts, ParentCounts, Ticket } from "../api/types.ts";
+  import { lacksSpec } from "../lib/advice.ts";
   import { childProgress, isMismatch } from "../lib/parents.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { absoluteStamp, compactAge } from "../lib/questions.ts";
@@ -357,6 +360,11 @@
         <!-- TCK-0137: who holds it (read-only). -->
         <span class="badge assignee" data-testid="card-assignee" title="claimed by {ticket.assignee}">
           {actorText(ticket.assignee, true)}
+        </span>
+      {/if}
+      {#if lacksSpec(ticket)}
+        <span class="badge no-spec" data-testid="card-no-spec" title="In todo without a spec. Todo means ready to implement.">
+          no spec
         </span>
       {/if}
       {#if openQuestions > 0}
@@ -679,6 +687,14 @@
     .card.row .progress .bar {
       display: none;
     }
+    /* TCK-ma7j: room for `no spec` and the age on one line; the other
+       badges wrap above it. */
+    .card.row .badges:has(.no-spec) {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      max-width: 7rem;
+      row-gap: var(--tk-space-1);
+    }
   }
   .badge.assignee {
     border: 1px solid var(--tk-border);
@@ -689,6 +705,14 @@
     overflow: hidden;
     padding: 2px 7px;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .badge.no-spec {
+    border: 1px dashed color-mix(in srgb, var(--tk-status-doing) 60%, transparent);
+    border-radius: 999px;
+    color: var(--tk-status-doing-ink);
+    line-height: 1;
+    padding: 2px 7px;
     white-space: nowrap;
   }
   .badge.questions {

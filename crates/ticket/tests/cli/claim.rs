@@ -86,7 +86,7 @@ impl World {
     }
 
     fn new_ticket(&self, actor: Option<&str>, title: &str) -> String {
-        self.json(actor, &["task", "new", title], None, 0)["data"]["id"]
+        self.json(actor, &["task", "new", title, "--status", "todo"], None, 0)["data"]["id"]
             .as_str()
             .unwrap()
             .to_string()

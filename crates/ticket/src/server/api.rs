@@ -951,7 +951,7 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
     };
     Ok(NewTicketBody {
         title,
-        status: patch.status.unwrap_or(TicketStatus::Todo),
+        status: patch.status.unwrap_or(task::NEW_STATUS),
         theme: patch.theme.flatten(),
         release,
         parent,

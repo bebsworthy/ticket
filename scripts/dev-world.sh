@@ -64,8 +64,9 @@ hermetic() {
   mkdir -p "$HOME"
 }
 
-# Seed calls drop the CLI's advisory `hint:`/`note:` lines; errors still show.
-t() { (cd "$project" && "$bin" "$@" 2> >(grep -Ev '^(hint|note):' >&2)); }
+# Seed calls drop the CLI's advice (`hint:`/`note:` lines, the todo without a
+# spec); errors still show.
+t() { (cd "$project" && "$bin" "$@" 2> >(grep -Ev '^(hint|note):|todo without a spec|^  (Write it now|Or park it):' >&2)); }
 new() { t task new "$@" | head -1; }
 
 seed() {

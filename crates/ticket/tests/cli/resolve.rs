@@ -40,7 +40,7 @@ fn cli_sandbox() -> (World, TempDir) {
 fn cli_new_ticket(world: &World, project: &TempDir, title: &str) -> String {
     let out = ticket(world)
         .current_dir(project.path())
-        .args(["task", "new", title])
+        .args(["task", "new", title, "--status", "todo"])
         .assert()
         .code(0)
         .get_output()

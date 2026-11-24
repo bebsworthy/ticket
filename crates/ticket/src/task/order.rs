@@ -29,7 +29,7 @@ use crate::render;
 use crate::server::events;
 use crate::store::{ListedTicket, NotReadyReasons, TicketFilter, TicketOrder};
 
-use super::{list_row_json, list_with, read_stdin, show_with, ListQuery};
+use super::{list_row_json, list_with, picked_advice, read_stdin, show_with, ListQuery};
 
 /// Parse a status argument that must name an open column.
 fn open_status(word: &str) -> Result<TicketStatus, TicketError> {
@@ -301,7 +301,9 @@ pub fn next_with(
             "skipped": seen.skipped,
             "view": out.data,
         });
-        let mut next = Output::new(out.markdown, data).with_notes(seen.notes);
+        let mut next = Output::new(out.markdown, data)
+            .with_notes(seen.notes)
+            .with_advice(picked_advice(&id, entry.row.ticket.todo_without_spec()));
         next.raw = out.raw;
         return Ok(clarify.attach(next));
     }
@@ -361,7 +363,8 @@ pub fn next_claim_with(
         notes.extend(claimed.notes);
         let mut next = Output::new(out.markdown, data)
             .with_notes(notes)
-            .with_warnings(claimed.warnings);
+            .with_warnings(claimed.warnings)
+            .with_advice(picked_advice(&id, entry.row.ticket.todo_without_spec()));
         next.raw = out.raw;
         return Ok(Clarify::scan(resolved)?.attach(next));
     }
@@ -546,8 +549,9 @@ pub fn cmd_ready(status: &str, explain: bool, ctx: &CliContext) -> Result<Output
 
 /// Every ready ticket of `status`'s column (TCK-sc5p): the queue `next`
 /// hands out from the top. `explain` adds the rest of the column with the
-/// reasons; `--json` always carries them. Nothing ready is an ordinary
-/// answer (exit 0).
+/// reasons; `--json` always carries them. A ready todo ticket without a
+/// spec is listed and flagged (`no spec: …` under the table, `no_spec` on
+/// the JSON row). Nothing ready is an ordinary answer (exit 0).
 pub fn ready_with(
     resolved: &ResolvedProject,
     status: TicketStatus,
@@ -562,7 +566,13 @@ pub fn ready_with(
         .partition(|entry| entry.reasons.is_empty());
     let data = json!({
         "status": status.as_str(),
-        "ready": ready.iter().map(|entry| list_row_json(&entry.row)).collect::<Vec<_>>(),
+        "ready": ready.iter().map(|entry| {
+            let mut row = list_row_json(&entry.row);
+            if let serde_json::Value::Object(map) = &mut row {
+                map.insert("no_spec".into(), json!(entry.row.ticket.todo_without_spec()));
+            }
+            row
+        }).collect::<Vec<_>>(),
         "deferred": deferred.iter().map(|entry| json!({
             "id": entry.row.ticket.id,
             "title": entry.row.ticket.title,
@@ -573,12 +583,25 @@ pub fn ready_with(
         format!("ready: nothing — {nothing}")
     } else {
         let rows: Vec<ListedTicket> = ready.into_iter().map(|entry| entry.row).collect();
-        format!(
+        let mut out = format!(
             "# Ready · {} · {} of {total}\n\n{}",
             status.as_str(),
             rows.len(),
             render::list_table(&rows, rows.len())
-        )
+        );
+        let no_spec: Vec<&str> = rows
+            .iter()
+            .filter(|row| row.ticket.todo_without_spec())
+            .map(|row| row.ticket.id.as_str())
+            .collect();
+        if !no_spec.is_empty() {
+            out.push_str(&format!(
+                "\n\nno spec: {} — write it before you implement \
+                 (`ticket task <ID> spec set`)",
+                no_spec.join(", ")
+            ));
+        }
+        out
     };
     if explain && !deferred.is_empty() {
         out.push_str(&format!("\n\n# Deferred · {}\n", deferred.len()));

@@ -118,7 +118,8 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
 ## Data model in brief
 
 - **Statuses** (always lowercase): `idea` · `backlog` · `todo` · `doing` are
-  open; `done` · `canceled` are closed. New tickets start in `todo`.
+  open; `done` · `canceled` are closed. New tickets start in `backlog`;
+  `todo` means ready to implement, with a spec.
 - **Description** (`desc`) says what and why, for the human; **spec**
   (`spec`) holds the technical plan and your working notes.
 - **Themes** are a registry: `--theme <slug>` and `{"theme": …}` only accept
@@ -169,11 +170,15 @@ Exit codes:
    and why the others are not); `ticket list` shows the whole queue
    and `ticket search <query>` finds tickets by content. Read a ticket with
    `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
-   for handing it to a sub-agent.
-2. **Create → analyze → ask.** `ticket task new <title>`, put the what/why in
-   `desc set` and the plan in `spec set`, then batch your questions for the
-   human in one `ticket task <ID> question add` call (how to write them:
-   **Asking the human** below).
+   for handing it to a sub-agent. **If the ticket you picked up has no spec**
+   (`next`, `ready` and `plan` say so), write the spec first: that is the
+   first step of the work.
+2. **Create → analyze → ask → todo.** `ticket task new <title>` creates it in
+   `backlog`; put the what/why in `desc set` and the plan in `spec set`, then
+   batch your questions for the human in one `ticket task <ID> question add`
+   call (how to write them: **Asking the human** below). `move todo` once the
+   spec is written. Entering `todo` without one prints a warning: write the
+   spec, or `move backlog`.
 3. **Never poll.** Questions are answered asynchronously by the human. Do
    not spin on `question list`; continue other work or end your turn.
 4. **Read answers with `question list`.** `ticket task <ID>` only counts the
@@ -351,7 +356,8 @@ a `blocks` link, and you may rewrite it whenever it stops matching
 reality. One plan per project.
 
 1. **Inspect** the queue: `ticket list --status todo` (and `ticket task
-   <ID>` where the scope is unclear).
+   <ID>` where the scope is unclear). `ticket plan` marks the tickets that
+   still need a spec (`no spec`).
 2. **Group** tickets that touch the same area (files, module, schema) into
    one stream, in the order they should land; tickets in different
    streams must be safe to build in parallel. Order streams with `after`

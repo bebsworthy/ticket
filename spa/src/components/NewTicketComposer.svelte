@@ -25,7 +25,7 @@
 
   let {
     code,
-    initialStatus = "todo",
+    initialStatus = "backlog",
     initialTheme = null,
     initialParent = null,
     onCreated,

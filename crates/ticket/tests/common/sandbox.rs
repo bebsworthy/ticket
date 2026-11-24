@@ -198,7 +198,7 @@ pub fn resolve_at(registry_path: &Path, root: &Path) -> ResolvedProject {
     resolve_with(None, root, &registry).expect("resolve")
 }
 
-/// `task new <title>` (todo); returns the id.
+/// `task new <title> --status todo`; returns the id.
 pub fn new_ticket(resolved: &mut ResolvedProject, title: &str) -> String {
     new_ticket_as(resolved, title, TicketStatus::Todo)
 }

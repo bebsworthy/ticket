@@ -235,6 +235,7 @@ describe("deep-link params", () => {
       tab: "questions",
       focus: "q-000045",
     });
+    expect(parseQuestionsParams("?tab=spec&edit=1")).toEqual({ tab: "spec", focus: null });
     expect(parseQuestionsParams("?tab=desc")).toEqual({ tab: null, focus: null });
     expect(parseQuestionsParams("")).toEqual({ tab: null, focus: null });
   });

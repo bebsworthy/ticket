@@ -132,7 +132,7 @@ describe("NewTicketComposer keyboard submission (TCK-0049)", () => {
     });
     expect(posts).toHaveLength(1);
     const [post] = posts;
-    expect(post?.body).toEqual({ title: "born of Enter", status: "todo" });
+    expect(post?.body).toEqual({ title: "born of Enter", status: "backlog" });
     expect(post?.project).toBe("CODE"); // route-derived header (TCK-0027 Run 2 F2)
   });
 

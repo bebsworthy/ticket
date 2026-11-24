@@ -87,7 +87,7 @@ impl World {
     }
 
     fn new_ticket(&self, title: &str) -> String {
-        self.json(None, &["task", "new", title], None, 0)["data"]["id"]
+        self.json(None, &["task", "new", title, "--status", "todo"], None, 0)["data"]["id"]
             .as_str()
             .unwrap()
             .to_string()
@@ -180,7 +180,10 @@ fn plan_set_stores_streams_and_reports_states() {
         "{md}"
     );
     assert!(
-        md.contains(&format!("- {} · todo · current · Ticket 1\n", t[0])),
+        md.contains(&format!(
+            "- {} · todo · current · no spec · Ticket 1\n",
+            t[0]
+        )),
         "{md}"
     );
 }
@@ -702,7 +705,7 @@ fn next_stream_stops_at_a_blocking_question_and_an_inherited_blocker() {
     let shown = world.stdout(None, &["plan"], None, 0);
     assert!(
         shown.contains(&format!(
-            "- {} · todo · current · blocked by {blocker} (via {feature}) · Ticket 1",
+            "- {} · todo · current · blocked by {blocker} (via {feature}) · no spec · Ticket 1",
             t[0]
         )),
         "{shown}"

@@ -410,7 +410,7 @@ fn row3_counter_gap_is_accepted_and_never_reused() {
 #[test]
 fn sigkill_mid_transaction_applies_nothing_and_heals() {
     let w = world("KP4");
-    let out = run(&w, &[], &["task", "new", "Txn probe"]);
+    let out = run(&w, &[], &["task", "new", "Txn probe", "--status", "todo"]);
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
 
     let _ = spawn_txn_crasher(&w);
@@ -493,7 +493,11 @@ fn row5_regen_temp_write_vs_rename_old_file_intact_retry_wins() {
 #[test]
 fn row6_keep_db_crash_between_archive_and_overwrite_loses_nothing() {
     let w = world("KP6");
-    let out = run(&w, &[], &["task", "new", "Lost found probe"]);
+    let out = run(
+        &w,
+        &[],
+        &["task", "new", "Lost found probe", "--status", "todo"],
+    );
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
     let file = first_ticket_md(&w);
 
@@ -574,7 +578,11 @@ fn row6_keep_db_crash_between_archive_and_overwrite_loses_nothing() {
 #[test]
 fn history_log_crash_window_heals_on_the_next_sync() {
     let w = world("KP7");
-    let out = run(&w, &[], &["task", "new", "Crash probe log"]);
+    let out = run(
+        &w,
+        &[],
+        &["task", "new", "Crash probe log", "--status", "todo"],
+    );
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
     let file = first_ticket_md(&w);
     let log = file.with_file_name("history.log");
@@ -900,7 +908,7 @@ fn fabricate_head(w: &World, sha: &str) {
 fn row8_preflight_imports_vs_fingerprint_record_heals_clean() {
     let w = world("TCK");
     for title in ["Pulled", "Bystander"] {
-        let out = run(&w, &[], &["task", "new", title]);
+        let out = run(&w, &[], &["task", "new", title, "--status", "todo"]);
         assert_eq!(out.status.code(), Some(0), "{}", both(&out));
     }
     fabricate_head(&w, "1111111111111111111111111111111111111111");

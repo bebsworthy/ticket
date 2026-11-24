@@ -123,6 +123,14 @@ pub struct Ticket {
     pub deleted_at: Option<String>,
 }
 
+impl Ticket {
+    /// In `todo` with a blank spec (TCK-ma7j): flagged, never refused, and
+    /// not a readiness reason.
+    pub fn todo_without_spec(&self) -> bool {
+        self.status == TicketStatus::Todo.as_str() && self.spec.trim().is_empty()
+    }
+}
+
 /// One status-history entry (TCK-0118): the ticket entered `status` at
 /// `at` (canonical UTC). The previous status is the previous entry.
 /// TCK-0137: `actor` is who made the move (`None` when unknown — every

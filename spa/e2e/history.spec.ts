@@ -50,10 +50,10 @@ test.describe("history (spawned server, hermetic temp project)", () => {
   }
 
   const p = useProject("HST", () => {
-    cli(["task", "new", "Shipped feature", "--theme", "web-ui"]); // HST-0001
-    cli(["task", "new", "Reopened bug"]); // HST-0002
+    cli(["task", "new", "Shipped feature", "--status", "todo", "--theme", "web-ui"]); // HST-0001
+    cli(["task", "new", "Reopened bug", "--status", "todo"]); // HST-0002
     cli(["task", "new", "Fresh idea", "--status", "idea"]); // HST-0003
-    cli(["task", "new", "Abandoned spike"]); // HST-0004
+    cli(["task", "new", "Abandoned spike", "--status", "todo"]); // HST-0004
     setHistory(r("HST-0001"), [["idea", 20], ["todo", 12], ["doing", 8], ["done", 3]]);
     setHistory(r("HST-0002"), [["todo", 15], ["doing", 12], ["done", 9], ["todo", 6], ["doing", 2]]);
     setHistory(r("HST-0004"), [["todo", 10], ["canceled", 5]]);

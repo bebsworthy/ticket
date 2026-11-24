@@ -97,6 +97,7 @@
     type MetaOverrides,
     type MetaValue,
   } from "../lib/editor.svelte.ts";
+  import { noSpecLine, specEditHref, todoWithoutSpec } from "../lib/advice.ts";
   import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
   import { newTicketIn, originOf, views } from "../lib/ticketViews.svelte.ts";
   import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
@@ -359,14 +360,14 @@
 
   // --- toasts ------------------------------------------------------------------------
 
-  // TCK-0116: a toast may carry up to two actions (the parent-hint fix).
+  // TCK-0116: a toast may carry actions (the parent-hint fix).
   type ToastAction = { label: string; run: () => void; testid?: string };
   let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
   let toastSeq = 0;
 
   /** Show a toast for `ms`; the result takes it down early. */
   function toast(text: string, actions: ToastAction[] = [], ms = actions.length > 0 ? 9000 : 6000): () => void {
-    const entry = { id: ++toastSeq, text, actions: actions.slice(0, 2) };
+    const entry = { id: ++toastSeq, text, actions };
     toasts = [...toasts, entry];
     const dismiss = (): void => dismissToast(entry.id);
     setTimeout(dismiss, ms);
@@ -377,23 +378,50 @@
     toasts = toasts.filter((row) => row.id !== id);
   }
 
-  // --- parent hints (TCK-0116) ------------------------------------------------------------
+  // --- advice (TCK-0116, TCK-ma7j) ----------------------------------------------------------
 
-  /** A mutation response carried §4.4 parent hints: toast the message
-   * with a one-click fix built from the first hint. */
-  function showHints(data: unknown): void {
+  /** A mutation response carried §4.4 parent hints or left a ticket in todo
+   * without a spec: toast the message, with a one-click fix built from the
+   * first hint and the two ways out of a missing spec. False when it
+   * carried neither. */
+  function showHints(data: unknown): boolean {
     const hints = hintsOf(data);
-    if (hints.length === 0) return;
-    const fix = fixFor(hints[0]!);
-    toast(hintTexts(data).join("\n"), [
-      { label: fix.label, run: () => void applyFix(fix), testid: "toast-fix" },
-    ]);
+    const bare = todoWithoutSpec(data);
+    if (hints.length === 0 && bare.length === 0) return false;
+    const actions: ToastAction[] = [];
+    const id = bare[0];
+    if (id !== undefined) {
+      actions.push(
+        { label: "Write spec", run: () => writeSpec(id), testid: "toast-write-spec" },
+        {
+          label: "Move to backlog",
+          run: () => void applyFix({ parent: id, to: "backlog" }),
+          testid: "toast-park",
+        },
+      );
+    }
+    if (hints.length > 0) {
+      const fix = fixFor(hints[0]!);
+      actions.push({ label: fix.label, run: () => void applyFix(fix), testid: "toast-fix" });
+    }
+    toast([...(bare.length > 0 ? [noSpecLine(bare)] : []), ...hintTexts(data)].join("\n"), actions);
+    return true;
+  }
+
+  /** This ticket's spec in the editor, or another ticket's page. */
+  function writeSpec(id: string): void {
+    if (id !== ticketId) {
+      router.go(specEditHref(id));
+      return;
+    }
+    switchTab("spec");
+    if (tab === "spec") void startEditing();
   }
 
   /** The fix: move the parent to the suggestion — through patchMeta when
    * the parent is THIS ticket (optimistic, guarded), else a plain PATCH
    * plus the refreshes a parent move needs here (the family + lists). */
-  async function applyFix(fix: FixAction): Promise<void> {
+  async function applyFix(fix: Pick<FixAction, "parent" | "to">): Promise<void> {
     if (fix.parent === ticketId) {
       await patchMeta("status", fix.to);
       return;
@@ -403,8 +431,7 @@
       invalidate(`/api/tasks/${fix.parent}`);
       invalidate(`/api/tasks/${ticketId}`);
       invalidateTaskLists();
-      if (hintsOf(result).length > 0) showHints(result);
-      else toast(`${fix.parent} → ${fix.to}`);
+      if (!showHints(result)) toast(`${fix.parent} → ${fix.to}`);
     } catch (error) {
       if (error instanceof ConflictError) {
         invalidate(`/api/tasks/${fix.parent}`);

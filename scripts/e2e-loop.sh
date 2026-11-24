@@ -121,6 +121,9 @@ SUFFIX=${ID#E2E-}
 step "spec set"
 out=$(printf '# Plan\n\n1. Walk the loop.\n2. Prove the mirror.\n' | t 0 "$BIN" task "$ID" spec set)
 assert_in "$out" "spec"
+# TCK-ma7j: created in backlog; todo once it has a spec.
+out=$(t 0 "$BIN" task "$ID" move todo)
+assert_in "$out" "changed: status: backlog -> todo"
 
 # --- 4. desc set (the hand-edit target) ----------------------------------------------
 step "desc set"
@@ -332,6 +335,8 @@ LB=$(t 0 "$BIN" task new "Bravo" | head -1)
 LC=$(t 0 "$BIN" task new "Charlie" | head -1)
 for id in "$LA" "$LB" "$LC"; do
     case "$id" in LEG-*) ;; *) die "no id captured: $id" ;; esac
+    printf 'Walk the legs.\n' | t 0 "$BIN" task "$id" spec set >/dev/null
+    t 0 "$BIN" task "$id" move todo >/dev/null
 done
 
 step "comments: add → close → reopen"

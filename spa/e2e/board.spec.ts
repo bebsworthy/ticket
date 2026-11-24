@@ -461,7 +461,8 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       .toBe(1);
     const born = await (await request.get(`${p.base}/api/projects/BRD/tasks?q=Composer-born`)).json();
     expect(ids.learn(born.data.rows[0].id)).toBe("BRD-0006");
-    await expect(page.locator(r('[data-status="todo"] [data-id="BRD-0006"]'))).toBeVisible();
+    // TCK-ma7j: no lane named, so it starts in backlog.
+    await expect(page.locator(r('[data-status="backlog"] [data-id="BRD-0006"]'))).toBeVisible();
     // The create's SSE push refetches /api/projects, so the switcher bumps
     // with no reload (~1s SSE budget; the two-tab test's 1500ms slack).
     await expectCount(open + 1);
