@@ -43,9 +43,77 @@ test.describe("plan view (spawned server, hermetic temp project)", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await expect(page.getByTestId("plan-unplanned-item")).toHaveCount(1);
     await expect(page.getByTestId("plan-unplanned")).toContainText("Left out");
-    // A card is a link to the ticket.
-    await a.getByTestId("plan-card").first().click();
+  });
+
+  test("a card opens its ticket in the peek; another swaps it; Esc and Back close; ⌘-click keeps the link (TCK-rxzg)", async ({
+    page,
+  }) => {
+    await page.goto(`${p.base}/PLN/plan`);
+    const card = (id: string) => page.locator(`[data-testid="plan-card"][data-id="${r(id)}"]`);
+    const peek = page.getByTestId("plan-peek");
+    await card("PLN-0001").click();
+    await expect(page).toHaveURL(r(`${p.base}/PLN/plan?peek=PLN-0001`));
+    await expect(peek.getByTestId("detail")).toContainText("Schema");
+    await card("PLN-0002").click();
+    await expect(page).toHaveURL(r(`${p.base}/PLN/plan?peek=PLN-0002`));
+    await expect(peek.getByTestId("detail")).toContainText("Store");
+    await page.keyboard.press("Escape");
+    await expect(peek).toHaveCount(0);
+    await expect(page).toHaveURL(`${p.base}/PLN/plan`);
+    // The side list too; Back closes it, Forward opens it again.
+    await page.getByTestId("plan-unplanned-item").click();
+    await expect(peek.getByTestId("detail")).toContainText("Left out");
+    await page.goBack();
+    await expect(peek).toHaveCount(0);
+    await page.goForward();
+    await expect(peek.getByTestId("detail")).toContainText("Left out");
+    await page.reload();
+    await expect(peek.getByTestId("detail")).toContainText("Left out");
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(`${p.base}/PLN/plan`);
+    const [tab] = await Promise.all([
+      page.context().waitForEvent("page"),
+      card("PLN-0001").click({ modifiers: ["ControlOrMeta"] }),
+    ]);
+    await expect(tab).toHaveURL(r(`${p.base}/PLN/t/PLN-0001`));
+    await tab.close();
+    await expect(peek).toHaveCount(0);
+    // The full page goes back to Plan.
+    await card("PLN-0001").click();
+    await page.getByTestId("plan-peek-full").click();
     await expect(page).toHaveURL(r(`${p.base}/PLN/t/PLN-0001`));
+    await expect(page.getByTestId("nav-plan")).toHaveAttribute("aria-current", /.+/);
+  });
+
+  test("the shared filters hide tickets; clearing shows them again (TCK-rxzg)", async ({ page }) => {
+    cli(["task", r("PLN-0002"), "update"], { input: '{"theme":"storage","release":2}' });
+    await page.goto(`${p.base}/PLN/board`);
+    await page.getByTestId("filter-theme").selectOption("storage");
+    await page.getByTestId("nav-plan").click();
+    await expect(page).toHaveURL(`${p.base}/PLN/plan?theme=storage`);
+    await expect(page.getByTestId("plan-card")).toHaveCount(1);
+    const a = page.locator('[data-testid="plan-stream"][data-stream="A"]');
+    await expect(a.getByTestId("plan-stream-hidden")).toHaveText("1 hidden by filters, including Next");
+    await expect(a.getByTestId("plan-stream-progress")).toHaveText("0/2 done");
+    await expect(page.getByTestId("plan-summary")).toContainText("4 streams");
+    await expect(page.getByTestId("plan-unplanned")).toContainText("1 hidden by filters");
+    // Releases come from the whole plan; a Then step keeps its heading.
+    await expect(page.getByTestId("filter-release").locator("option")).toHaveText(["All releases", "R2"]);
+    await page.getByTestId("filter-theme").selectOption("");
+    await page.getByTestId("filter-text").fill("docs");
+    await expect(page.getByTestId("plan-step")).toHaveCount(1);
+    await expect(page.getByTestId("plan-step")).toContainText("Then");
+    await expect(page.getByTestId("plan-step")).not.toContainText("Ready now");
+    // A peek keeps the filters in its URL.
+    await page.getByTestId("plan-card").click();
+    await expect(page).toHaveURL(r(`${p.base}/PLN/plan?q=docs&peek=PLN-0005`));
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(`${p.base}/PLN/plan?q=docs`);
+    await page.getByTestId("filter-text").fill("no such ticket");
+    await expect(page.getByTestId("plan-nothing")).toBeVisible();
+    await page.getByTestId("plan-clear").click();
+    await expect(page).toHaveURL(`${p.base}/PLN/plan`);
+    await expect(page.getByTestId("plan-card")).toHaveCount(5);
   });
 
   test("CLI writes reach the open view live (status move, stream claim)", async ({ page }) => {

@@ -15,7 +15,7 @@
 //! Soft delete keeps the edge (counts ignore tombstoned children); purge
 //! removes it from both sides (`store/tickets.rs`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -146,6 +146,16 @@ impl Store {
     /// require the child to exist.
     pub fn parent_of(&self, child: &str) -> Result<Option<String>, TicketError> {
         parent_of(&self.conn, child)
+    }
+
+    /// Every parent edge, child → parent, tombstones included (the plan
+    /// view reads it once instead of a query per ticket).
+    pub fn parents_by_child(&self) -> Result<HashMap<String, String>, TicketError> {
+        let mut stmt = self.conn.prepare("SELECT child, parent FROM parents")?;
+        let rows = stmt
+            .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<HashMap<String, String>>>()?;
+        Ok(rows)
     }
 
     /// Set `child`'s parent (the `link add parent` op), REPLACING any

@@ -505,9 +505,18 @@ export interface AssetRow {
 export type StreamState = "done" | "active" | "ready" | "waiting";
 
 /** One planned ticket as the plan sees it. */
-export interface PlanTicket {
+/** What the shared filters match on (TCK-rxzg). */
+export interface PlanFacets {
   id: string;
   title: string;
+  theme: string | null;
+  release: number | null;
+  parent: string | null;
+  /** The legacy id the ticket was migrated from. */
+  was: string | null;
+}
+
+export interface PlanTicket extends PlanFacets {
   status: string;
   /** done, canceled, or soft-deleted — counts as done for the stream. */
   closed: boolean;
@@ -538,5 +547,5 @@ export interface PlanData {
   /** Stream names per wave, plan order inside a wave. */
   waves: string[][];
   /** Open todo tickets in no stream, board order. */
-  unplanned: { id: string; title: string }[];
+  unplanned: PlanFacets[];
 }

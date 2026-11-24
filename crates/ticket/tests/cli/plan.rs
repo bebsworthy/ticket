@@ -715,6 +715,66 @@ fn soft_deleted_counts_as_closed_and_purge_removes_the_item() {
     assert_eq!(ids, [t[1].as_str()]);
 }
 
+/// TCK-rxzg: what the web UI's shared filters match on rides every row,
+/// nullable, in the JSON only.
+#[test]
+fn rows_carry_theme_release_parent_and_was() {
+    let world = World::new();
+    let t = world.tickets(4);
+    world.run(None, &["theme", "add", "Filter bar"], None, 0);
+    for id in [&t[0], &t[2]] {
+        world.run(
+            None,
+            &["task", id, "update"],
+            Some(r#"{"theme":"filter-bar","release":3}"#),
+            0,
+        );
+        world.run(None, &["task", id, "link", "add", "parent", &t[3]], None, 0);
+    }
+    let conn = rusqlite::Connection::open(world.root.join(".ticket/ticket.db")).unwrap();
+    for (old, id) in [("TST-0091", &t[0]), ("TST-0093", &t[2])] {
+        conn.execute(
+            "INSERT INTO ticket_aliases(old_id, new_id, migrated_at) \
+             VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+            (old, id),
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let markdown = world.stdout(
+        None,
+        &["plan", "set"],
+        Some(&format!("## A\n- {}\n- {}\n", t[0], t[1])),
+        0,
+    );
+    assert!(!markdown.contains("filter-bar"), "{markdown}");
+    let facets =
+        |row: &Value| serde_json::json!([row["theme"], row["release"], row["parent"], row["was"]]);
+    let plan = world.plan();
+    let rows = &plan["streams"][0]["tickets"];
+    assert_eq!(
+        facets(&rows[0]),
+        serde_json::json!(["filter-bar", 3, t[3], "TST-0091"])
+    );
+    assert_eq!(
+        facets(&rows[1]),
+        serde_json::json!([null, null, null, null])
+    );
+    assert!(rows[1].as_object().unwrap().contains_key("parent"));
+    let left: Vec<&Value> = plan["unplanned"].as_array().unwrap().iter().collect();
+    assert_eq!(left[0]["id"], t[2].as_str());
+    assert_eq!(
+        facets(left[0]),
+        serde_json::json!(["filter-bar", 3, t[3], "TST-0093"])
+    );
+    assert_eq!(facets(left[1]), serde_json::json!([null, null, null, null]));
+    // A soft-deleted planned ticket keeps them.
+    world.run(None, &["task", &t[0], "delete"], None, 0);
+    let gone = &world.plan()["streams"][0]["tickets"][0];
+    assert_eq!(gone["deleted"], true);
+    assert_eq!(gone["theme"], "filter-bar");
+}
+
 #[test]
 fn the_v16_to_v17_migration_keeps_existing_data() {
     let world = World::new();

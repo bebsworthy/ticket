@@ -2,7 +2,9 @@
 // unfinished work, the done block, the dependency and progress labels.
 // The server computes every state; this module only arranges and words it.
 
-import type { PlanData, PlanStream, PlanTicket } from "../api/types.ts";
+import type { PlanData, PlanFacets, PlanStream, PlanTicket } from "../api/types.ts";
+import { matchesFilters } from "./boardFilters.ts";
+import { sharedFilterCount, type SharedFilters } from "./sharedFilters.ts";
 
 /** The view's layout: `steps[0]` is "Ready now" (every ready or active
  * stream), each later step the waiting streams one dependency layer
@@ -58,6 +60,71 @@ export function planLayout(data: PlanData): PlanLayout {
     steps[0].sort((a, b) => rank(a) - rank(b) || open(b) - open(a));
   }
   return { steps: steps.filter((step) => step.length > 0), done };
+}
+
+/** A stream as the shared filters leave it: `stream` stays the whole one
+ * (state, progress and order never change), `tickets` is what shows. */
+export interface ShownStream {
+  stream: PlanStream;
+  tickets: PlanTicket[];
+  hidden: number;
+  /** The ticket marked "Next" is one of the hidden ones. */
+  hidesNext: boolean;
+}
+
+export interface ShownPlan {
+  /** `index` is the step's place in the WHOLE plan: 0 is "Ready now". */
+  steps: { index: number; streams: ShownStream[] }[];
+  done: ShownStream[];
+  unplanned: PlanFacets[];
+  /** The filters hide every ticket of the plan and of the side list. */
+  nothing: boolean;
+}
+
+/** Hide what the shared filters do not match (TCK-rxzg): tickets, then the
+ * streams with none left, then the steps with no stream. */
+export function filterPlan(data: PlanData, layout: PlanLayout, filters: SharedFilters): ShownPlan {
+  const active = sharedFilterCount(filters) > 0;
+  const shown = (stream: PlanStream): ShownStream => {
+    const tickets = active ? stream.tickets.filter((ticket) => matchesFilters(ticket, filters)) : stream.tickets;
+    return {
+      stream,
+      tickets,
+      hidden: stream.tickets.length - tickets.length,
+      hidesNext:
+        startable(stream) && stream.current !== null && !tickets.some((ticket) => ticket.id === stream.current),
+    };
+  };
+  const keep = (streams: PlanStream[]) => streams.map(shown).filter((s) => !active || s.tickets.length > 0);
+  const steps = layout.steps
+    .map((step, index) => ({ index, streams: keep(step) }))
+    .filter((step) => step.streams.length > 0);
+  const done = keep(layout.done);
+  const unplanned = active ? data.unplanned.filter((ticket) => matchesFilters(ticket, filters)) : data.unplanned;
+  return {
+    steps,
+    done,
+    unplanned,
+    nothing: active && steps.length === 0 && done.length === 0 && unplanned.length === 0,
+  };
+}
+
+/** `3 hidden by filters[, including Next]`, or null. */
+export function hiddenLabel(shown: ShownStream): string | null {
+  if (shown.hidden === 0) return null;
+  return `${shown.hidden} hidden by filters${shown.hidesNext ? ", including Next" : ""}`;
+}
+
+/** The releases the whole plan's tickets carry. */
+export function planReleases(data: PlanData): number[] {
+  const all = [...data.streams.flatMap((stream) => stream.tickets), ...data.unplanned];
+  return [...new Set(all.map((ticket) => ticket.release).filter((release) => release !== null))];
+}
+
+/** The title of a ticket the plan knows. */
+export function planTitle(data: PlanData, id: string): string | null {
+  const all = [...data.streams.flatMap((stream) => stream.tickets), ...data.unplanned];
+  return all.find((ticket) => ticket.id === id)?.title ?? null;
 }
 
 /** A stream's own `after` list, each marked met when that stream is done. */
@@ -178,7 +245,7 @@ export function stateCounts(data: PlanData): Record<PlanStream["state"], number>
   return counts;
 }
 
-/** Tickets across the given streams. */
-export function ticketCount(streams: PlanStream[]): number {
+/** Shown tickets across the given streams. */
+export function ticketCount(streams: ShownStream[]): number {
   return streams.reduce((sum, stream) => sum + stream.tickets.length, 0);
 }

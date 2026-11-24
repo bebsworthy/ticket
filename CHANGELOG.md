@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-rxzg — Filters and the peek drawer on Plan.** The plan has the shared
+  filter row: tickets that don't match are hidden, a stream says how many it
+  hides and whether the next one is among them, and progress and order still
+  describe the whole plan. A click opens the ticket beside the plan instead of
+  leaving it. `ticket plan --json` rows carry theme, release, parent and the
+  old id.
 - **TCK-jg75 — View URLs and one shared filter row.** Board, List, Timeline
   (formerly History) and Plan each have their own URL and tab, and the bare
   project URL opens the last one used. Find, theme, release and parent filters

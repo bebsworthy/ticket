@@ -54,16 +54,17 @@
 {/snippet}
 
 <div class="views" class:fill={view !== "plan"} data-testid="ticket-views" data-view={view}>
-  {#if view !== "plan"}
-    <h1 class="sr">{code} {view}</h1>
-    <FilterBar themes={Array.isArray(themes.data) ? themes.data : []} {options} />
-  {/if}
+  <h1 class="sr">{code} {view}</h1>
+  <FilterBar
+    themes={Array.isArray(themes.data) ? themes.data : []}
+    options={view === "plan" ? undefined : options}
+  />
   {#if view === "board" || view === "list"}
     <Board {code} {view} {feed} />
   {:else if view === "timeline"}
     <History {code} {feed} />
   {:else}
-    <Plan {code} />
+    <Plan {code} {feed} />
   {/if}
 </div>
 

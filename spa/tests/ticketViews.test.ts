@@ -280,13 +280,15 @@ describe("the filter row (TicketViews)", () => {
     expect(display.classList.contains("active")).toBe(false);
   });
 
-  it("/ focuses find on the timeline; Plan has no row yet", () => {
+  it("/ focuses find on the timeline; Plan has the row, without options", () => {
     navigate("/TCK/timeline");
     const target = mount("timeline");
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
     expect(document.activeElement).toBe(target.querySelector('[data-testid="filter-text"]'));
     cleanup?.();
     navigate("/TCK/plan");
-    expect(mount("plan").querySelector('[data-testid="view-filters"]')).toBeNull();
+    const plan = mount("plan");
+    expect(plan.querySelector('[data-testid="view-filters"]')).not.toBeNull();
+    expect(plan.querySelector('[data-testid="view-options"]')).toBeNull();
   });
 });

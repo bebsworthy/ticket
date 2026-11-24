@@ -9,18 +9,30 @@
   // order does not imply it, or it matters now (TCK-ecm6). The unplanned
   // todo tickets sit in a side list. Plans are written on the CLI (`ticket plan set`).
   //
+  // The shared filters (TCK-rxzg) HIDE tickets; everything said about a
+  // stream or the plan still counts the whole of it (lib/plan.ts
+  // filterPlan). A plain click opens the peek drawer, as on the timeline.
+  //
   // One fetch (`GET /api/plan`, every state computed server-side); SSE
   // `plan` events and every `task`/`link` event invalidate it
   // (events/feed.svelte.ts), since stream states derive from ticket status.
   import { untrack } from "svelte";
   import { planGet } from "../api/plan.ts";
+  import PeekDrawer from "../components/PeekDrawer.svelte";
+  import type { ProjectFeed } from "../events/feed.svelte.ts";
+  import { createPeek } from "../lib/peek.svelte.ts";
+  import { views } from "../lib/ticketViews.svelte.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import { actorText } from "../lib/actor.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import {
     afterDeps,
+    filterPlan,
+    hiddenLabel,
     planLayout,
     planOrder,
+    planReleases,
+    planTitle,
     progressLabel,
     progressRatio,
     shownBlockers,
@@ -31,11 +43,12 @@
     ticketCount,
     unblocks,
     type ShownBlockers,
+    type ShownStream,
   } from "../lib/plan.ts";
   import { statusColor } from "../lib/statusColor.ts";
-  import type { PlanData, PlanStream } from "../api/types.ts";
+  import type { PlanData } from "../api/types.ts";
 
-  let { code }: { code: string } = $props();
+  let { code, feed }: { code: string; feed: ProjectFeed } = $props();
   const projectCode = untrack(() => code);
 
   const plan = useQuery<PlanData>(projectKey(projectCode, "/api/plan"), () => planGet());
@@ -50,15 +63,36 @@
   const order = $derived(plan.data ? planOrder(plan.data) : { at: new Map(), upstream: new Map() });
   const counts = $derived(plan.data ? stateCounts(plan.data) : null);
 
+  const shown = $derived(
+    plan.data
+      ? filterPlan(plan.data, layout, views.shared)
+      : { steps: [], done: [], unplanned: [], nothing: false },
+  );
+
+  // What the filter row offers (TCK-jg75).
+  $effect(() => {
+    views.releases = plan.data ? planReleases(plan.data) : [];
+    views.parentTitle = plan.data && views.shared.parent ? planTitle(plan.data, views.shared.parent) : null;
+  });
+
+  // The peeked ticket rides the URL beside the filters (the timeline's shape).
+  const peek = createPeek({ url: (id) => views.url(id) });
+  $effect(() => {
+    void router.route;
+    untrack(() => peek.sync());
+  });
+
   function open(event: MouseEvent, id: string): void {
-    if (!isPlainClick(event)) return;
+    if (!isPlainClick(event)) return; // ⌘/ctrl/middle: the href's new tab
     event.preventDefault();
-    router.go(`/${projectCode}/t/${encodeURIComponent(id)}`);
+    peek.show(id);
   }
 
   const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
   const href = (id: string) => `/${projectCode}/t/${encodeURIComponent(id)}`;
 </script>
+
+<svelte:window onpopstate={peek.onPopState} onkeydown={(event) => void peek.onEscape(event)} />
 
 {#snippet blockers(shown: ShownBlockers)}
   {#if shown.inOrder.length > 0}
@@ -71,7 +105,9 @@
   {/if}
 {/snippet}
 
-{#snippet streamCard(data: PlanData, stream: PlanStream)}
+{#snippet streamCard(data: PlanData, item: ShownStream)}
+  {@const stream = item.stream}
+  {@const hidden = hiddenLabel(item)}
   {@const full = startable(stream)}
   {@const deps = afterDeps(data, stream)}
   {@const next = full ? unblocks(data, stream) : []}
@@ -123,7 +159,7 @@
       </div>
     {/if}
     <ol class={full ? "cards" : "rows"}>
-      {#each stream.tickets as ticket (ticket.id)}
+      {#each item.tickets as ticket (ticket.id)}
         {@const isNext = full && ticket.id === stream.current}
         {@const shown = shownBlockers(order, stream, ticket)}
         <li>
@@ -133,6 +169,7 @@
             class:closed={ticket.closed}
             class:deleted={ticket.deleted}
             class:current={isNext}
+            class:peeked={ticket.id === peek.id}
             href={href(ticket.id)}
             data-testid="plan-card"
             data-id={ticket.id}
@@ -164,27 +201,32 @@
         </li>
       {/each}
     </ol>
+    {#if hidden !== null}<p class="hidden" data-testid="plan-stream-hidden">{hidden}</p>{/if}
   </article>
 {/snippet}
 
 <section class="plan" data-testid="plan">
-  <header class="head">
-    <h1 class="tk-page-title">{projectCode} plan</h1>
-    {#if plan.data && counts && plan.data.streams.length > 0}
-      <p class="summary" data-testid="plan-summary">
-        <span class="chip" data-state="ready">{counts.ready} ready</span>
-        <span class="chip" data-state="active">{counts.active} active</span>
-        <span class="chip">{counts.waiting} waiting</span>
-        <span class="chip" data-state="done">{counts.done} done</span>
-        <span class="chip">{plan.data.streams.length} streams</span>
-      </p>
-    {/if}
-  </header>
+  {#if plan.data && counts && plan.data.streams.length > 0}
+    <p class="summary" data-testid="plan-summary">
+      <span class="chip" data-state="ready">{counts.ready} ready</span>
+      <span class="chip" data-state="active">{counts.active} active</span>
+      <span class="chip">{counts.waiting} waiting</span>
+      <span class="chip" data-state="done">{counts.done} done</span>
+      <span class="chip">{plan.data.streams.length} streams</span>
+    </p>
+  {/if}
 
   {#if plan.error}
     <p class="error" data-testid="plan-error">{(plan.error as Error).message}</p>
   {:else if !plan.data}
     <p class="muted">Loading…</p>
+  {:else if shown.nothing && plan.data.streams.length > 0}
+    <p class="muted nothing" data-testid="plan-nothing">
+      Nothing matches these filters.
+      <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid="plan-clear" onclick={() => views.clear()}>
+        Clear
+      </button>
+    </p>
   {:else}
     {@const data = plan.data}
     <div class="layout">
@@ -196,31 +238,33 @@
           </p>
         {:else if layout.steps.length === 0}
           <p class="muted" data-testid="plan-all-done">Every stream is done.</p>
+        {:else if shown.steps.length === 0}
+          <p class="muted" data-testid="plan-steps-hidden">No unfinished stream matches these filters.</p>
         {/if}
-        {#each layout.steps as step, index (index)}
+        {#each shown.steps as { index, streams } (index)}
           <section class="step" data-testid="plan-step" aria-labelledby={`plan-step-${index}`}>
             <div class="step-head">
               <h2 class="tk-section-label" id={`plan-step-${index}`}>{index === 0 ? "Ready now" : "Then"}</h2>
               {#if index === 0}
-                <span class="hint">{count(step.length, "stream")}{step.length > 1 ? ", in parallel" : ""}</span>
+                <span class="hint">{count(streams.length, "stream")}{streams.length > 1 ? ", in parallel" : ""}</span>
               {/if}
             </div>
             <div class="grid">
-              {#each step as stream (stream.name)}
-                {@render streamCard(data, stream)}
+              {#each streams as item (item.stream.name)}
+                {@render streamCard(data, item)}
               {/each}
             </div>
           </section>
         {/each}
-        {#if layout.done.length > 0}
+        {#if shown.done.length > 0}
           <details class="done" data-testid="plan-done">
             <summary>
               <span class="tk-section-label">Done</span>
-              <span class="hint">{count(layout.done.length, "stream")} · {count(ticketCount(layout.done), "ticket")}</span>
+              <span class="hint">{count(shown.done.length, "stream")} · {count(ticketCount(shown.done), "ticket")}</span>
             </summary>
             <div class="grid">
-              {#each layout.done as stream (stream.name)}
-                {@render streamCard(data, stream)}
+              {#each shown.done as item (item.stream.name)}
+                {@render streamCard(data, item)}
               {/each}
             </div>
           </details>
@@ -230,9 +274,11 @@
         <h2 class="tk-section-label">Unplanned todo</h2>
         {#if data.unplanned.length === 0}
           <p class="muted">Every todo ticket is in a stream.</p>
+        {:else if shown.unplanned.length === 0}
+          <p class="muted">{data.unplanned.length} hidden by filters</p>
         {:else}
           <ul>
-            {#each data.unplanned as ticket (ticket.id)}
+            {#each shown.unplanned as ticket (ticket.id)}
               <li>
                 <a href={href(ticket.id)} data-testid="plan-unplanned-item" onclick={(event) => open(event, ticket.id)}>
                   <span class="id mono">{ticket.id}</span>
@@ -245,23 +291,24 @@
       </aside>
     </div>
   {/if}
+
+  {#if peek.id !== null}
+    <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} testid="plan-peek" />
+  {/if}
 </section>
 
 <style>
-  /* TCK-0101: type from .tk-page-title / .tk-section-label (tokens.css). */
+  /* TCK-0101: type from .tk-section-label (tokens.css). */
   .plan {
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-3);
   }
-  .head h1 {
-    margin: 0;
-  }
   .summary {
     display: flex;
     flex-wrap: wrap;
     gap: var(--tk-space-1);
-    margin: var(--tk-space-2) 0 0;
+    margin: 0;
   }
   .chip {
     border: 1px solid var(--tk-border);
@@ -284,6 +331,16 @@
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
     margin: var(--tk-space-1) 0 0;
+  }
+  .hidden {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    margin: 0;
+  }
+  .nothing {
+    align-items: center;
+    display: flex;
+    gap: var(--tk-space-2);
   }
   .error {
     color: var(--tk-danger);
@@ -446,6 +503,10 @@
   }
   .card:hover {
     border-color: var(--tk-accent);
+  }
+  .card.peeked {
+    outline: 2px solid var(--tk-accent);
+    outline-offset: 1px;
   }
   .card.current {
     border-color: var(--tk-accent);

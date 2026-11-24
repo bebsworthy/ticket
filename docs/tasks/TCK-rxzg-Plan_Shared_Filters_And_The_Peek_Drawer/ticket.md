@@ -3,9 +3,9 @@ id: TCK-rxzg
 
 title: 'Plan: shared filters and the peek drawer'
 
-status: todo
-closed:
-status_changed: 2026-11-24T03:33:56Z
+status: done
+closed: 2026-11-24T04:35:24Z
+status_changed: 2026-11-24T04:35:24Z
 
 theme: web-ui
 
@@ -19,7 +19,9 @@ related: []
 
 parent: TCK-a1hx
 
-rank: 131072
+rank:
+
+assignee: agent:claude for Boyd
 ---
 
 # Description

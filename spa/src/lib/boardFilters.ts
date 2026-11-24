@@ -72,6 +72,7 @@ export function matchesFilters(
     theme: string | null;
     release: number | null;
     parent?: string | null;
+    was?: string | null;
   },
   filters: SharedFilters,
 ): boolean {

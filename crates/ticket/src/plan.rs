@@ -215,6 +215,35 @@ impl StreamState {
     }
 }
 
+/// What the web UI's shared filters match on, JSON only (TCK-rxzg).
+#[derive(Debug, Clone, Default)]
+pub struct PlanFacets {
+    pub theme: Option<String>,
+    pub release: Option<i64>,
+    pub parent: Option<String>,
+    /// The legacy id the ticket was migrated from.
+    pub was: Option<String>,
+}
+
+impl PlanFacets {
+    fn of(ticket: &Ticket, parents: &HashMap<String, String>) -> PlanFacets {
+        PlanFacets {
+            theme: ticket.theme.clone(),
+            release: ticket.release,
+            parent: parents.get(&ticket.id).cloned(),
+            was: ticket.was.clone(),
+        }
+    }
+}
+
+/// One open `todo` ticket in no stream.
+#[derive(Debug, Clone)]
+pub struct UnplannedTicket {
+    pub id: String,
+    pub title: String,
+    pub facets: PlanFacets,
+}
+
 /// One planned ticket as the plan sees it.
 #[derive(Debug, Clone)]
 pub struct PlanTicket {
@@ -225,6 +254,7 @@ pub struct PlanTicket {
     pub assignee: Option<String>,
     /// Open, live tickets that block this one.
     pub blocked_by: Vec<String>,
+    pub facets: PlanFacets,
 }
 
 impl PlanTicket {
@@ -278,6 +308,10 @@ impl StreamView {
                 "deleted": t.deleted,
                 "assignee": t.assignee,
                 "blocked_by": t.blocked_by,
+                "theme": t.facets.theme,
+                "release": t.facets.release,
+                "parent": t.facets.parent,
+                "was": t.facets.was,
             })).collect::<Vec<_>>(),
         })
     }
@@ -311,8 +345,8 @@ impl StreamView {
 #[derive(Debug, Clone, Default)]
 pub struct PlanView {
     pub streams: Vec<StreamView>,
-    /// Open `todo` tickets in no stream, board order: `(id, title)`.
-    pub unplanned: Vec<(String, String)>,
+    /// Open `todo` tickets in no stream, board order.
+    pub unplanned: Vec<UnplannedTicket>,
 }
 
 impl PlanView {
@@ -341,7 +375,14 @@ impl PlanView {
         json!({
             "streams": self.streams.iter().map(StreamView::json).collect::<Vec<_>>(),
             "waves": self.waves(),
-            "unplanned": self.unplanned.iter().map(|(id, title)| json!({ "id": id, "title": title })).collect::<Vec<_>>(),
+            "unplanned": self.unplanned.iter().map(|t| json!({
+                "id": t.id,
+                "title": t.title,
+                "theme": t.facets.theme,
+                "release": t.facets.release,
+                "parent": t.facets.parent,
+                "was": t.facets.was,
+            })).collect::<Vec<_>>(),
         })
     }
 
@@ -379,8 +420,8 @@ impl PlanView {
         }
         if !self.unplanned.is_empty() {
             out.push_str("\n# Unplanned todo\n");
-            for (id, title) in &self.unplanned {
-                out.push_str(&format!("- {id} · {title}\n"));
+            for ticket in &self.unplanned {
+                out.push_str(&format!("- {} · {}\n", ticket.id, ticket.title));
             }
         }
         out.trim_end().to_string()
@@ -497,6 +538,7 @@ pub fn plan_view(resolved: &ResolvedProject) -> Result<PlanView, TicketError> {
 }
 
 fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanView, TicketError> {
+    let parents = resolved.store.parents_by_child()?;
     let mut planned: HashSet<String> = HashSet::new();
     let mut streams: Vec<StreamView> = Vec::with_capacity(rows.len());
     for row in rows {
@@ -518,6 +560,7 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
                 deleted: ticket.deleted_at.is_some(),
                 assignee: ticket.assignee.clone(),
                 blocked_by,
+                facets: PlanFacets::of(&ticket, &parents),
             });
         }
         streams.push(StreamView {
@@ -575,7 +618,11 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
         })?
         .into_iter()
         .filter(|ticket| !planned.contains(&ticket.id))
-        .map(|ticket| (ticket.id, ticket.title))
+        .map(|ticket| UnplannedTicket {
+            facets: PlanFacets::of(&ticket, &parents),
+            id: ticket.id,
+            title: ticket.title,
+        })
         .collect();
     Ok(PlanView { streams, unplanned })
 }
