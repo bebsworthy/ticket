@@ -41,10 +41,12 @@ ticket task <ID> desc
 ticket task <ID> desc get
 ticket task <ID> desc set
 ticket task <ID> desc append
+ticket task <ID> desc patch
 ticket task <ID> spec
 ticket task <ID> spec get
 ticket task <ID> spec set
 ticket task <ID> spec append
+ticket task <ID> spec patch
 ticket task <ID> comment add
 ticket task <ID> comment list
 ticket task <ID> comment close
@@ -109,6 +111,22 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
   add `"expect_revision":"<revision>"` (from the `--json` view you read) to
   refuse the write with exit 1 if the ticket changed since
 - `ticket task <ID> spec set` (or `desc set`, `… append`) with the markdown
+- `ticket task <ID> spec patch` (or `desc patch`) to change part of it: one
+  or more blocks in a quoted heredoc (`<<'EOF'` … `EOF`):
+
+  ```text
+  <<<<<<< SEARCH
+  text as it is now
+  =======
+  new text
+  >>>>>>> REPLACE
+  ```
+
+  SEARCH must match exactly one place, byte for byte (part of a line is
+  fine); an empty REPLACE deletes. All blocks apply, in order, or none: exit
+  1 names the block that does not match, so read the document again
+  (`spec get`) and fix that block. Do not indent the marker lines; when the
+  text itself has one, lengthen all three of the block (`<<<<<<<< SEARCH` …)
 - `ticket task <ID> question add` with a markdown quoted heredoc
   (`<<'EOF'` … `EOF`): `# question`, the context below it, one `## option`
   per choice with its detail below, optional `---` front matter
@@ -234,7 +252,8 @@ Exit codes:
    you want in one call — `ticket order todo set` with IDs one per line on
    stdin (listed ones go first, the rest keep their order) — or
    `ticket task <ID> move <status> --top` for a single ticket.
-9. Description and spec changes go through `desc`/`spec set|append` — never
+9. Description and spec changes go through `desc`/`spec set|append|patch` —
+   `patch` for a small change, rather than sending the document again. Never
    edit the mirror files by hand, and never use `task <ID> edit` (it needs a
    human's terminal).
 10. Splitting a feature: file each implementation ticket under it with

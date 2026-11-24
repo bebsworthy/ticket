@@ -595,9 +595,17 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
         ),
     ];
     for target in ["desc", "spec"] {
-        let (set, append) = match target {
-            "desc" => ("task <ID> desc set", "task <ID> desc append"),
-            _ => ("task <ID> spec set", "task <ID> spec append"),
+        let (set, append, patch) = match target {
+            "desc" => (
+                "task <ID> desc set",
+                "task <ID> desc append",
+                "task <ID> desc patch",
+            ),
+            _ => (
+                "task <ID> spec set",
+                "task <ID> spec append",
+                "task <ID> spec patch",
+            ),
         };
         rows.push(
             row(
@@ -626,6 +634,26 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
                 format!("empty input on stdin for {target} append"),
             )
             .stdin(""),
+        );
+        // TCK-0acv: what cannot be read, and what does not match.
+        rows.push(
+            row(
+                patch,
+                &["task", t, target, "patch"],
+                "invalid",
+                "not a patch: the first line is `new text`",
+            )
+            .also("<<<<<<< SEARCH")
+            .stdin("new text\n"),
+        );
+        rows.push(
+            row(
+                patch,
+                &["task", t, target, "patch"],
+                "invalid",
+                "block 1 of 1 matches no place in the",
+            )
+            .stdin("<<<<<<< SEARCH\nnowhere\n=======\nx\n>>>>>>> REPLACE\n"),
         );
     }
     let no_comment = format!("comment c-999 not found on ticket {t}");

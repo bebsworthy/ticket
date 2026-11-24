@@ -284,6 +284,9 @@ fn task_id_desc_and_spec_commands_parse() {
         vec!["PRJ-0001", "desc", "append", "--allow-empty"],
         vec!["PRJ-0001", "spec", "set", "--allow-empty"],
         vec!["PRJ-0001", "spec", "append", "--allow-empty"],
+        // TCK-0acv.
+        vec!["PRJ-0001", "desc", "patch"],
+        vec!["PRJ-0001", "spec", "patch"],
     ] {
         let target = parse_task(&tokens);
         assert_eq!(target.id, "PRJ-0001", "tokens: {tokens:?}");
@@ -315,6 +318,18 @@ fn task_id_desc_and_spec_commands_parse() {
         parse_task(&["PRJ-0001", "spec", "set", "--allow-empty"]).command,
         Some(TaskIdCommand::Spec {
             command: Some(SpecCommand::Set { allow_empty: true })
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "desc", "patch"]).command,
+        Some(TaskIdCommand::Desc {
+            command: Some(DescCommand::Patch { allow_empty: false })
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "spec", "patch", "--allow-empty"]).command,
+        Some(TaskIdCommand::Spec {
+            command: Some(SpecCommand::Patch { allow_empty: true })
         })
     ));
     assert!(matches!(

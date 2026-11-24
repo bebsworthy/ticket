@@ -155,7 +155,7 @@ Rust, `crates/ticket/src/`:
 | `eventlog.rs` | the event-log core both logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
 | `discussion.rs` · `asset_log.rs` | the comment/question log · the asset log: their ops and folds, pure |
 | `model/` | typed entities, the status-history fold |
-| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
+| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`); `patch.rs` (`desc\|spec patch`: parses blocks or a diff, applies them to a text) |
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` | FTS5 search |
 | `changes.rs` | what changed since a point: the baselines, the one `diff`, the marks, the web panel's two calls |

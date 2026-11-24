@@ -26,6 +26,7 @@
 pub mod history;
 pub mod order;
 pub mod parent;
+pub mod patch;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -1078,21 +1079,23 @@ pub enum ContentOp {
     Get,
     Set,
     Append,
+    Patch,
 }
 
 impl ContentOp {
-    /// The command spelling (`get` | `set` | `append`).
+    /// The command spelling (`get` | `set` | `append` | `patch`).
     pub fn as_str(self) -> &'static str {
         match self {
             ContentOp::Get => "get",
             ContentOp::Set => "set",
             ContentOp::Append => "append",
+            ContentOp::Patch => "patch",
         }
     }
 }
 
-/// `task <ID> desc|spec [get|set|append] [--allow-empty]` (env wrapper).
-/// Stdin is read for set/append only — `get` never touches stdin.
+/// `task <ID> desc|spec [get|set|append|patch] [--allow-empty]` (env
+/// wrapper). Stdin is read for the writes only — `get` never touches it.
 pub fn cmd_content(
     id: &str,
     target: ContentTarget,
@@ -1111,8 +1114,9 @@ pub fn cmd_content(
 
 /// The shared content core (TCK-0006 spec: one path, desc/spec differ only
 /// in target). Get prints the stored canonical bytes verbatim (a raw
-/// channel — no banner, works on deleted tickets); set/append read `input`
-/// to EOF, canonicalize, and write through [`Store::set_ticket_content`]
+/// channel — no banner, works on deleted tickets); set/append/patch read
+/// `input` to EOF, canonicalize, and write through
+/// [`Store::rewrite_ticket_content`]
 /// (hashes + revision + monotonic `modified_at` recompute there, and —
 /// TCK-0014 — the target document's comments re-anchor inside the same
 /// transaction), then hit the mirror seam and print the one-line summary,
@@ -1164,7 +1168,7 @@ pub fn content_expecting_with(
                 }),
             ))
         }
-        ContentOp::Set | ContentOp::Append => {
+        ContentOp::Set | ContentOp::Append | ContentOp::Patch => {
             let mut raw = Vec::new();
             input.read_to_end(&mut raw).map_err(|err| {
                 TicketError::new(
@@ -1175,12 +1179,19 @@ pub fn content_expecting_with(
             let text = String::from_utf8(raw)
                 .map_err(|err| utf8_input_error(target, op, &err.utf8_error()))?;
             let addition = canonicalize_document(&text);
-            // The empty-input guard: input that canonicalizes to "" (empty
-            // or whitespace-only) is almost certainly a piping mistake — the
-            // same stance `update` takes for an empty patch.
-            if addition.is_empty() && !allow_empty {
-                return Err(empty_input_error(id, target, op));
-            }
+            let patch = if op == ContentOp::Patch {
+                // Refuses empty input itself (there is no edit in it).
+                Some(patch::parse(&addition)?)
+            } else {
+                // The empty-input guard: input that canonicalizes to ""
+                // (empty or whitespace-only) is almost certainly a piping
+                // mistake — the same stance `update` takes for an empty
+                // patch.
+                if addition.is_empty() && !allow_empty {
+                    return Err(empty_input_error(id, target, op));
+                }
+                None
+            };
             // TCK-0017 single-op path: import drifted files BEFORE the
             // content write commits (the import decision needs the
             // pre-mutation revision — and an append joins onto the
@@ -1188,7 +1199,17 @@ pub fn content_expecting_with(
             // TCK-0136: the cross-process mirror lock, held for the whole batch.
             let _lock = mirror::lock::acquire(resolved)?;
             let pre_report = mirror::import_pass(resolved, id)?;
-            let write = if op == ContentOp::Set {
+            let write = if let Some(patch) = patch {
+                resolved
+                    .store
+                    .rewrite_ticket_content(id, target, expect_revision, |doc| {
+                        let next = patch.apply(doc, target)?;
+                        if canonicalize_document(&next).is_empty() && !allow_empty {
+                            return Err(emptied_error(id, target));
+                        }
+                        Ok(next)
+                    })?
+            } else if op == ContentOp::Set {
                 resolved.store.set_ticket_content_expecting(
                     id,
                     target,
@@ -1339,7 +1360,7 @@ fn content_hash(target: ContentTarget, ticket: &Ticket) -> &str {
     }
 }
 
-/// Raw stdin bytes for a content write (set/append read to EOF; markdown may
+/// Raw stdin bytes for a content write (read to EOF; markdown may
 /// be any valid UTF-8, validated after reading).
 fn read_stdin_bytes() -> Result<Vec<u8>, TicketError> {
     let mut buf = Vec::new();
@@ -1370,6 +1391,18 @@ fn empty_input_error(id: &str, target: ContentTarget, op: ContentOp) -> TicketEr
             target.as_str(),
             op.as_str(),
             deliberate,
+        ),
+    )
+}
+
+/// A patch that deletes the whole document without `--allow-empty`:
+/// Invalid, the empty-document guard of `set` (TCK-0acv).
+fn emptied_error(id: &str, target: ContentTarget) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!(
+            "the patch leaves the {} of {id} empty — pass --allow-empty to clear it deliberately",
+            render::target_doc_name(target),
         ),
     )
 }

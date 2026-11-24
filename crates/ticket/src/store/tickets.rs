@@ -811,7 +811,19 @@ impl Store {
         content: &str,
         expect_revision: Option<&str>,
     ) -> Result<ContentWrite, TicketError> {
-        let canonical = canonicalize_document(content);
+        self.rewrite_ticket_content(id, target, expect_revision, |_| Ok(content.to_string()))
+    }
+
+    /// [`Store::set_ticket_content_expecting`] with the new document made
+    /// from the stored one, inside the transaction (TCK-0acv). An error of
+    /// `edit` writes nothing.
+    pub fn rewrite_ticket_content(
+        &self,
+        id: &str,
+        target: ContentTarget,
+        expect_revision: Option<&str>,
+        edit: impl FnOnce(&str) -> Result<String, TicketError>,
+    ) -> Result<ContentWrite, TicketError> {
         let update_sql = match target {
             ContentTarget::Desc => {
                 "UPDATE tickets SET description = ?1, modified_at = ?2, \
@@ -834,6 +846,7 @@ impl Store {
                     return Err(stale_revision_error(id, expected, &old.revision));
                 }
             }
+            let canonical = canonicalize_document(&edit(target.document(&old))?);
             if canonical == target.document(&old) {
                 return Ok(ContentWrite {
                     old: old.clone(),
@@ -870,7 +883,7 @@ impl Store {
                 target.document(&next),
             )?;
             // TCK-0016: the ONE content write path reindexes — `desc`/`spec`
-            // set/append (and `edit`, which routes through here) stay
+            // set/append/patch (and `edit`, which routes through here) stay
             // searchable. The canonical no-op above returns before this.
             super::fts::reindex_ticket_in_tx(conn, id)?;
             let new = require_ticket(conn, id)?;

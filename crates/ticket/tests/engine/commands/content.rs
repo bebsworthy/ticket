@@ -567,6 +567,232 @@ fn write_output_is_the_summary_line_only_with_real_values() {
     );
 }
 
+// --- patch (TCK-0acv) --------------------------------------------------------------
+
+fn patch(
+    resolved: &mut ResolvedProject,
+    target: ContentTarget,
+    input: &str,
+) -> Result<ticket::envelope::Output, ticket::error::TicketError> {
+    content(resolved, target, ContentOp::Patch, bytes(input), false)
+}
+
+/// Both documents go through the pipeline of `set`: hashes, revision, the
+/// summary line; the other document keeps its bytes.
+#[test]
+fn patch_writes_like_set_on_either_document() {
+    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+        let (_sb, mut resolved) = with_ticket("Patched");
+        for (other, raw) in [
+            (ContentTarget::Desc, "# Desc\n\nsame line\n"),
+            (ContentTarget::Spec, "# Spec\n\nsame line\n"),
+        ] {
+            content(&mut resolved, other, ContentOp::Set, bytes(raw), false).unwrap();
+        }
+        let before = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
+        let out = patch(
+            &mut resolved,
+            target,
+            "<<<<<<< SEARCH\nsame line\n=======\nnew line\nmore\n>>>>>>> REPLACE\n",
+        )
+        .unwrap();
+        let after = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
+        assert_eq!(
+            target.document(&after),
+            target
+                .document(&before)
+                .replace("same line", "new line\nmore")
+        );
+        let untouched = match target {
+            ContentTarget::Desc => ContentTarget::Spec,
+            ContentTarget::Spec => ContentTarget::Desc,
+        };
+        assert_eq!(untouched.document(&after), untouched.document(&before));
+        assert_eq!(after.revision, revision(&after));
+        assert_ne!(after.revision, before.revision);
+        assert_eq!(out.data["op"], "patch");
+        assert_eq!(out.data["old_lines"], 3);
+        assert_eq!(out.data["new_lines"], 4);
+        assert!(
+            out.markdown
+                .starts_with(&format!("{}: 3 → 4 lines · hash ", target.as_str())),
+            "{}",
+            out.markdown
+        );
+        // A patch that changes nothing writes nothing.
+        patch(
+            &mut resolved,
+            target,
+            "<<<<<<< SEARCH\nmore\n=======\nmore\n>>>>>>> REPLACE\n",
+        )
+        .unwrap();
+        let same = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
+        assert_eq!(same, after);
+    }
+}
+
+/// One edit that fails writes none of them.
+#[test]
+fn a_patch_applies_all_its_edits_or_none() {
+    let (_sb, mut resolved) = with_ticket("All or none");
+    content(
+        &mut resolved,
+        ContentTarget::Spec,
+        ContentOp::Set,
+        bytes("a\nb\n"),
+        false,
+    )
+    .unwrap();
+    let before = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
+    let err = patch(
+        &mut resolved,
+        ContentTarget::Spec,
+        "@@\n-a\n+A\n@@\n-gone\n+G\n",
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert_eq!(err.details["edit"], 2);
+    assert_eq!(err.details["matches"], 0);
+    assert_eq!(
+        resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap(),
+        before
+    );
+}
+
+/// The empty-document guard of `set`.
+#[test]
+fn a_patch_that_empties_the_document_needs_allow_empty() {
+    let (_sb, mut resolved) = with_ticket("Emptied");
+    content(
+        &mut resolved,
+        ContentTarget::Desc,
+        ContentOp::Set,
+        bytes("only line\n"),
+        false,
+    )
+    .unwrap();
+    let input = "<<<<<<< SEARCH\nonly line\n=======\n>>>>>>> REPLACE\n";
+    let err = patch(&mut resolved, ContentTarget::Desc, input).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(
+        err.message.contains("leaves the description of")
+            && err.message.contains("pass --allow-empty"),
+        "{}",
+        err.message
+    );
+    let desc = |resolved: &ResolvedProject| {
+        let row = resolved.store.get_ticket(&tid(resolved)).unwrap();
+        row.unwrap().description
+    };
+    assert_eq!(desc(&resolved), "only line\n");
+    content(
+        &mut resolved,
+        ContentTarget::Desc,
+        ContentOp::Patch,
+        bytes(input),
+        true,
+    )
+    .unwrap();
+    assert_eq!(desc(&resolved), "");
+    // The flag is about the result: there is still no empty patch.
+    let err = content(
+        &mut resolved,
+        ContentTarget::Desc,
+        ContentOp::Patch,
+        bytes(""),
+        true,
+    )
+    .unwrap_err();
+    assert!(err.message.starts_with("empty input on stdin"));
+}
+
+/// A patch moves the comments as `set` does: text above a comment shifts
+/// it, and the summary counts it.
+#[test]
+fn a_patch_re_anchors_comments() {
+    let (_sb, mut resolved) = with_ticket("Anchored");
+    content(
+        &mut resolved,
+        ContentTarget::Spec,
+        ContentOp::Set,
+        bytes("intro\n\nthe commented line\n\nthe doomed passage\n"),
+        false,
+    )
+    .unwrap();
+    let id = tid(&resolved);
+    for (line, text) in [(3, "keep"), (5, "drift")] {
+        let at = |char| ticket::comments::Anchor { line, char };
+        let store = &resolved.store;
+        store
+            .add_comment(&id, ContentTarget::Spec, at(1), at(18), None, text)
+            .unwrap();
+    }
+    let out = patch(
+        &mut resolved,
+        ContentTarget::Spec,
+        "<<<<<<< SEARCH\nintro\n=======\nintro\nand more\n>>>>>>> REPLACE\n\
+         <<<<<<< SEARCH\nthe doomed passage\n=======\n42\n>>>>>>> REPLACE\n",
+    )
+    .unwrap();
+    assert!(
+        out.markdown
+            .ends_with(" · comments: 1 re-anchored (0 fuzzy), 1 drifted"),
+        "{}",
+        out.markdown
+    );
+    let comments = resolved
+        .store
+        .list_comments(&id, &Default::default())
+        .unwrap();
+    let froms: Vec<&str> = comments.iter().map(|c| c.from_lc.as_str()).collect();
+    assert_eq!(froms, ["L4-C1", "L5-C1"]);
+}
+
+/// A hand edit of the mirror file is imported first: the patch matches the
+/// text a reader of the file sees.
+#[test]
+fn a_patch_matches_the_imported_hand_edit() {
+    let (_sb, mut resolved) = with_ticket("Hand edit");
+    content(
+        &mut resolved,
+        ContentTarget::Spec,
+        ContentOp::Set,
+        bytes("typed by the agent\n"),
+        false,
+    )
+    .unwrap();
+    let file = std::fs::read_dir(resolved.root.join("docs/tasks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("spec.md"))
+        .find(|path| path.exists())
+        .expect("spec.md");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("the agent", "the human")).unwrap();
+    patch(
+        &mut resolved,
+        ContentTarget::Spec,
+        "@@\n-typed by the human\n+typed by both\n",
+    )
+    .unwrap();
+    let row = resolved.store.get_ticket(&tid(&resolved)).unwrap().unwrap();
+    assert_eq!(row.spec, "typed by both\n");
+}
+
+/// The new text is made from the stored one under the stale-write check of
+/// the one write path.
+#[test]
+fn rewrite_refuses_a_stale_revision_before_the_edit_runs() {
+    let (_sb, resolved) = with_ticket("Stale");
+    let id = tid(&resolved);
+    let err = resolved
+        .store
+        .rewrite_ticket_content(&id, ContentTarget::Spec, Some("0000"), |_| {
+            panic!("the edit must not run")
+        })
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+}
+
 // --- deleted / missing tickets ---------------------------------------------------
 
 #[test]
@@ -616,13 +842,18 @@ fn writes_refuse_soft_deleted_tickets_but_get_still_returns_content() {
 fn content_on_unknown_ticket_is_not_found() {
     let sb = Sandbox::new();
     let mut resolved = sb.resolved();
-    for op in [ContentOp::Get, ContentOp::Set, ContentOp::Append] {
+    for op in [
+        ContentOp::Get,
+        ContentOp::Set,
+        ContentOp::Append,
+        ContentOp::Patch,
+    ] {
         let err = content_with(
             &mut resolved,
             "TCK-zzzz",
             ContentTarget::Desc,
             op,
-            bytes("x"),
+            bytes("@@\n-x\n+y\n"),
             false,
         )
         .unwrap_err();

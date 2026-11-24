@@ -262,6 +262,58 @@ fn non_utf8_stdin_errors_naming_encoding_and_offset() {
         .stderr(contains("offset 8"));
 }
 
+// --- patch (TCK-0acv) -------------------------------------------------------------------
+
+/// Wiring only (the two forms and their rules are unit-tested in
+/// `task::patch`): the blocks and a diff arrive on stdin, CRLF included, the
+/// stdout is the one summary line, `--json` says `patch`, and a patch that
+/// does not match exits 1 with an empty stdout.
+#[test]
+fn patch_reads_blocks_or_a_diff_from_stdin() {
+    let (world, project) = cli_sandbox("PA");
+    let id = create_one(&world, &project, "Patched");
+    let run = |args: &[&str], stdin: &str| {
+        let mut cmd = ticket(&world);
+        cmd.current_dir(project.path())
+            .args(["task", &id])
+            .args(args)
+            .write_stdin(stdin.to_string());
+        cmd
+    };
+    run(&["spec", "set"], "# Plan\n\n- one\n- two\n")
+        .assert()
+        .code(0);
+    let out = stdout_of(&mut run(
+        &["spec", "patch"],
+        "<<<<<<< SEARCH\r\n- two\r\n=======\r\n- deux\r\n- trois\r\n>>>>>>> REPLACE\r\n",
+    ));
+    assert!(out.starts_with("spec: 4 → 5 lines · hash "), "{out:?}");
+    assert_eq!(out.lines().count(), 1);
+    let out = stdout_of(&mut run(
+        &["spec", "patch", "--json"],
+        "@@ -9 +9 @@\n-- one\n+- uno\n",
+    ));
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value["data"]["op"], "patch");
+    assert_eq!(value["data"]["new_lines"], 5);
+    let got = stdout_of(&mut run(&["spec", "get"], ""));
+    assert_eq!(got, "# Plan\n\n- uno\n- deux\n- trois\n");
+    run(&["spec", "patch"], "@@\n-- two\n+- zwei\n")
+        .assert()
+        .code(1)
+        .stdout(is_empty())
+        .stderr(contains("hunk 1 of 1 matches no place in the spec"));
+    assert_eq!(stdout_of(&mut run(&["spec", "get"], "")), got);
+    // The mirror holds the patched text.
+    let mirror = std::fs::read_dir(project.path().join("docs/tasks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("spec.md"))
+        .find(|path| path.exists())
+        .expect("spec.md");
+    let mirror = std::fs::read_to_string(mirror).unwrap();
+    assert!(mirror.contains("- uno\n- deux\n- trois\n"), "{mirror}");
+}
+
 // --- soft delete ----------------------------------------------------------------------
 
 #[test]
@@ -285,15 +337,18 @@ fn soft_deleted_content_writes_refuse_but_get_works() {
         vec!["spec", "append"],
         vec!["desc", "set"],
         vec!["desc", "append"],
+        vec!["spec", "patch"],
+        vec!["desc", "patch"],
     ] {
         let full: Vec<&str> = std::iter::once(&id[..])
             .chain(args.iter().copied())
             .collect();
+        // (A patch of the text that is there; markdown for the others.)
         ticket(&world)
             .current_dir(project.path())
             .args(["task"])
             .args(&full)
-            .write_stdin("late\n")
+            .write_stdin("@@\n-kept spec\n+late\n")
             .assert()
             .code(1)
             .stdout(is_empty())

@@ -412,6 +412,9 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                         Some(DescCommand::Append { allow_empty }) => {
                             (ContentOp::Append, *allow_empty)
                         }
+                        Some(DescCommand::Patch { allow_empty }) => {
+                            (ContentOp::Patch, *allow_empty)
+                        }
                     };
                     cmd_content(&target.id, ContentTarget::Desc, op, allow_empty, ctx)
                 }
@@ -421,6 +424,9 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                         Some(SpecCommand::Set { allow_empty }) => (ContentOp::Set, *allow_empty),
                         Some(SpecCommand::Append { allow_empty }) => {
                             (ContentOp::Append, *allow_empty)
+                        }
+                        Some(SpecCommand::Patch { allow_empty }) => {
+                            (ContentOp::Patch, *allow_empty)
                         }
                     };
                     cmd_content(&target.id, ContentTarget::Spec, op, allow_empty, ctx)

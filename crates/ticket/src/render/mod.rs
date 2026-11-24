@@ -267,7 +267,9 @@ use crate::store::{
 /// existing render changes; MD_FMT_VERSION moves to `28` with the re-pinned
 /// goldens and the new changes.md, changes-date.md, changes-none.md and
 /// changes-no-mark.md.
-pub const MD_FMT_VERSION: u32 = 28;
+/// TCK-0acv **adds `desc|spec patch`** (help-tree.txt). No render changes;
+/// MD_FMT_VERSION moves to `29` with the re-pinned golden.
+pub const MD_FMT_VERSION: u32 = 29;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

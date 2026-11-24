@@ -107,7 +107,7 @@ pub enum Commands {
     /// Use `task new <title>` to create. `task <ID> <command>` operates on
     /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
     /// (SPEC §6): update · edit · move <status> · claim · heartbeat ·
-    /// reclaim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
+    /// reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] ·
     /// comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
     /// link add|remove · links ·
@@ -577,7 +577,7 @@ pub enum TaskCommand {
 ///
 /// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
 /// update · edit · move <status> · claim · heartbeat · reclaim · unclaim ·
-/// delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
+/// delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] ·
 /// comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
 /// link add|remove · links ·
@@ -801,6 +801,28 @@ pub enum PlanCommand {
     Clear,
 }
 
+/// How `patch` reads its input, below the options of every document's
+/// `patch --help` (TCK-0acv).
+const PATCH_HELP: &str = "\
+Send the blocks as a quoted heredoc (`<<'EOF'`):
+
+<<<<<<< SEARCH
+text as it is now
+=======
+new text
+>>>>>>> REPLACE
+
+SEARCH must match exactly one place in the document, byte for byte; it may be
+part of a line. Add the text around it when it matches several. An empty
+REPLACE deletes (whole lines go with their line break); an empty SEARCH is an
+error. Several blocks apply in order, all or none: exit 1 names the block that
+does not match, and nothing is written. When the text itself has a marker
+line, lengthen all three markers of the block (`<<<<<<<< SEARCH`, `========`,
+`>>>>>>>> REPLACE`).
+
+A unified diff of one file works too: line numbers are ignored, and each hunk
+must match exactly one run of whole lines.";
+
 /// `ticket task <ID> desc …` subcommands (TCK-0006). `append` is the
 /// ticket-level refinement of SPEC §6's tree (which lists it for `spec`
 /// only) — description and spec are the same kind of body, both grow.
@@ -820,6 +842,13 @@ pub enum DescCommand {
         #[arg(long)]
         allow_empty: bool,
     },
+    /// Change part of the description: search/replace blocks from stdin
+    #[command(after_long_help = PATCH_HELP)]
+    Patch {
+        /// Allow the patch to leave the document empty
+        #[arg(long)]
+        allow_empty: bool,
+    },
 }
 
 /// `ticket task <ID> spec …` subcommands (TCK-0006, SPEC §6).
@@ -836,6 +865,13 @@ pub enum SpecCommand {
     /// Append to the spec from stdin (one blank line between blocks)
     Append {
         /// Allow empty input (appending nothing is then a no-op)
+        #[arg(long)]
+        allow_empty: bool,
+    },
+    /// Change part of the spec: search/replace blocks from stdin
+    #[command(after_long_help = PATCH_HELP)]
+    Patch {
+        /// Allow the patch to leave the document empty
         #[arg(long)]
         allow_empty: bool,
     },

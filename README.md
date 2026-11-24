@@ -47,7 +47,7 @@ ticket skill install         # agent skill + AGENTS.md/CLAUDE.md usage block
 
 ticket task new "Ship the emitter" --theme cli     # prints the new id, e.g. PRJ-k3v9
 ticket task PRJ-k3v9 desc set <<< 'Why this matters…'
-ticket task PRJ-k3v9 spec set < plan.md
+ticket task PRJ-k3v9 spec set < plan.md             # spec patch changes part of it
 ticket task PRJ-k3v9 move todo                     # specified: ready to implement
 ticket task PRJ-k3v9                               # show: meta, description, links, counts
 ticket list                                        # open tickets in board order

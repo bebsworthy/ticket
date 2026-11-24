@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-0acv — Edit part of a description or spec.** `task <ID> desc patch` and
+  `spec patch` read search/replace blocks on stdin: each SEARCH must match
+  exactly one place, byte for byte, and all blocks apply or none. A unified diff
+  works too, by its text (line numbers are ignored). Markdown format 29.
 - **TCK-tdvj — Agreed artifacts: the rule is in the skill only.** The
   AGENTS.md/CLAUDE.md block (v5) no longer carries the "attach agreed
   artifacts" sentence. The skill's "Agreed artifacts" section, the assets in

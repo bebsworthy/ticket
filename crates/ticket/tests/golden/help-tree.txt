@@ -111,7 +111,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -155,7 +155,7 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
@@ -361,6 +361,7 @@ Commands:
   get     Print the raw description markdown (default)
   set     Replace the description from stdin (prints the one-line summary)
   append  Append to the description from stdin (one blank line between blocks)
+  patch   Change part of the description: search/replace blocks from stdin
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -399,6 +400,45 @@ Options:
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
   -h, --help            Print help
 
+===== ticket task <ID> desc patch --help =====
+Change part of the description: search/replace blocks from stdin
+
+Usage: ticket task <ID> desc patch [OPTIONS]
+
+Options:
+      --allow-empty
+          Allow the patch to leave the document empty
+
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Send the blocks as a quoted heredoc (`<<'EOF'`):
+
+<<<<<<< SEARCH
+text as it is now
+=======
+new text
+>>>>>>> REPLACE
+
+SEARCH must match exactly one place in the document, byte for byte; it may be
+part of a line. Add the text around it when it matches several. An empty
+REPLACE deletes (whole lines go with their line break); an empty SEARCH is an
+error. Several blocks apply in order, all or none: exit 1 names the block that
+does not match, and nothing is written. When the text itself has a marker
+line, lengthen all three markers of the block (`<<<<<<<< SEARCH`, `========`,
+`>>>>>>>> REPLACE`).
+
+A unified diff of one file works too: line numbers are ignored, and each hunk
+must match exactly one run of whole lines.
+
 ===== ticket task <ID> spec --help =====
 Technical spec markdown (`get` is the default)
 
@@ -408,6 +448,7 @@ Commands:
   get     Print the raw spec markdown (default)
   set     Replace the spec from stdin (prints the one-line summary)
   append  Append to the spec from stdin (one blank line between blocks)
+  patch   Change part of the spec: search/replace blocks from stdin
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -445,6 +486,45 @@ Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
   -h, --help            Print help
+
+===== ticket task <ID> spec patch --help =====
+Change part of the spec: search/replace blocks from stdin
+
+Usage: ticket task <ID> spec patch [OPTIONS]
+
+Options:
+      --allow-empty
+          Allow the patch to leave the document empty
+
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Send the blocks as a quoted heredoc (`<<'EOF'`):
+
+<<<<<<< SEARCH
+text as it is now
+=======
+new text
+>>>>>>> REPLACE
+
+SEARCH must match exactly one place in the document, byte for byte; it may be
+part of a line. Add the text around it when it matches several. An empty
+REPLACE deletes (whole lines go with their line break); an empty SEARCH is an
+error. Several blocks apply in order, all or none: exit 1 names the block that
+does not match, and nothing is written. When the text itself has a marker
+line, lengthen all three markers of the block (`<<<<<<<< SEARCH`, `========`,
+`>>>>>>>> REPLACE`).
+
+A unified diff of one file works too: line numbers are ignored, and each hunk
+must match exactly one run of whole lines.
 
 ===== ticket task <ID> comment --help =====
 Anchored comments on the description or spec (SPEC §4.2)
