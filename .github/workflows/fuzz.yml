@@ -69,7 +69,7 @@ jobs:
           - fold_status_history
           - merge_ticket_md
           - parse_patch
-          - parse_plan
+          - parse_streams
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

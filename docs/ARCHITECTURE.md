@@ -28,7 +28,7 @@ the web UI.
 └───────────────────────────┬───────────────────────────────────────────┘
                             ▼   both front ends call the SAME `*_with` cores
 ┌─ cores ───────────────────────────────────────────────────────────────┐
-│  task/  theme/  comments  questions  assets  brief  search  plan      │
+│  task/  theme/  comments  questions  assets  brief  search  streams   │
 │  project/  embed/ (feature `embeddings`)                              │
 └───────────────────────────┬───────────────────────────────────────────┘
                             ▼
@@ -95,7 +95,7 @@ Invariants:
 - **Readiness** — can this ticket start now: no open blocker (its own or
   an ancestor's), no open `blocking` question, no assignee (an expired
   lease is none). One rule
-  (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `plan`,
+  (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `stream`,
   `ready` and the web UI's Ready filter and marks; advisory, it never refuses a write (starting a blocked
   ticket warns: `open_blockers`). A todo ticket without
   a spec is ready and flagged (`Ticket::todo_without_spec`).
@@ -136,10 +136,11 @@ Invariants:
   of a commit, what is stamped before a date, or the state a reader saved
   (`change_marks`, database only). Nothing is recorded per change: the facts
   are the status entries, the discussion events and the rows themselves.
-- **Plan** — one per project, database only: named streams of tickets with
-  `after` dependencies, for parallel implementers. Advisory: it never
-  changes a ticket, link or rank. All states are computed on read
-  (`plan.rs`).
+- **Streams** (work streams) — one set per project, database only: named,
+  ordered lists of tickets with `after` dependencies, for parallel
+  implementers. Advisory: they never change a ticket, link or rank. All
+  states are computed on read (`streams.rs`). The tables keep the older
+  `plan_*` names; an SSE connection is an "event stream".
 
 ## 2. Component map
 
@@ -162,7 +163,7 @@ Rust, `crates/ticket/src/`:
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` · `lookup.rs` | FTS5 search · tickets and questions by the ids in a text (the rules behind `GET /api/lookup`) |
 | `changes.rs` | what changed since a point: the baselines, the one `diff`, the marks, the web panel's two calls |
-| `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
+| `streams.rs` | the work streams: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
 | `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` and `<task_dir>/.gitignore` blocks); `git_driver.rs` (merge-driver registration) |
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
@@ -175,7 +176,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `changes.rs` the tickets in one snapshot and the marks; `lookup.rs` tickets and questions by a whole id or its start; `reader.rs` the read-only handle and the change probe of the cross-project routes; `dev_guard.rs` keeps a debug build from migrating its own checkout's tracker |
-| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `unread.rs` (reads out a body the answer did not wait for) · `allowed_hosts.rs` (the user's extra host names, `~/.config/ticket/serve.toml`) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
+| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `unread.rs` (reads out a body the answer did not wait for) · `allowed_hosts.rs` (the user's extra host names, `~/.config/ticket/serve.toml`) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and streams' answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 
@@ -186,7 +187,7 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | `src/api/` | typed fetch clients, envelope unwrapping; `projectApiPath` (`envelope.ts`) is the one place that prefixes `/api/projects/<CODE>`, `globalRequest` the one way around it (`/api/questions`, `/api/lookup`) |
 | `src/state/queries.svelte.ts` | the query cache; every project-scoped key goes through `projectKey(code, path)` |
 | `src/events/` | SSE subscription → cache invalidation: `ProjectFeed`, and `GlobalFeed` (every project, open on `/q` only; never both) over one connection lifecycle |
-| `src/routes/` | `Root` (shell, router) · `TicketViews` (the host of `Board` — board and list —, `History` — the timeline — and `Plan`: one filter row, mounted once per project) · `Detail` · `Questions` and `AllQuestions` (one project's rows, every project's: both hand them to `components/QuestionsInbox.svelte`) · `Themes` |
+| `src/routes/` | `Root` (shell, router) · `TicketViews` (the host of `Board` — board and list —, `History` — the timeline — and `Streams`: one filter row, mounted once per project) · `Detail` · `Questions` and `AllQuestions` (one project's rows, every project's: both hand them to `components/QuestionsInbox.svelte`) · `Themes` |
 | `src/lib/` | domain logic: board model and filters, editor, palette, comment doc model, relations, questions, router, themes |
 | shell | `App.svelte` (the sidebar beside a `.column` of banners and `main`, on every route but the picker), `components/Sidebar.svelte` (sidebar, rail, phone row and panel), `ProjectSwitcher.svelte` (the project menu), `ThemeToggle.svelte`, `Icon.svelte`; `lib/layout.svelte.ts` (the fold choice, phone or not, and the room a page has: `layout.under`, `underRem`, `docks`) |
 | ticket views | `lib/ticketViews.svelte.ts` (the shared filters and each view's options: the URL landed on wins, links are built from here; `originOf`, `projectPath`, `newTicketIn`), `lib/sharedFilters.ts` (their URL form), `lib/lastView.ts` (the remembered view), `components/FilterBar.svelte` and `TimelineOptions.svelte`. `router.onRoute` runs before anything renders or handles the navigation; `router.from` is a ticket page's origin, so whatever writes a history entry keeps `history.state` |
@@ -303,7 +304,7 @@ project like every `fetch`. Handlers run
 the cores on `spawn_blocking` under a per-project mutex. In-process writes
 publish to the project's event hub; a watcher also reconciles cheap
 fingerprints (ticket revisions, board order, themes, links, assets, the
-plan) so CLI writes in other processes reach open browsers, and probes the
+streams) so CLI writes in other processes reach open browsers, and probes the
 mirror so a `git pull` does too. Events carry a sequence number; clients
 reconnect with `Last-Event-ID` and refetch on a `gap`.
 
@@ -342,7 +343,7 @@ sends no `gap`. Nothing but `POST …/index` reaches the downloader.
 ```
 
 The schema and its history are `store/schema.rs`; the current version is
-`STORAGE_SCHEMA_VERSION` (`consts.rs`). The plan tables, the `task new`
+`STORAGE_SCHEMA_VERSION` (`consts.rs`). The `plan_*` tables (the streams), the `task new`
 keys (`ticket_keys`), the change marks (`change_marks`) and `modified_at` are database-only; everything else that is shareable is in the mirror.
 The search index (`fts`, FTS5) is rebuildable cache; its side table
 `fts_rows` maps each index row to its ticket so a re-index deletes by
@@ -367,7 +368,7 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 - **Concurrency:** WAL and last-write-wins by default. Preconditions:
   `expect_revision` on writes; `claim` (one guarded UPDATE, strict),
   `reclaim` (an expired lease, compare-and-set on its holder);
-  stream claims in the plan. Mirror work is serialized across processes by
+  stream claims. Mirror work is serialized across processes by
   the mirror lock (`mirror/lock.rs`, SPEC §10).
 - **Perf budgets:** `crates/ticket/tests/perf.rs` (10k-ticket fixture):
   show, list, search, clean sync, the HEAD-move check and a fresh-database
@@ -386,7 +387,7 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
 | Perf budgets | `cargo test --release perf_ -- --ignored --test-threads=1` |
 | macOS menubar app (Swift; not in `just check`) | `just menubar-test` · `just menubar-test integration` |
 | Whole agent loop in a shell | `scripts/e2e-loop.sh` |
-| Fuzz targets (6: `ticket.md`, frontmatter, merge, history fold, update patch, plan; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (stable twin: `cargo test --test engine fuzz::` — one parallel property per parser, `TICKET_FUZZ_ITERS` per property (default 100 000), plus the `fuzz/regressions` + `fuzz/seeds` replay; private parsers: `cargo test --lib fuzz_props`) |
+| Fuzz targets (6: `ticket.md`, frontmatter, merge, history fold, update patch, streams; nightly, built per PR and run weekly by `fuzz.yml`) | `just fuzz <target> [secs]` · `just fuzz-build` (stable twin: `cargo test --test engine fuzz::` — one parallel property per parser, `TICKET_FUZZ_ITERS` per property (default 100 000), plus the `fuzz/regressions` + `fuzz/seeds` replay; private parsers: `cargo test --lib fuzz_props`) |
 
 Shared test helpers live in `crates/ticket/tests/common/`: `world.rs`
 (the hermetic `World` and its env-scrubbed `command`), `cli.rs` (`BIN`,
@@ -411,7 +412,7 @@ one module per area, so test names are `<area>::<file>::<test>`:
 |---|---|---|
 | `engine` | in-process library suites: `store::*` (one per entity), `commands::*`, `mirror::*`, `sync::*`, `project::*`, plus `parents`, `search`, `assets`, `reanchor`, `skill`, `fuzz` | `cargo test --test engine sync::core::` |
 | `cli` | every suite that spawns the binary, one module per command (`task`, `sync`, …) plus `exec`, `errors`, `checkout`, `merge_driver`, `e2e_loop`, …; `embed`/`similar` vs `index`/`similar_stub` are `#[cfg]`-gated on `embeddings` | `cargo test --test cli merge_driver::` |
-| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa`, `guard` (the request boundary), `unread` (a body behind its answer), `similarity` (fallbacks in every build; with `embeddings`, the fixture model and a loopback download) | `cargo test --test server sse::dedupe::` |
+| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `streams`, `serve`, `spa`, `guard` (the request boundary), `unread` (a body behind its answer), `similarity` (fallbacks in every build; with `embeddings`, the fixture model and a loopback download) | `cargo test --test server sse::dedupe::` |
 | `contract` | frozen contracts: `render_golden`, `cli_tree`, `envelope` (data in `tests/golden/`) | `cargo test --test contract cli_tree::` |
 | `crash` | `kill_points` (SIGKILL in every crash window, healed by `sync`), `mirror_lock` — kept apart from the CPU-heavy targets | `cargo test --test crash kill_points::` |
 | `perf` | `tests/perf.rs`, the `#[ignore]`d budgets (incl. `perf_sse_*`) | `cargo test --release perf_ -- --ignored --test-threads=1` |

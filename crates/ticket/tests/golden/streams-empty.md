@@ -1,5 +1,5 @@
-# Plan · no streams — write one with `ticket plan set` (markdown on stdin)
+# Streams · none — write them with `ticket stream set` (markdown on stdin)
 
-# Unplanned todo
+# Todo in no stream
 - TCK-y35y · no spec · Rust workspace and CLI scaffold
 - TCK-pca9 · Markdown output contract and list

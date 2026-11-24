@@ -135,7 +135,7 @@ test.describe("leaving with unsaved edits (spawned server, hermetic temp project
       await page.keyboard.press("Enter");
     };
     const ways: Array<[string, () => Promise<void>, string]> = [
-      ["the sidebar", () => page.getByTestId("nav-plan").click(), `${p.base}/LVE/plan`],
+      ["the sidebar", () => page.getByTestId("nav-streams").click(), `${p.base}/LVE/streams`],
       ["the breadcrumb", () => page.getByTestId("crumb-project").click(), `${p.base}/LVE/board`],
       ["the palette", palette, here("LVE-0002")],
       ["Esc", () => page.keyboard.press("Escape"), `${p.base}/LVE/board`],
@@ -204,9 +204,9 @@ test.describe("leaving with unsaved edits (spawned server, hermetic temp project
     // That entry's drawer has the kept draft: it asks anew, for its own move.
     await expect(page.getByTestId("peek").getByTestId("copy-id")).toHaveText(r("LVE-0001"));
     await expect(source(page)).toHaveValue("unsaved on purpose\n");
-    await page.getByTestId("nav-plan").click();
+    await page.getByTestId("nav-streams").click();
     await answerLeave(page, "leave", TICKET);
-    await expect(page).toHaveURL(`${p.base}/LVE/plan`);
+    await expect(page).toHaveURL(`${p.base}/LVE/streams`);
   });
 
   test("the drawer: a swap, its close button and Esc ask; Esc in the question leaves the drawer open", async ({

@@ -601,14 +601,13 @@ export interface AssetRow {
   deleted_at: string | null;
 }
 
-// --- the parallel work plan (TCK-0138) — `GET /api/plan` (`ticket plan --json`) ---
+// --- the work streams (TCK-0138) — `GET /api/streams` (`ticket stream --json`) ---
 
 /** A stream's computed state (never stored). */
 export type StreamState = "done" | "active" | "ready" | "waiting";
 
-/** One planned ticket as the plan sees it. */
 /** What the shared filters match on (TCK-rxzg). */
-export interface PlanFacets {
+export interface TicketFacets {
   id: string;
   title: string;
   theme: string | null;
@@ -620,7 +619,7 @@ export interface PlanFacets {
   ready?: boolean;
 }
 
-export interface PlanTicket extends PlanFacets {
+export interface StreamTicket extends TicketFacets {
   status: string;
   /** done, canceled, or soft-deleted — counts as done for the stream. */
   closed: boolean;
@@ -630,7 +629,7 @@ export interface PlanTicket extends PlanFacets {
   blocked_by: string[];
 }
 
-export interface PlanStream {
+export interface WorkStream {
   name: string;
   after: string[];
   state: StreamState;
@@ -643,13 +642,13 @@ export interface PlanStream {
   current: string | null;
   claimed_by: string | null;
   claimed_at: string | null;
-  tickets: PlanTicket[];
+  tickets: StreamTicket[];
 }
 
-export interface PlanData {
-  streams: PlanStream[];
-  /** Stream names per wave, plan order inside a wave. */
+export interface StreamsData {
+  streams: WorkStream[];
+  /** Stream names per wave, in their order inside a wave. */
   waves: string[][];
   /** Open todo tickets in no stream, board order. */
-  unplanned: PlanFacets[];
+  no_stream: TicketFacets[];
 }

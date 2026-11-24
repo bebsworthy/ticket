@@ -16,7 +16,7 @@ use ticket::cli::{
     self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, ReportCommand,
     SkillCommand, SpecCommand, TaskCommand, TaskIdCommand,
 };
-use ticket::cli::{AssetCommand, CommentCommand, OrderCommand, PlanCommand};
+use ticket::cli::{AssetCommand, CommentCommand, OrderCommand, StreamCommand};
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
@@ -157,13 +157,15 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             ticket::task::order::cmd_ready(status, *explain, ctx)
         }
         Commands::Changes { since, mark } => ticket::changes::cmd_changes(since, *mark, ctx),
-        Commands::Plan { command } => match command {
-            None => ticket::plan::cmd_plan_show(ctx),
-            Some(PlanCommand::Set) => ticket::plan::cmd_plan_set(ctx),
-            Some(PlanCommand::Ready) => ticket::plan::cmd_plan_ready(ctx),
-            Some(PlanCommand::Claim { stream }) => ticket::plan::cmd_plan_claim(stream, ctx),
-            Some(PlanCommand::Release { stream }) => ticket::plan::cmd_plan_release(stream, ctx),
-            Some(PlanCommand::Clear) => ticket::plan::cmd_plan_clear(ctx),
+        Commands::Stream { command } => match command {
+            None => ticket::streams::cmd_stream_show(ctx),
+            Some(StreamCommand::Set) => ticket::streams::cmd_stream_set(ctx),
+            Some(StreamCommand::Ready) => ticket::streams::cmd_stream_ready(ctx),
+            Some(StreamCommand::Claim { stream }) => ticket::streams::cmd_stream_claim(stream, ctx),
+            Some(StreamCommand::Release { stream }) => {
+                ticket::streams::cmd_stream_release(stream, ctx)
+            }
+            Some(StreamCommand::Clear) => ticket::streams::cmd_stream_clear(ctx),
         },
         Commands::Search { query, scope } => {
             ticket::search::cmd_search(query, scope.as_deref(), ctx)

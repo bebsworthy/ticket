@@ -46,7 +46,7 @@
   /** Views exactly as tall as the window: they scroll inside. */
   const fills = $derived(route.name === "board" || route.name === "list" || route.name === "timeline");
   /** Views at least as tall as the window: the page scrolls. */
-  const stretches = $derived(route.name === "plan" || route.name === "questions" || route.name === "inbox");
+  const stretches = $derived(route.name === "streams" || route.name === "questions" || route.name === "inbox");
 
   const feed = new ProjectFeed();
   const globalFeed = new GlobalFeed();
@@ -121,7 +121,7 @@
   <div class="column" class:fill={fills && !layout.phone}>
   {#if feed.paused || globalFeed.paused}
     <p class="banner warn" data-testid="feed-paused">
-      Live updates paused — refetching on a timer until the stream reconnects
+      Live updates paused — refetching on a timer until the event stream reconnects
     </p>
   {/if}
   {#if feed.syncNotice && !everyProject}
@@ -137,7 +137,7 @@
         <Root />
       {:else if route.name === "inbox"}
         <AllQuestions />
-      {:else if route.name === "board" || route.name === "list" || route.name === "timeline" || route.name === "plan"}
+      {:else if route.name === "board" || route.name === "list" || route.name === "timeline" || route.name === "streams"}
         <TicketViews code={route.code} view={route.name} {feed} />
       {:else if route.name === "detail"}
         <Detail code={route.code} id={route.id} {feed} />

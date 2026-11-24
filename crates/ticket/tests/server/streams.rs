@@ -1,8 +1,8 @@
-//! TCK-0138 API parity: every plan route answers what its CLI twin
-//! prints with `--json` — `GET /api/projects/TCK/plan` (`plan`), `PUT /api/projects/TCK/plan`
-//! (`plan set`, the body is the plan text), `DELETE /api/projects/TCK/plan` (`plan
-//! clear`), `POST /api/projects/TCK/plan/streams/{name}/claim|release` (`plan
-//! claim|release`) and `GET /api/projects/TCK/plan/streams/{name}/next` (`next
+//! TCK-0138 API parity: every stream route answers what its CLI twin
+//! prints with `--json` — `GET /api/projects/TCK/streams` (`stream`), `PUT /api/projects/TCK/streams`
+//! (`stream set`, the body is the text), `DELETE /api/projects/TCK/streams` (`stream
+//! clear`), `POST /api/projects/TCK/streams/{name}/claim|release` (`stream
+//! claim|release`) and `GET /api/projects/TCK/streams/{name}/next` (`next
 //! --stream`) — on twin projects (one driven through the binary, one
 //! through a spawned server), with the same error envelopes, and equal
 //! databases at the end.
@@ -78,7 +78,7 @@ fn mask_hex16(text: &str) -> String {
 }
 
 #[test]
-fn plan_routes_match_the_cli() {
+fn stream_routes_match_the_cli() {
     let twin = cli_project("TCK");
     let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
     let (cli_ids, api_ids) = (Ids::new(), Ids::new());
@@ -119,96 +119,96 @@ fn plan_routes_match_the_cli() {
             200
         );
     }
-    let plan = "## A\n- TCK-0001 first\n- TCK-0002\n\n## B after A\n- TCK-0003\n";
+    let text = "## A\n- TCK-0001 first\n- TCK-0002\n\n## B after A\n- TCK-0003\n";
 
-    // set (the unplanned/closed warnings channel included)
-    let (code, out) = run(&["--json", "plan", "set"], Some(plan));
+    // set (the no-stream/closed warnings channel included)
+    let (code, out) = run(&["--json", "stream", "set"], Some(text));
     assert_eq!(code, 0, "{out}");
-    let reply = call("PUT", "/api/projects/TCK/plan", Some(plan));
+    let reply = call("PUT", "/api/projects/TCK/streams", Some(text));
     assert_eq!(reply.status, 200, "{}", reply.body_str());
-    same("plan set", &out, &reply.body);
+    same("stream set", &out, &reply.body);
 
     // claim, then the strict re-claim conflict (409 ok:false)
-    let (code, out) = run(&["--json", "plan", "claim", "A"], None);
+    let (code, out) = run(&["--json", "stream", "claim", "A"], None);
     assert_eq!(code, 0, "{out}");
-    let reply = call("POST", "/api/projects/TCK/plan/streams/A/claim", None);
+    let reply = call("POST", "/api/projects/TCK/streams/A/claim", None);
     assert_eq!(reply.status, 200, "{}", reply.body_str());
-    same("plan claim", &out, &reply.body);
-    let (code, out) = run(&["--json", "plan", "claim", "A"], None);
+    same("stream claim", &out, &reply.body);
+    let (code, out) = run(&["--json", "stream", "claim", "A"], None);
     assert_eq!(code, 1);
-    let reply = call("POST", "/api/projects/TCK/plan/streams/A/claim", None);
+    let reply = call("POST", "/api/projects/TCK/streams/A/claim", None);
     assert_eq!(reply.status, 409);
     common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "re-claim");
 
     // next --stream: the current ticket, and a waiting stream
     let (code, out) = run(&["--json", "next", "--stream", "A"], None);
     assert_eq!(code, 0, "{out}");
-    let reply = call("GET", "/api/projects/TCK/plan/streams/A/next", None);
+    let reply = call("GET", "/api/projects/TCK/streams/A/next", None);
     assert_eq!(reply.status, 200, "{}", reply.body_str());
     same("next --stream A", &out, &reply.body);
     let (code, out) = run(&["--json", "next", "--stream", "B", "--brief"], None);
     assert_eq!(code, 0, "{out}");
-    let reply = call("GET", "/api/projects/TCK/plan/streams/B/next?brief=1", None);
+    let reply = call("GET", "/api/projects/TCK/streams/B/next?brief=1", None);
     assert_eq!(reply.status, 200);
     same("next --stream B", &out, &reply.body);
     assert_eq!(reply.json()["data"]["reason"], "waiting");
 
-    // GET /api/projects/TCK/plan == plan --json, plus the web UI's `ready`
+    // GET /api/projects/TCK/streams == stream --json, plus the web UI's `ready`
     // (TCK-p3gf; `api::ready` pins its values)
-    let (code, out) = run(&["--json", "plan"], None);
+    let (code, out) = run(&["--json", "stream"], None);
     assert_eq!(code, 0);
-    let reply = call("GET", "/api/projects/TCK/plan", None);
+    let reply = call("GET", "/api/projects/TCK/streams", None);
     assert_eq!(reply.status, 200);
-    let mut plan = reply.json();
-    let rows = |plan: &mut Value, at: &str| -> usize {
-        let rows = plan.pointer_mut(at).and_then(Value::as_array_mut);
+    let mut streams = reply.json();
+    let rows = |data: &mut Value, at: &str| -> usize {
+        let rows = data.pointer_mut(at).and_then(Value::as_array_mut);
         rows.into_iter()
             .flatten()
             .filter_map(|row| row.as_object_mut()?.remove("ready"))
             .count()
     };
-    assert_eq!(rows(&mut plan, "/data/streams/0/tickets"), 2);
-    assert_eq!(rows(&mut plan, "/data/streams/1/tickets"), 1);
-    same("plan", &out, plan.to_string().as_bytes());
+    assert_eq!(rows(&mut streams, "/data/streams/0/tickets"), 2);
+    assert_eq!(rows(&mut streams, "/data/streams/1/tickets"), 1);
+    same("stream", &out, streams.to_string().as_bytes());
 
     // release (and the no-op second release)
     for what in ["release", "release again"] {
-        let (code, out) = run(&["--json", "plan", "release", "A"], None);
+        let (code, out) = run(&["--json", "stream", "release", "A"], None);
         assert_eq!(code, 0, "{out}");
-        let reply = call("POST", "/api/projects/TCK/plan/streams/A/release", None);
+        let reply = call("POST", "/api/projects/TCK/streams/A/release", None);
         assert_eq!(reply.status, 200);
         same(what, &out, &reply.body);
     }
 
-    // error envelopes: unknown stream (404), invalid plan (422)
-    let (code, out) = run(&["--json", "plan", "claim", "Z"], None);
+    // error envelopes: unknown stream (404), invalid input (422)
+    let (code, out) = run(&["--json", "stream", "claim", "Z"], None);
     assert_eq!(code, 1);
-    let reply = call("POST", "/api/projects/TCK/plan/streams/Z/claim", None);
+    let reply = call("POST", "/api/projects/TCK/streams/Z/claim", None);
     assert_eq!(reply.status, 404);
     common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "unknown stream");
     let (code, out) = run(&["--json", "next", "--stream", "Z"], None);
     assert_eq!(code, 1);
-    let reply = call("GET", "/api/projects/TCK/plan/streams/Z/next", None);
+    let reply = call("GET", "/api/projects/TCK/streams/Z/next", None);
     assert_eq!(reply.status, 404);
     common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "next unknown");
     let bad = "## A after A\n- TCK-0001\n";
-    let (code, out) = run(&["--json", "plan", "set"], Some(bad));
+    let (code, out) = run(&["--json", "stream", "set"], Some(bad));
     assert_eq!(code, 1);
-    let reply = call("PUT", "/api/projects/TCK/plan", Some(bad));
+    let reply = call("PUT", "/api/projects/TCK/streams", Some(bad));
     assert_eq!(reply.status, 422);
     common::api::assert_error_envelopes_equal(&out, &reply.body_str(), "cycle");
     // strict routes: a body on claim is refused, an unknown query too
     assert_eq!(
         call(
             "POST",
-            "/api/projects/TCK/plan/streams/A/claim",
+            "/api/projects/TCK/streams/A/claim",
             Some("{\"x\":1}")
         )
         .status,
         422
     );
     assert_eq!(
-        call("GET", "/api/projects/TCK/plan/streams/A/next?claim=1", None).status,
+        call("GET", "/api/projects/TCK/streams/A/next?claim=1", None).status,
         422
     );
 
@@ -226,13 +226,48 @@ fn plan_routes_match_the_cli() {
     assert!(dumps(&twin.root, &cli_ids).contains("ticket_id=\"TCK-0003\""));
 
     // clear
-    let (code, out) = run(&["--json", "plan", "clear"], None);
+    let (code, out) = run(&["--json", "stream", "clear"], None);
     assert_eq!(code, 0);
-    let reply = call("DELETE", "/api/projects/TCK/plan", None);
+    let reply = call("DELETE", "/api/projects/TCK/streams", None);
     assert_eq!(reply.status, 200);
-    same("plan clear", &out, &reply.body);
+    same("stream clear", &out, &reply.body);
     assert_eq!(
-        call("GET", "/api/projects/TCK/plan", None).json()["data"]["streams"],
+        call("GET", "/api/projects/TCK/streams", None).json()["data"]["streams"],
         serde_json::json!([])
     );
+}
+
+/// TCK-01fd: the routes' old names are gone; nothing answers or writes there.
+#[test]
+fn the_old_plan_routes_are_not_found() {
+    let api = api_server_with_env("TCK", &[("TICKET_ACTOR", ACTOR)]);
+    let call = |method: &str, path: &str, body: Option<&str>| {
+        let path = format!("/api/projects/TCK{path}");
+        common::api::request(api.port, method, &path, &[], body)
+    };
+    let made = call("POST", "/tasks", Some(r#"{"title":"One","status":"todo"}"#));
+    let id = made.json()["data"]["ticket"]["id"]
+        .as_str()
+        .map(String::from);
+    let text = format!("## A\n- {}\n", id.expect("an id"));
+    assert_eq!(call("PUT", "/streams", Some(&text)).status, 200);
+    for (method, path, body) in [
+        ("GET", "/plan", None),
+        ("PUT", "/plan", Some(text.as_str())),
+        ("DELETE", "/plan", None),
+        ("POST", "/plan/streams/A/claim", None),
+        ("POST", "/plan/streams/A/release", None),
+        ("GET", "/plan/streams/A/next", None),
+    ] {
+        let reply = call(method, path, body);
+        assert_eq!(reply.status, 404, "{method} {path}: {}", reply.body_str());
+        assert_eq!(
+            reply.json()["error"]["code"],
+            "not-found",
+            "{method} {path}"
+        );
+    }
+    let streams = call("GET", "/streams", None).json();
+    assert_eq!(streams["data"]["streams"][0]["name"], "A", "{streams}");
+    assert_eq!(streams["data"]["streams"][0]["claimed_by"], Value::Null);
 }

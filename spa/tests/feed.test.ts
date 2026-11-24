@@ -220,19 +220,19 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
-  it("plan, task and link -> the plan (TCK-0138); a comment leaves it", async () => {
-    const plan = probe("TCK|/api/plan");
+  it("stream, task and link -> the streams (TCK-0138); a comment leaves it", async () => {
+    const streams = probe("TCK|/api/streams");
     const themes = probe("/api/themes");
     const feed = liveFeed([
       frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
-      frame("plan", { type: "plan", kind: "changed" }, 1),
+      frame("stream", { type: "stream", kind: "changed" }, 1),
       frame("task", { type: "task", kind: "updated", id: "TCK-0001" }, 2),
       frame("link", { type: "link", ticket: "TCK-0001" }, 3),
       frame("comment", { type: "comment", ticket: "TCK-0001" }, 4),
     ]);
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
-    expect(plan.calls()).toBe(4);
+    expect(streams.calls()).toBe(4);
     expect(themes.calls()).toBe(1); // untouched
     feed.stop();
   });
@@ -245,7 +245,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
       frame("comment", { type: "comment", ticket: "TCK-0001" }, 2),
       frame("question", { type: "question", ticket: "TCK-0001" }, 3),
       frame("theme", { type: "theme" }, 4),
-      frame("plan", { type: "plan", kind: "changed" }, 5),
+      frame("stream", { type: "stream", kind: "changed" }, 5),
     ]);
     feed.start("TCK");
     await vi.advanceTimersByTimeAsync(20);
@@ -282,7 +282,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
-  it("question -> the ticket family, the board LISTS (badge counts ride the rows), the timeline and the plan (readiness), AND the /api/questions family (inbox + nav badge)", async () => {
+  it("question -> the ticket family, the board LISTS (badge counts ride the rows), the timeline and the streams (readiness), AND the /api/questions family (inbox + nav badge)", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const otherShow = probe("/api/tasks/TCK-0002");
     const board = probe("/api/tasks");
@@ -291,7 +291,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     const inbox = probe("/api/questions?status=open&status=answered");
     const navBadge = probe("/api/questions?status=open");
     const timeline = probe("/api/history");
-    const plan = probe("/api/plan");
+    const streams = probe("/api/streams");
     const feed = liveFeed([
       frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
       frame("question", { type: "question", kind: "answer", ticket: "TCK-0001" }, 2),
@@ -306,7 +306,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     expect(closedList.calls()).toBe(2);
     expect(inbox.calls()).toBe(2); // the project-wide inbox refetches
     expect(navBadge.calls()).toBe(2); // the nav's "Q N" open count too
-    expect([timeline.calls(), plan.calls()]).toEqual([2, 2]); // TCK-p3gf
+    expect([timeline.calls(), streams.calls()]).toEqual([2, 2]); // TCK-p3gf
     feed.stop();
   });
 

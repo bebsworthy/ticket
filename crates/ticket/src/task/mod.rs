@@ -849,7 +849,7 @@ pub fn cmd_heartbeat(id: &str, ttl: Option<&str>, ctx: &CliContext) -> Result<Ou
 
 /// Renew the lease of a ticket the current actor holds
 /// ([`store::Store::heartbeat`]). Database only: no mirror lock, no import
-/// pass, no file (TCK-6whs), like the plan's writes.
+/// pass, no file (TCK-6whs), like the streams' writes.
 pub fn heartbeat_with(
     resolved: &mut ResolvedProject,
     id: &str,

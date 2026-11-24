@@ -65,7 +65,7 @@ export function boardFiltersSearch(filters: BoardFilters): string {
  * composer inherits the theme filter, so a create usually stays visible
  * — Board clears the filters only when it would not.) Text is matched
  * the way either side of the threshold does: a title substring.
- * `ready` is the server's answer (the timeline's and the plan's rows carry
+ * `ready` is the server's answer (the timeline's and the streams' rows carry
  * it; the board's are filtered on the server). */
 export function matchesFilters(
   ticket: {

@@ -980,7 +980,7 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "not-found",
             format!("asset a-009999 not found on ticket {t}"),
         ),
-        // board / plan / search
+        // board / streams / search
         row(
             "list",
             &["list", "--status", "bogus"],
@@ -1006,9 +1006,9 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "invalid",
             "--since \"2026-99-01\" is not a date — give `last`, a UTC date (2026-11-24 or 2026-11-24T09:30:00Z) or a git commit (HEAD~3, a branch, a tag, a hash)",
         ),
-        row("next", &["next", "--stream", "nope"], "not-found", "no stream \"nope\" in the plan"),
+        row("next", &["next", "--stream", "nope"], "not-found", "no stream \"nope\""),
         row("next", &["next", "--claim"], "invalid", no_actor),
-        row("next", &["next", "--stream", "nope", "--claim"], "not-found", "no stream \"nope\" in the plan")
+        row("next", &["next", "--stream", "nope", "--claim"], "not-found", "no stream \"nope\"")
             .actor("agent-a"),
         row(
             "ready",
@@ -1016,14 +1016,14 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "invalid",
             "\"done\" is a closed status",
         ),
-        row("plan set", &["plan", "set"], "invalid", "plan not saved — the input names no stream")
+        row("stream set", &["stream", "set"], "invalid", "streams not saved — the input names no stream")
             .stdin("garbage\n"),
-        row("plan ready", &["plan", "ready", "--project", "NOPE"], "not-found", unknown_project),
-        row("plan claim", &["plan", "claim", "nope"], "not-found", "no stream \"nope\" in the plan")
+        row("stream ready", &["stream", "ready", "--project", "NOPE"], "not-found", unknown_project),
+        row("stream claim", &["stream", "claim", "nope"], "not-found", "no stream \"nope\"")
             .actor("agent-a"),
-        row("plan release", &["plan", "release", "nope"], "not-found", "no stream \"nope\" in the plan")
+        row("stream release", &["stream", "release", "nope"], "not-found", "no stream \"nope\"")
             .actor("agent-a"),
-        row("plan clear", &["plan", "clear", "--project", "NOPE"], "not-found", unknown_project),
+        row("stream clear", &["stream", "clear", "--project", "NOPE"], "not-found", unknown_project),
         row(
             "search",
             &["search", &search_terms],

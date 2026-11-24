@@ -118,7 +118,7 @@ pub struct AppState {
     /// [`api`]); `None` in normal runs.
     pub(crate) stub_delay: Option<Duration>,
     /// The SSE shutdown signal (TCK-0021): `true` once ctrl_c/SIGTERM
-    /// arrives, so `/api/events` streams end cleanly and the graceful
+    /// arrives, so `/api/events` event streams end cleanly and the graceful
     /// drain never waits out its deadline on a live connection.
     shutdown: tokio::sync::watch::Receiver<bool>,
     /// The cross-project inbox's readers (TCK-st5d).
@@ -345,7 +345,7 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     let stopper = shutdown_signal();
     let watchdog = shutdown_signal();
     // TCK-0021: the third registered instance flips the SSE shutdown
-    // watch so `/api/events` streams end on the signal — otherwise a
+    // watch so `/api/events` event streams end on the signal — otherwise a
     // live connection would hold the graceful drain until the 2 s
     // deadline forces the exit (still bounded, but never clean).
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);

@@ -40,13 +40,13 @@ describe("view URLs", () => {
     navigate("/TCK?parent=TCK-0001#x");
     expect(here()).toBe("/TCK/board?parent=TCK-0001#x");
     expect(router.route).toEqual({ name: "board", code: "TCK" });
-    for (const view of ["list", "timeline", "plan", "board"]) {
+    for (const view of ["list", "timeline", "streams", "board"]) {
       navigate(`/TCK/${view}`);
       navigate("/TCK?peek=TCK-0002");
       expect(here()).toBe(`/TCK/${view}?peek=TCK-0002`);
     }
     // Per project.
-    navigate("/TCK/plan");
+    navigate("/TCK/streams");
     navigate("/ALP");
     expect(here()).toBe("/ALP/board");
   });
@@ -56,6 +56,26 @@ describe("view URLs", () => {
     expect(here()).toBe("/TCK/timeline?range=7d#x");
     expect(router.route).toEqual({ name: "timeline", code: "TCK" });
     expect(views.options.range).toBe("7d");
+  });
+
+  it("/:code/plan is Streams' old name (TCK-01fd)", async () => {
+    navigate("/TCK/board");
+    router.go("/TCK/plan?theme=web-ui&peek=TCK-0002#x");
+    expect(here()).toBe("/TCK/streams?theme=web-ui&peek=TCK-0002#x");
+    expect(router.route).toEqual({ name: "streams", code: "TCK" });
+    expect(views.shared.theme).toBe("web-ui");
+    // Replaced, not pushed: Back does not land on the old URL.
+    await back("/TCK/board");
+    expect(canonicalPath("/TCK/streams")).toBeNull();
+    expect(canonicalPath("/TCK/plan/x")).toBeNull();
+  });
+
+  it("a last view stored as plan opens Streams (TCK-01fd)", () => {
+    localStorage.setItem("ticket.spa.view.TCK", '"plan"');
+    expect(lastView("TCK")).toBe("streams");
+    navigate("/TCK?theme=web-ui");
+    expect(here()).toBe("/TCK/streams?theme=web-ui");
+    expect(localStorage.getItem("ticket.spa.view.TCK")).toBe('"streams"');
   });
 
   it("the old Board/List toggle seeds the last view once; Timeline keeps the last of the two", () => {
@@ -99,7 +119,7 @@ describe("shared filters", () => {
     expect(views.href("board", "TCK")).toBe("/TCK/board?theme=web-ui&q=smu&group=theme");
     expect(views.href("list", "TCK")).toBe("/TCK/list?theme=web-ui&q=smu&group=theme");
     expect(views.href("timeline", "TCK")).toBe("/TCK/timeline?theme=web-ui&q=smu");
-    expect(views.href("plan", "TCK")).toBe("/TCK/plan?theme=web-ui&q=smu");
+    expect(views.href("streams", "TCK")).toBe("/TCK/streams?theme=web-ui&q=smu");
     expect(views.href("board", "ALP")).toBe("/ALP/board");
 
     router.go(views.href("timeline", "TCK"));
@@ -114,14 +134,14 @@ describe("shared filters", () => {
 
   it("Ready travels to every view and clears with the rest (TCK-p3gf)", () => {
     navigate("/TCK/timeline?ready=1");
-    for (const view of ["list", "timeline", "plan"] as const) {
+    for (const view of ["list", "timeline", "streams"] as const) {
       expect(views.href(view, "TCK")).toContain(`/TCK/${view}?ready=1`);
       router.go(views.href(view, "TCK"));
       expect(views.shared.ready).toBe(true);
       expect(views.count).toBe(1);
     }
     views.clear();
-    expect(here()).toBe("/TCK/plan");
+    expect(here()).toBe("/TCK/streams");
   });
 
   it("the URL you land on wins, defaults included", () => {
@@ -245,10 +265,10 @@ describe("a ticket page's origin", () => {
     router.go("/TCK/t/TCK-0001");
     expect(router.from).toBeNull();
     expect(originOf("TCK")).toEqual({ section: "board", url: "/TCK/board" });
-    navigate("/TCK/plan");
+    navigate("/TCK/streams");
     navigate("/TCK/t/TCK-0001");
-    expect(originOf("TCK")).toEqual({ section: "plan", url: "/TCK/plan" });
-    expect(currentSection()).toBe("plan");
+    expect(originOf("TCK")).toEqual({ section: "streams", url: "/TCK/streams" });
+    expect(currentSection()).toBe("streams");
   });
 });
 
@@ -258,7 +278,7 @@ describe("new ticket", () => {
     newTicketIn("TCK");
     expect(here()).toBe("/TCK/list?theme=web-ui");
     expect(consumeNewTicketRequest()).toEqual({ parent: null });
-    router.go(views.href("plan", "TCK"));
+    router.go(views.href("streams", "TCK"));
     newTicketIn("TCK", { parent: "TCK-0001" });
     expect(here()).toBe("/TCK/list?theme=web-ui");
     expect(consumeNewTicketRequest()).toEqual({ parent: "TCK-0001" });
@@ -289,7 +309,7 @@ describe("the filter row (TicketViews)", () => {
     vi.unstubAllGlobals();
   });
 
-  function mount(view: "board" | "list" | "timeline" | "plan"): HTMLElement {
+  function mount(view: "board" | "list" | "timeline" | "streams"): HTMLElement {
     resetQueries();
     fakeApi({ tasks: [], themes: [{ slug: "storage", name: "Storage", color: null, description: "", in_use: 1 }] as never });
     const harness = mountInto(TicketViews, { code: "TCK", view, feed: new ProjectFeed() });
@@ -322,15 +342,15 @@ describe("the filter row (TicketViews)", () => {
     expect(display.classList.contains("active")).toBe(false);
   });
 
-  it("/ focuses find on the timeline; Plan has the row, without options", () => {
+  it("/ focuses find on the timeline; Streams has the row, without options", () => {
     navigate("/TCK/timeline");
     const target = mount("timeline");
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
     expect(document.activeElement).toBe(target.querySelector('[data-testid="filter-text"]'));
     cleanup?.();
-    navigate("/TCK/plan");
-    const plan = mount("plan");
-    expect(plan.querySelector('[data-testid="view-filters"]')).not.toBeNull();
-    expect(plan.querySelector('[data-testid="view-options"]')).toBeNull();
+    navigate("/TCK/streams");
+    const streams = mount("streams");
+    expect(streams.querySelector('[data-testid="view-filters"]')).not.toBeNull();
+    expect(streams.querySelector('[data-testid="view-options"]')).toBeNull();
   });
 });

@@ -3,7 +3,7 @@
 // composer. `ticket.spa.board.<code>.view` is the Board/List toggle's own
 // key (TCK-0112); it seeds the last view and keeps the last of the two.
 
-export const TICKET_VIEWS = ["board", "list", "timeline", "plan"] as const;
+export const TICKET_VIEWS = ["board", "list", "timeline", "streams"] as const;
 export type TicketView = (typeof TICKET_VIEWS)[number];
 /** The two views one component renders, and the composer's hosts. */
 export type LaneView = "board" | "list";
@@ -35,9 +35,11 @@ export function lastLane(code: string): LaneView {
   return isLaneView(stored) ? stored : "board";
 }
 
-/** The last view used (default: the last of Board and List). */
+/** The last view used (default: the last of Board and List). Streams was
+ * stored as `plan` (TCK-01fd). */
 export function lastView(code: string): TicketView {
   const stored = read(viewKey(code));
+  if (stored === "plan") return "streams";
   return isTicketView(stored) ? stored : lastLane(code);
 }
 

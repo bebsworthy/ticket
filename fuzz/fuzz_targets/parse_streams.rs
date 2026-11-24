@@ -1,16 +1,16 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use ticket::plan::ParsedStream;
+use ticket::streams::ParsedStream;
 
-// TCK-w7ea: the `plan set` input. Invariants: no panic on any bytes; a
-// rejection is a line-numbered `Invalid`; an accepted plan rendered in
+// TCK-w7ea: the `stream set` input. Invariants: no panic on any bytes; a
+// rejection is a line-numbered `Invalid`; an accepted input rendered in
 // the plain form (`## name after a, b` / `- ID`) parses back to the same
 // streams (line numbers aside). Mirrored on stable by
-// `fuzz_target_property("parse_plan")` (crates/ticket/tests/engine/fuzz.rs,
-// which also carries `render_plan`/`plan_shape`) — keep the two in step.
+// `fuzz_target_property("parse_streams")` (crates/ticket/tests/engine/fuzz.rs,
+// which also carries `render_streams`/`stream_shape`) — keep the two in step.
 
-fn render_plan(streams: &[ParsedStream]) -> String {
+fn render_streams(streams: &[ParsedStream]) -> String {
     let mut out = String::new();
     for stream in streams {
         out.push_str(&format!("## {}", stream.name));
@@ -25,9 +25,9 @@ fn render_plan(streams: &[ParsedStream]) -> String {
     out
 }
 
-type PlanShape = Vec<(String, Vec<String>, Vec<String>)>;
+type StreamShape = Vec<(String, Vec<String>, Vec<String>)>;
 
-fn plan_shape(streams: &[ParsedStream]) -> PlanShape {
+fn stream_shape(streams: &[ParsedStream]) -> StreamShape {
     streams
         .iter()
         .map(|stream| {
@@ -42,13 +42,13 @@ fn plan_shape(streams: &[ParsedStream]) -> PlanShape {
 
 fuzz_target!(|data: &[u8]| {
     let text = String::from_utf8_lossy(data);
-    match ticket::plan::parse_plan(&text) {
+    match ticket::streams::parse_streams(&text) {
         Ok(streams) => {
-            let again = ticket::plan::parse_plan(&render_plan(&streams));
+            let again = ticket::streams::parse_streams(&render_streams(&streams));
             assert_eq!(
-                again.ok().map(|again| plan_shape(&again)),
-                Some(plan_shape(&streams)),
-                "an accepted plan round-trips"
+                again.ok().map(|again| stream_shape(&again)),
+                Some(stream_shape(&streams)),
+                "an accepted input round-trips"
             );
         }
         Err(err) => assert!(

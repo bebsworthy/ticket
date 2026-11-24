@@ -1,7 +1,7 @@
 //! TCK-0pk8: the route × error-status table, and the guard that keeps it
 //! honest. One server (projects TCK + ALP, one seeded ticket each) runs
 //! [`ERROR_ROWS`] — unknown project, cross-project ids, nested 405s,
-//! unknown sub-ids, an unknown plan stream — and proves none of them
+//! unknown sub-ids, an unknown work stream — and proves none of them
 //! wrote anything (a `dump_db` diff of both projects).
 //! [`every_router_route_has_success_and_error_rows`] scans the router in
 //! `src/server/api.rs` and fails until every `(method, template)` it
@@ -10,7 +10,7 @@
 //!
 //! Also here: the body-cap boundary (16 MiB is the cap and there is no
 //! 413 — an over-cap body is the house 422 `invalid`), the asset caption
-//! and delete shapes, and a release of another actor's plan stream.
+//! and delete shapes, and a release of another actor's stream.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -121,12 +121,12 @@ const ERROR_ROWS: &[Row] = &[
     row("POST", "/api/projects/NOPE/themes", Some(r#"{"name":"X"}"#), 404, NF),
     row("PATCH", "/api/projects/NOPE/themes/ops", Some(r#"{"name":"X"}"#), 404, NF),
     row("DELETE", "/api/projects/NOPE/themes/ops", None, 404, NF),
-    row("GET", "/api/projects/NOPE/plan", None, 404, NF),
-    row("PUT", "/api/projects/NOPE/plan", Some("## A\n- TCK-0001\n"), 404, NF),
-    row("DELETE", "/api/projects/NOPE/plan", None, 404, NF),
-    row("POST", "/api/projects/NOPE/plan/streams/A/claim", None, 404, NF),
-    row("POST", "/api/projects/NOPE/plan/streams/A/release", None, 404, NF),
-    row("GET", "/api/projects/NOPE/plan/streams/A/next", None, 404, NF),
+    row("GET", "/api/projects/NOPE/streams", None, 404, NF),
+    row("PUT", "/api/projects/NOPE/streams", Some("## A\n- TCK-0001\n"), 404, NF),
+    row("DELETE", "/api/projects/NOPE/streams", None, 404, NF),
+    row("POST", "/api/projects/NOPE/streams/A/claim", None, 404, NF),
+    row("POST", "/api/projects/NOPE/streams/A/release", None, 404, NF),
+    row("GET", "/api/projects/NOPE/streams/A/next", None, 404, NF),
     row("GET", "/api/projects/NOPE/search?q=x", None, 404, NF),
     row("GET", "/api/projects/NOPE/similar?q=x", None, 404, NF),
     row("GET", "/api/projects/NOPE/index", None, 404, NF),
@@ -154,7 +154,7 @@ const ERROR_ROWS: &[Row] = &[
     row("POST", "/api/events", None, 405, NA),
     row("PUT", "/api/projects/TCK/tasks/TCK-0001/comments/c-000001", Some(r#"{"status":"closed"}"#), 405, NA),
     row("GET", "/api/projects/TCK/tasks/TCK-0001/questions/q-000001/answer", None, 405, NA),
-    row("GET", "/api/projects/TCK/plan/streams/A/claim", None, 405, NA),
+    row("GET", "/api/projects/TCK/streams/A/claim", None, 405, NA),
     row("POST", "/api/projects/TCK/themes/ops", Some(r#"{"name":"X"}"#), 405, NA),
     row("POST", "/api/projects/TCK/tasks/TCK-0001/assets/a-000001", Some("x"), 405, NA),
     row("PUT", "/api/projects/TCK/tasks/TCK-0001/assets/by-name/seed.txt", Some("x"), 405, NA),
@@ -190,8 +190,8 @@ const ERROR_ROWS: &[Row] = &[
     row("GET", "/api/questions?project=TCK", None, 422, "invalid"),
     row("GET", "/api/lookup", None, 422, "invalid"),
     row("GET", "/api/lookup?q=x&limit=3", None, 422, "invalid"),
-    // --- plan: release of a stream the plan does not have ---
-    row("POST", "/api/projects/TCK/plan/streams/Z/release", None, 404, NF),
+    // --- streams: release of a stream that is not there ---
+    row("POST", "/api/projects/TCK/streams/Z/release", None, 404, NF),
 ];
 
 /// Router pairs with no reachable error on their own method (no project,
@@ -275,12 +275,12 @@ const SUCCESS_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/themes", "links_themes_list_and_search"),
     ("PATCH", "/themes/{slug}", "links_themes_list_and_search"),
     ("DELETE", "/themes/{slug}", "links_themes_list_and_search"),
-    ("GET", "/plan", "plan_routes_match_the_cli"),
-    ("PUT", "/plan", "plan_routes_match_the_cli"),
-    ("DELETE", "/plan", "plan_routes_match_the_cli"),
-    ("POST", "/plan/streams/{name}/claim", "plan_routes_match_the_cli"),
-    ("POST", "/plan/streams/{name}/release", "plan_routes_match_the_cli"),
-    ("GET", "/plan/streams/{name}/next", "plan_routes_match_the_cli"),
+    ("GET", "/streams", "stream_routes_match_the_cli"),
+    ("PUT", "/streams", "stream_routes_match_the_cli"),
+    ("DELETE", "/streams", "stream_routes_match_the_cli"),
+    ("POST", "/streams/{name}/claim", "stream_routes_match_the_cli"),
+    ("POST", "/streams/{name}/release", "stream_routes_match_the_cli"),
+    ("GET", "/streams/{name}/next", "stream_routes_match_the_cli"),
     ("GET", "/search", "links_themes_list_and_search"),
     ("GET", "/similar", "a_query_without_an_engine_answers_words_and_why"),
     ("GET", "/index", "the_index_state_says_what_this_build_has"),
@@ -309,7 +309,7 @@ fn route_error_statuses() {
     let server = two_project_server();
     let port = server.port;
 
-    // Seed: TCK-0001 (desc, comment, question, asset, theme, plan) and
+    // Seed: TCK-0001 (desc, comment, question, asset, theme, stream) and
     // TCK-0002; ALP-0001 with a description.
     ok(
         port,
@@ -351,7 +351,7 @@ fn route_error_statuses() {
     ok(
         port,
         "PUT",
-        "/api/projects/TCK/plan",
+        "/api/projects/TCK/streams",
         Some("## A\n- TCK-0001\n"),
     );
     let alp_revision =
@@ -651,7 +651,7 @@ fn the_coverage_guard_reports_a_new_route() {
     assert!(empty[0].contains("parsed zero routes"), "{empty:?}");
 }
 
-// --- body cap, assets, plan --------------------------------------------------------
+// --- body cap, assets, streams --------------------------------------------------------
 
 /// SPEC §5/§7: the request-body cap is 16 MiB (= the asset cap), axum's
 /// 2 MiB `DefaultBodyLimit` is NOT in force, and an over-cap body is the
@@ -771,7 +771,7 @@ fn asset_caption_and_delete_shapes() {
 }
 
 /// SPEC §4.7: releasing someone else's stream claim is a Conflict — the
-/// API answers 409 with the envelope `ticket plan release` prints as the
+/// API answers 409 with the envelope `ticket stream release` prints as the
 /// same actor, and the claim stays put.
 #[test]
 fn releasing_another_actors_stream_is_409_like_the_cli() {
@@ -781,20 +781,20 @@ fn releasing_another_actors_stream_is_409_like_the_cli() {
     ok(
         port,
         "PUT",
-        "/api/projects/TCK/plan",
+        "/api/projects/TCK/streams",
         Some("## A\n- TCK-0001\n"),
     );
     server
         .world
         .cli(&server.root)
         .actor("other")
-        .run(["plan", "claim", "A"])
+        .run(["stream", "claim", "A"])
         .ok();
 
     let reply = request(
         port,
         "POST",
-        "/api/projects/TCK/plan/streams/A/release",
+        "/api/projects/TCK/streams/A/release",
         &[],
         None,
     );
@@ -803,9 +803,13 @@ fn releasing_another_actors_stream_is_409_like_the_cli() {
         .world
         .cli(&server.root)
         .actor(ACTOR)
-        .run(["--json", "plan", "release", "A"]);
+        .run(["--json", "stream", "release", "A"]);
     assert_eq!(cli.code, 1, "{}", cli.stdout);
     assert_error_envelopes_equal(&cli.stdout, &reply.body_str(), "release another's stream");
-    let plan = ok(port, "GET", "/api/projects/TCK/plan", None);
-    assert_eq!(plan["streams"][0]["claimed_by"], json!("other"), "{plan}");
+    let streams = ok(port, "GET", "/api/projects/TCK/streams", None);
+    assert_eq!(
+        streams["streams"][0]["claimed_by"],
+        json!("other"),
+        "{streams}"
+    );
 }

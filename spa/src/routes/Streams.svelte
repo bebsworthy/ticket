@@ -1,24 +1,24 @@
 <script lang="ts">
-  // Plan route (/:code/plan, TCK-0138; layout TCK-6bqf) — the parallel
-  // work plan, READ-ONLY. The page scrolls down only: "Ready now" (every
+  // Streams route (/:code/streams, TCK-0138; layout TCK-6bqf) — the work
+  // streams, READ-ONLY. The page scrolls down only: "Ready now" (every
   // ready or active stream) first, then one "Then" step per dependency
   // layer of the waiting streams, then the finished streams folded into
   // one closed "Done" block, one line each. Streams wrap in a grid.
   // Ready/active streams show full ticket cards with the current one
   // marked "Next"; waiting streams show compact rows. An unfinished
-  // stream's finished tickets fold into one line (TCK-svpd). A blocker shows only when the plan
-  // order does not imply it, or it matters now (TCK-ecm6). The unplanned
-  // todo tickets sit in a side list. Plans are written on the CLI (`ticket plan set`).
+  // stream's finished tickets fold into one line (TCK-svpd). A blocker shows only when the stream
+  // order does not imply it, or it matters now (TCK-ecm6). The todo tickets
+  // in no stream sit in a side list. Streams are written on the CLI (`ticket stream set`).
   //
   // The shared filters (TCK-rxzg) HIDE tickets; everything said about a
-  // stream or the plan still counts the whole of it (lib/plan.ts
-  // filterPlan). A plain click opens the peek drawer, as on the timeline.
+  // stream or the page still counts the whole of it (lib/streams.ts
+  // filterStreams). A plain click opens the peek drawer, as on the timeline.
   //
-  // One fetch (`GET /api/plan`, every state computed server-side); SSE
-  // `plan` events and every `task`/`link` event invalidate it
+  // One fetch (`GET /api/streams`, every state computed server-side); SSE
+  // `stream` events and every `task`/`link` event invalidate it
   // (events/feed.svelte.ts), since stream states derive from ticket status.
   import { untrack } from "svelte";
-  import { planGet } from "../api/plan.ts";
+  import { streamsGet } from "../api/streams.ts";
   import PeekDrawer from "../components/PeekDrawer.svelte";
   import type { ProjectFeed } from "../events/feed.svelte.ts";
   import { createPeek } from "../lib/peek.svelte.ts";
@@ -28,15 +28,15 @@
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import {
     afterDeps,
-    filterPlan,
+    filterStreams,
     finishedLabel,
     foldTickets,
     hiddenLabel,
     ownerLabel,
-    planLayout,
-    planOrder,
-    planReleases,
-    planTitle,
+    streamsLayout,
+    streamsOrder,
+    streamsReleases,
+    streamsTitle,
     progressLabel,
     progressRatio,
     shownAssignee,
@@ -50,29 +50,29 @@
     unblocks,
     type ShownBlockers,
     type ShownStream,
-  } from "../lib/plan.ts";
+  } from "../lib/streams.ts";
   import { statusColor } from "../lib/statusColor.ts";
-  import type { PlanData, PlanStream, PlanTicket } from "../api/types.ts";
+  import type { StreamsData, WorkStream, StreamTicket } from "../api/types.ts";
 
   let { code, feed }: { code: string; feed: ProjectFeed } = $props();
   const projectCode = untrack(() => code);
 
-  const plan = useQuery<PlanData>(projectKey(projectCode, "/api/plan"), () => planGet());
+  const query = useQuery<StreamsData>(projectKey(projectCode, "/api/streams"), () => streamsGet());
   $effect(() => {
-    plan.mounted = true;
+    query.mounted = true;
     return () => {
-      plan.mounted = false;
+      query.mounted = false;
     };
   });
 
-  const layout = $derived(plan.data ? planLayout(plan.data) : { steps: [], done: [] });
-  const order = $derived(plan.data ? planOrder(plan.data) : { at: new Map(), upstream: new Map() });
-  const counts = $derived(plan.data ? stateCounts(plan.data) : null);
+  const layout = $derived(query.data ? streamsLayout(query.data) : { steps: [], done: [] });
+  const order = $derived(query.data ? streamsOrder(query.data) : { at: new Map(), upstream: new Map() });
+  const counts = $derived(query.data ? stateCounts(query.data) : null);
 
   const shown = $derived(
-    plan.data
-      ? filterPlan(plan.data, layout, views.shared)
-      : { steps: [], done: [], unplanned: [], nothing: false },
+    query.data
+      ? filterStreams(query.data, layout, views.shared)
+      : { steps: [], done: [], noStream: [], nothing: false },
   );
 
   // Typed text opens the folds, so that what it found shows.
@@ -80,8 +80,8 @@
 
   // What the filter row offers (TCK-jg75).
   $effect(() => {
-    views.releases = plan.data ? planReleases(plan.data) : [];
-    views.parentTitle = plan.data && views.shared.parent ? planTitle(plan.data, views.shared.parent) : null;
+    views.releases = query.data ? streamsReleases(query.data) : [];
+    views.parentTitle = query.data && views.shared.parent ? streamsTitle(query.data, views.shared.parent) : null;
   });
 
   // The peeked ticket rides the URL beside the filters (the timeline's shape).
@@ -105,20 +105,20 @@
 
 {#snippet blockers(shown: ShownBlockers)}
   {#if shown.inOrder.length > 0}
-    <span class="blocked" data-testid="plan-card-blocked">blocked by {shown.inOrder.join(", ")}</span>
+    <span class="blocked" data-testid="streams-card-blocked">blocked by {shown.inOrder.join(", ")}</span>
   {/if}
   {#if shown.outOfOrder.length > 0}
-    <span class="blocked" data-testid="plan-card-out-of-order">
-      blocked by {shown.outOfOrder.map((g) => `${g.ids.join(", ")} (${g.where})`).join(", ")} · not in plan order
+    <span class="blocked" data-testid="streams-card-out-of-order">
+      blocked by {shown.outOfOrder.map((g) => `${g.ids.join(", ")} (${g.where})`).join(", ")} · not in stream order
     </span>
   {/if}
 {/snippet}
 
-{#snippet dot(ticket: PlanTicket)}
+{#snippet dot(ticket: StreamTicket)}
   <span class="dot" style="background: {statusColor(ticket.status)}" aria-hidden="true"></span>
 {/snippet}
 
-{#snippet fullCard(stream: PlanStream, ticket: PlanTicket)}
+{#snippet fullCard(stream: WorkStream, ticket: StreamTicket)}
   {@const isNext = ticket.id === stream.current}
   {@const shown = shownBlockers(order, stream, ticket)}
   {@const assignee = shownAssignee(stream, ticket)}
@@ -127,7 +127,7 @@
     class:current={isNext}
     class:peeked={ticket.id === peek.id}
     href={href(ticket.id)}
-    data-testid="plan-card"
+    data-testid="streams-card"
     data-id={ticket.id}
     aria-current={isNext ? "step" : undefined}
     onclick={(event) => open(event, ticket.id)}
@@ -136,19 +136,19 @@
       {@render dot(ticket)}
       <span class="id mono">{ticket.id}</span>
       <span class="status">{ticket.status}</span>
-      {#if isNext}<span class="next" data-testid="plan-card-next">Next</span>{/if}
+      {#if isNext}<span class="next" data-testid="streams-card-next">Next</span>{/if}
     </span>
     <span class="title">{ticket.title}</span>
     {#if assignee !== null || shown.inOrder.length > 0 || shown.outOfOrder.length > 0}
       <span class="flags">
-        {#if assignee !== null}<span data-testid="plan-card-assignee">assignee: {assignee}</span>{/if}
+        {#if assignee !== null}<span data-testid="streams-card-assignee">assignee: {assignee}</span>{/if}
         {@render blockers(shown)}
       </span>
     {/if}
   </a>
 {/snippet}
 
-{#snippet row(stream: PlanStream, ticket: PlanTicket)}
+{#snippet row(stream: WorkStream, ticket: StreamTicket)}
   {@const assignee = shownAssignee(stream, ticket)}
   <a
     class="card compact"
@@ -156,7 +156,7 @@
     class:deleted={ticket.deleted}
     class:peeked={ticket.id === peek.id}
     href={href(ticket.id)}
-    data-testid="plan-card"
+    data-testid="streams-card"
     data-id={ticket.id}
     onclick={(event) => open(event, ticket.id)}
   >
@@ -164,14 +164,14 @@
     <span class="id mono">{ticket.id}</span>
     <span class="title" title={ticket.title}>{ticket.title}</span>
     {#if ticket.deleted || ticket.status === "canceled"}
-      <span class="who" data-testid="plan-card-closed">{ticket.deleted ? "deleted" : "canceled"}</span>
+      <span class="who" data-testid="streams-card-closed">{ticket.deleted ? "deleted" : "canceled"}</span>
     {/if}
-    {#if assignee !== null}<span class="who" data-testid="plan-card-assignee">assignee: {assignee}</span>{/if}
+    {#if assignee !== null}<span class="who" data-testid="streams-card-assignee">assignee: {assignee}</span>{/if}
     {@render blockers(shownBlockers(order, stream, ticket))}
   </a>
 {/snippet}
 
-{#snippet rows(stream: PlanStream, tickets: PlanTicket[])}
+{#snippet rows(stream: WorkStream, tickets: StreamTicket[])}
   <ol class="rows">
     {#each tickets as ticket (ticket.id)}
       <li>{@render row(stream, ticket)}</li>
@@ -179,10 +179,10 @@
   </ol>
 {/snippet}
 
-{#snippet after(data: PlanData, stream: PlanStream, lead: string)}
+{#snippet after(data: StreamsData, stream: WorkStream, lead: string)}
   {@const deps = afterDeps(data, stream)}
   {#if deps.length > 0}
-    <span class="deps" data-testid="plan-stream-after">
+    <span class="deps" data-testid="stream-after">
       {lead}
       {#each deps as dep (dep.name)}
         <span class="dep mono" class:met={dep.met} data-met={dep.met}>
@@ -194,31 +194,31 @@
 {/snippet}
 
 <!-- A finished stream: one line, its tickets on a click (TCK-svpd). -->
-{#snippet doneStream(data: PlanData, item: ShownStream)}
+{#snippet doneStream(data: StreamsData, item: ShownStream)}
   {@const stream = item.stream}
   {@const hidden = hiddenLabel(item)}
   {@const owner = streamOwner(stream)}
   <details
     class="done-stream"
-    data-testid="plan-stream"
+    data-testid="stream"
     data-stream={stream.name}
     data-state={stream.state}
     open={searching}
   >
     <summary>
       <span class="done-name mono">{stream.name}</span>
-      <span class="hint" data-testid="plan-stream-progress">{stream.progress.done}/{stream.progress.total}</span>
+      <span class="hint" data-testid="stream-progress">{stream.progress.done}/{stream.progress.total}</span>
       {#if owner !== null && owner.name !== stream.name}
-        <span class="hint" data-testid="plan-stream-owner">{ownerLabel(stream)}</span>
+        <span class="hint" data-testid="stream-owner">{ownerLabel(stream)}</span>
       {/if}
       <span class="hint">{@render after(data, stream, "after")}</span>
-      {#if hidden !== null}<span class="hint" data-testid="plan-stream-hidden">{hidden}</span>{/if}
+      {#if hidden !== null}<span class="hint" data-testid="stream-hidden">{hidden}</span>{/if}
     </summary>
     {@render rows(stream, item.tickets)}
   </details>
 {/snippet}
 
-{#snippet streamCard(data: PlanData, item: ShownStream)}
+{#snippet streamCard(data: StreamsData, item: ShownStream)}
   {@const stream = item.stream}
   {@const hidden = hiddenLabel(item)}
   {@const full = startable(stream)}
@@ -228,27 +228,27 @@
   <article
     class="stream"
     class:full
-    data-testid="plan-stream"
+    data-testid="stream"
     data-stream={stream.name}
     data-state={stream.state}
   >
     <header class="stream-head">
       <h3 class="name mono">{stream.name}</h3>
-      <span class="state" data-state={stream.state} data-testid="plan-stream-state" title={stateTitle(stream)}>
+      <span class="state" data-state={stream.state} data-testid="stream-state" title={stateTitle(stream)}>
         {stateLabel(stream)}
       </span>
     </header>
     <p class="meta">
-      <span data-testid="plan-stream-progress">{progressLabel(stream)}</span>
+      <span data-testid="stream-progress">{progressLabel(stream)}</span>
       {@render after(data, stream, "· after")}
       {#if next.length > 0}
-        <span class="deps" data-testid="plan-stream-unblocks">
+        <span class="deps" data-testid="stream-unblocks">
           · unblocks
           {#each next as name (name)}<span class="dep mono">{name}</span>{/each}
         </span>
       {/if}
       {#if owner !== null}
-        <span data-testid={owner.claimed ? "plan-stream-claim" : "plan-stream-owner"}>· {ownerLabel(stream)}</span>
+        <span data-testid={owner.claimed ? "stream-claim" : "stream-owner"}>· {ownerLabel(stream)}</span>
       {/if}
     </p>
     {#if full}
@@ -273,19 +273,19 @@
       </ol>
     {/if}
     {#if fold.finished.length > 0}
-      <details class="fold" data-testid="plan-finished" open={searching}>
+      <details class="fold" data-testid="streams-finished" open={searching}>
         <summary>{finishedLabel(fold.finished)}</summary>
         {@render rows(stream, fold.finished)}
       </details>
     {/if}
-    {#if hidden !== null}<p class="hidden" data-testid="plan-stream-hidden">{hidden}</p>{/if}
+    {#if hidden !== null}<p class="hidden" data-testid="stream-hidden">{hidden}</p>{/if}
   </article>
 {/snippet}
 
-<section class="plan" class:narrow={shell.underRem(48)} data-testid="plan">
-  {#if plan.data && counts && plan.data.streams.length > 0}
-    <p class="summary" data-testid="plan-summary">
-      <span class="chip">{count(plan.data.streams.length, "stream")}</span>
+<section class="streams" class:narrow={shell.underRem(48)} data-testid="streams">
+  {#if query.data && counts && query.data.streams.length > 0}
+    <p class="summary" data-testid="streams-summary">
+      <span class="chip">{count(query.data.streams.length, "stream")}</span>
       <span class="chip" data-state="ready">{counts.ready} ready</span>
       <span class="chip" data-state="active">{counts.active} active</span>
       <span class="chip">{counts.waiting} waiting</span>
@@ -293,35 +293,35 @@
     </p>
   {/if}
 
-  {#if plan.error}
-    <p class="error" data-testid="plan-error">{(plan.error as Error).message}</p>
-  {:else if !plan.data}
+  {#if query.error}
+    <p class="error" data-testid="streams-error">{(query.error as Error).message}</p>
+  {:else if !query.data}
     <p class="muted">Loading…</p>
-  {:else if shown.nothing && plan.data.streams.length > 0}
-    <p class="muted nothing" data-testid="plan-nothing">
+  {:else if shown.nothing && query.data.streams.length > 0}
+    <p class="muted nothing" data-testid="streams-nothing">
       Nothing matches these filters.
-      <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid="plan-clear" onclick={() => views.clear()}>
+      <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid="streams-clear" onclick={() => views.clear()}>
         Clear
       </button>
     </p>
   {:else}
-    {@const data = plan.data}
+    {@const data = query.data}
     <div class="layout">
-      <div class="steps" data-testid="plan-steps">
+      <div class="steps" data-testid="streams-steps">
         {#if data.streams.length === 0}
-          <p class="muted empty" data-testid="plan-empty">
-            No plan yet. Agents write one with <code>ticket plan set</code>; it groups
-            todo tickets into streams that run in parallel.
+          <p class="muted empty" data-testid="streams-empty">
+            No streams yet. Agents write them with <code>ticket stream set</code>: ordered
+            lists of todo tickets that run in parallel.
           </p>
         {:else if layout.steps.length === 0}
-          <p class="muted" data-testid="plan-all-done">Every stream is done.</p>
+          <p class="muted" data-testid="streams-all-done">Every stream is done.</p>
         {:else if shown.steps.length === 0}
-          <p class="muted" data-testid="plan-steps-hidden">No unfinished stream matches these filters.</p>
+          <p class="muted" data-testid="streams-steps-hidden">No unfinished stream matches these filters.</p>
         {/if}
         {#each shown.steps as { index, streams } (index)}
-          <section class="step" data-testid="plan-step" aria-labelledby={`plan-step-${index}`}>
+          <section class="step" data-testid="streams-step" aria-labelledby={`streams-step-${index}`}>
             <div class="step-head">
-              <h2 class="tk-section-label" id={`plan-step-${index}`}>{index === 0 ? "Ready now" : "Then"}</h2>
+              <h2 class="tk-section-label" id={`streams-step-${index}`}>{index === 0 ? "Ready now" : "Then"}</h2>
               {#if index === 0}
                 <span class="hint">{count(streams.length, "stream")}{streams.length > 1 ? ", in parallel" : ""}</span>
               {/if}
@@ -334,7 +334,7 @@
           </section>
         {/each}
         {#if shown.done.length > 0}
-          <details class="done" data-testid="plan-done">
+          <details class="done" data-testid="streams-done">
             <summary>
               <span class="tk-section-label">Done</span>
               <span class="hint">{count(shown.done.length, "stream")} · {count(ticketCount(shown.done), "ticket")}</span>
@@ -347,17 +347,17 @@
           </details>
         {/if}
       </div>
-      <aside class="side" data-testid="plan-unplanned" aria-label="Unplanned todo">
-        <h2 class="tk-section-label">Unplanned todo</h2>
-        {#if data.unplanned.length === 0}
+      <aside class="side" data-testid="streams-none" aria-label="Todo in no stream">
+        <h2 class="tk-section-label">Todo in no stream</h2>
+        {#if data.no_stream.length === 0}
           <p class="muted">Every todo ticket is in a stream.</p>
-        {:else if shown.unplanned.length === 0}
-          <p class="muted">{data.unplanned.length} hidden by filters</p>
+        {:else if shown.noStream.length === 0}
+          <p class="muted">{data.no_stream.length} hidden by filters</p>
         {:else}
           <ul>
-            {#each shown.unplanned as ticket (ticket.id)}
+            {#each shown.noStream as ticket (ticket.id)}
               <li>
-                <a href={href(ticket.id)} data-testid="plan-unplanned-item" onclick={(event) => open(event, ticket.id)}>
+                <a href={href(ticket.id)} data-testid="streams-none-item" onclick={(event) => open(event, ticket.id)}>
                   <span class="id mono">{ticket.id}</span>
                   <span class="title">{ticket.title}</span>
                 </a>
@@ -370,13 +370,13 @@
   {/if}
 
   {#if peek.id !== null}
-    <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} onopenticket={(id) => peek.show(id)} testid="plan-peek" />
+    <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} onopenticket={(id) => peek.show(id)} testid="streams-peek" />
   {/if}
 </section>
 
 <style>
   /* TCK-0101: type from .tk-section-label (tokens.css). */
-  .plan {
+  .streams {
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-3);

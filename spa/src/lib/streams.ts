@@ -1,30 +1,30 @@
-// The Plan view's pure helpers (TCK-0138, layout TCK-6bqf): the steps of
+// The Streams view's pure helpers (TCK-0138, layout TCK-6bqf): the steps of
 // unfinished work, the done block, the dependency and progress labels.
 // The server computes every state; this module only arranges and words it.
 
-import type { PlanData, PlanFacets, PlanStream, PlanTicket } from "../api/types.ts";
+import type { StreamsData, TicketFacets, WorkStream, StreamTicket } from "../api/types.ts";
 import { actorText } from "./actor.ts";
 import { matchesFilters } from "./boardFilters.ts";
 import { sharedFilterCount, type SharedFilters } from "./sharedFilters.ts";
 
 /** The view's layout: `steps[0]` is "Ready now" (every ready or active
  * stream), each later step the waiting streams one dependency layer
- * further out; `done` holds the finished streams, plan order. */
-export interface PlanLayout {
-  steps: PlanStream[][];
-  done: PlanStream[];
+ * further out; `done` holds the finished streams, in their order. */
+export interface StreamsLayout {
+  steps: WorkStream[][];
+  done: WorkStream[];
 }
 
-/** Lay the plan out over the UNFINISHED work (TCK-6bqf). A waiting
+/** Lay the streams out over the UNFINISHED work (TCK-6bqf). A waiting
  * stream's step is `1 + max(step of the streams it waits on)` — counted
  * over `waiting_on` (transitive, not done), so finished streams never
  * push work further down. Step 0 lists active streams first, then ready
- * ones with the most open tickets first; ties and later steps keep plan
- * order. */
-export function planLayout(data: PlanData): PlanLayout {
+ * ones with the most open tickets first; ties and later steps keep the
+ * streams' order. */
+export function streamsLayout(data: StreamsData): StreamsLayout {
   const byName = new Map(data.streams.map((stream) => [stream.name, stream]));
   const depth = new Map<string, number>();
-  const stepOf = (stream: PlanStream, seen: Set<string>): number => {
+  const stepOf = (stream: WorkStream, seen: Set<string>): number => {
     const known = depth.get(stream.name);
     if (known !== undefined) return known;
     let step = 0;
@@ -33,7 +33,7 @@ export function planLayout(data: PlanData): PlanLayout {
       seen.add(stream.name);
       for (const name of stream.waiting_on) {
         const upstream = byName.get(name);
-        // The server's plan is acyclic; `seen` only guards a malformed payload.
+        // The server's streams are acyclic; `seen` only guards a malformed payload.
         if (upstream === undefined || upstream.state === "done" || seen.has(name)) continue;
         step = Math.max(step, stepOf(upstream, seen) + 1);
       }
@@ -43,8 +43,8 @@ export function planLayout(data: PlanData): PlanLayout {
     return step;
   };
 
-  const steps: PlanStream[][] = [];
-  const done: PlanStream[] = [];
+  const steps: WorkStream[][] = [];
+  const done: WorkStream[] = [];
   for (const stream of data.streams) {
     if (stream.state === "done") {
       done.push(stream);
@@ -55,9 +55,9 @@ export function planLayout(data: PlanData): PlanLayout {
     steps[step]!.push(stream);
   }
   if (steps[0]) {
-    const open = (stream: PlanStream) => stream.progress.total - stream.progress.done;
-    const rank = (stream: PlanStream) => (stream.state === "active" ? 0 : 1);
-    // Array.prototype.sort is stable: equal keys keep plan order.
+    const open = (stream: WorkStream) => stream.progress.total - stream.progress.done;
+    const rank = (stream: WorkStream) => (stream.state === "active" ? 0 : 1);
+    // Array.prototype.sort is stable: equal keys keep the streams' order.
     steps[0].sort((a, b) => rank(a) - rank(b) || open(b) - open(a));
   }
   return { steps: steps.filter((step) => step.length > 0), done };
@@ -66,27 +66,27 @@ export function planLayout(data: PlanData): PlanLayout {
 /** A stream as the shared filters leave it: `stream` stays the whole one
  * (state, progress and order never change), `tickets` is what shows. */
 export interface ShownStream {
-  stream: PlanStream;
-  tickets: PlanTicket[];
+  stream: WorkStream;
+  tickets: StreamTicket[];
   hidden: number;
   /** The ticket marked "Next" is one of the hidden ones. */
   hidesNext: boolean;
 }
 
-export interface ShownPlan {
-  /** `index` is the step's place in the WHOLE plan: 0 is "Ready now". */
+export interface ShownStreams {
+  /** `index` is the step's place among ALL of them: 0 is "Ready now". */
   steps: { index: number; streams: ShownStream[] }[];
   done: ShownStream[];
-  unplanned: PlanFacets[];
-  /** The filters hide every ticket of the plan and of the side list. */
+  noStream: TicketFacets[];
+  /** The filters hide every ticket of the streams and of the side list. */
   nothing: boolean;
 }
 
 /** Hide what the shared filters do not match (TCK-rxzg): tickets, then the
  * streams with none left, then the steps with no stream. */
-export function filterPlan(data: PlanData, layout: PlanLayout, filters: SharedFilters): ShownPlan {
+export function filterStreams(data: StreamsData, layout: StreamsLayout, filters: SharedFilters): ShownStreams {
   const active = sharedFilterCount(filters) > 0;
-  const shown = (stream: PlanStream): ShownStream => {
+  const shown = (stream: WorkStream): ShownStream => {
     const tickets = active ? stream.tickets.filter((ticket) => matchesFilters(ticket, filters)) : stream.tickets;
     return {
       stream,
@@ -96,17 +96,17 @@ export function filterPlan(data: PlanData, layout: PlanLayout, filters: SharedFi
         startable(stream) && stream.current !== null && !tickets.some((ticket) => ticket.id === stream.current),
     };
   };
-  const keep = (streams: PlanStream[]) => streams.map(shown).filter((s) => !active || s.tickets.length > 0);
+  const keep = (streams: WorkStream[]) => streams.map(shown).filter((s) => !active || s.tickets.length > 0);
   const steps = layout.steps
     .map((step, index) => ({ index, streams: keep(step) }))
     .filter((step) => step.streams.length > 0);
   const done = keep(layout.done);
-  const unplanned = active ? data.unplanned.filter((ticket) => matchesFilters(ticket, filters)) : data.unplanned;
+  const noStream = active ? data.no_stream.filter((ticket) => matchesFilters(ticket, filters)) : data.no_stream;
   return {
     steps,
     done,
-    unplanned,
-    nothing: active && steps.length === 0 && done.length === 0 && unplanned.length === 0,
+    noStream,
+    nothing: active && steps.length === 0 && done.length === 0 && noStream.length === 0,
   };
 }
 
@@ -116,42 +116,42 @@ export function hiddenLabel(shown: ShownStream): string | null {
   return `${shown.hidden} hidden by filters${shown.hidesNext ? ", including Next" : ""}`;
 }
 
-/** The releases the whole plan's tickets carry. */
-export function planReleases(data: PlanData): number[] {
-  const all = [...data.streams.flatMap((stream) => stream.tickets), ...data.unplanned];
+/** The releases all the tickets carry. */
+export function streamsReleases(data: StreamsData): number[] {
+  const all = [...data.streams.flatMap((stream) => stream.tickets), ...data.no_stream];
   return [...new Set(all.map((ticket) => ticket.release).filter((release) => release !== null))];
 }
 
-/** The title of a ticket the plan knows. */
-export function planTitle(data: PlanData, id: string): string | null {
-  const all = [...data.streams.flatMap((stream) => stream.tickets), ...data.unplanned];
+/** The title of a ticket the page knows. */
+export function streamsTitle(data: StreamsData, id: string): string | null {
+  const all = [...data.streams.flatMap((stream) => stream.tickets), ...data.no_stream];
   return all.find((ticket) => ticket.id === id)?.title ?? null;
 }
 
 /** A stream's own `after` list, each marked met when that stream is done. */
-export function afterDeps(data: PlanData, stream: PlanStream): { name: string; met: boolean }[] {
+export function afterDeps(data: StreamsData, stream: WorkStream): { name: string; met: boolean }[] {
   const state = new Map(data.streams.map((s) => [s.name, s.state]));
   return stream.after.map((name) => ({ name, met: state.get(name) === "done" }));
 }
 
 /** The unfinished streams that list this one in their `after`. */
-export function unblocks(data: PlanData, stream: PlanStream): string[] {
+export function unblocks(data: StreamsData, stream: WorkStream): string[] {
   return data.streams
     .filter((other) => other.state !== "done" && other.after.includes(stream.name))
     .map((other) => other.name);
 }
 
-/** Where each planned ticket sits, and every stream's transitive `after`
- * set — what `shownBlockers` needs, computed once per plan. */
-export interface PlanOrder {
+/** Where each ticket sits, and every stream's transitive `after`
+ * set — what `shownBlockers` needs, computed once. */
+export interface StreamsOrder {
   at: Map<string, { stream: string; index: number }>;
   upstream: Map<string, Set<string>>;
 }
 
-export function planOrder(data: PlanData): PlanOrder {
-  const at: PlanOrder["at"] = new Map();
+export function streamsOrder(data: StreamsData): StreamsOrder {
+  const at: StreamsOrder["at"] = new Map();
   const after = new Map(data.streams.map((stream) => [stream.name, stream.after]));
-  const upstream: PlanOrder["upstream"] = new Map();
+  const upstream: StreamsOrder["upstream"] = new Map();
   for (const stream of data.streams) {
     stream.tickets.forEach((ticket, index) => at.set(ticket.id, { stream: stream.name, index }));
     const seen = new Set<string>();
@@ -166,19 +166,19 @@ export function planOrder(data: PlanData): PlanOrder {
   return { at, upstream };
 }
 
-/** The blockers a plan card shows (TCK-ecm6). */
+/** The blockers a card shows (TCK-ecm6). */
 export interface ShownBlockers {
-  /** Blockers the plan does not put first (a gap in the plan), grouped by
+  /** Blockers the streams do not put first (a gap in their order), grouped by
    * `where`: their stream, `later in this stream`, or `no stream`. */
   outOfOrder: { where: string; ids: string[] }[];
-  /** Blockers the plan order implies (an earlier ticket of the stream, or
+  /** Blockers the stream order implies (an earlier ticket of the stream, or
    * any ticket of a stream it comes after) — kept only where they matter
    * now: the ticket is `doing`, or is the current ticket of a ready/active
    * stream. Empty otherwise: the order already says it. */
   inOrder: string[];
 }
 
-export function shownBlockers(order: PlanOrder, stream: PlanStream, ticket: PlanTicket): ShownBlockers {
+export function shownBlockers(order: StreamsOrder, stream: WorkStream, ticket: StreamTicket): ShownBlockers {
   const shown: ShownBlockers = { outOfOrder: [], inOrder: [] };
   if (ticket.closed) return shown;
   const mine = order.at.get(ticket.id)?.index ?? 0;
@@ -203,12 +203,12 @@ export function shownBlockers(order: PlanOrder, stream: PlanStream, ticket: Plan
 }
 
 /** Whether the stream's current ticket is work to pick up now. */
-export function startable(stream: PlanStream): boolean {
+export function startable(stream: WorkStream): boolean {
   return stream.state === "ready" || stream.state === "active";
 }
 
 /** `Waiting` · `Ready` · `Active` · `Done` (the `after` list names the deps). */
-export function stateLabel(stream: PlanStream): string {
+export function stateLabel(stream: WorkStream): string {
   switch (stream.state) {
     case "waiting":
       return "Waiting";
@@ -222,25 +222,25 @@ export function stateLabel(stream: PlanStream): string {
 }
 
 /** The state pill's tooltip: `Waiting on A, B` (transitive), else none. */
-export function stateTitle(stream: PlanStream): string | undefined {
+export function stateTitle(stream: WorkStream): string | undefined {
   return stream.state === "waiting" && stream.waiting_on.length > 0
     ? `Waiting on ${stream.waiting_on.join(", ")}`
     : undefined;
 }
 
 /** `2/3 done`. */
-export function progressLabel(stream: PlanStream): string {
+export function progressLabel(stream: WorkStream): string {
   return `${stream.progress.done}/${stream.progress.total} done`;
 }
 
 /** Completed share in [0, 1] (an empty stream is complete). */
-export function progressRatio(stream: PlanStream): number {
+export function progressRatio(stream: WorkStream): number {
   const { done, total } = stream.progress;
   return total === 0 ? 1 : done / total;
 }
 
 /** Per-state counts, for the header summary. */
-export function stateCounts(data: PlanData): Record<PlanStream["state"], number> {
+export function stateCounts(data: StreamsData): Record<WorkStream["state"], number> {
   const counts = { done: 0, active: 0, ready: 0, waiting: 0 };
   for (const stream of data.streams) counts[stream.state] += 1;
   return counts;
@@ -253,8 +253,8 @@ export function ticketCount(streams: ShownStream[]): number {
 
 /** A stream's shown tickets as its card lists them (TCK-svpd): the open
  * ones, and the finished ones (done, canceled, deleted) that fold away;
- * each part keeps plan order. */
-export function foldTickets(tickets: PlanTicket[]): { open: PlanTicket[]; finished: PlanTicket[] } {
+ * each part keeps its order. */
+export function foldTickets(tickets: StreamTicket[]): { open: StreamTicket[]; finished: StreamTicket[] } {
   return {
     open: tickets.filter((ticket) => !ticket.closed),
     finished: tickets.filter((ticket) => ticket.closed),
@@ -262,7 +262,7 @@ export function foldTickets(tickets: PlanTicket[]): { open: PlanTicket[]; finish
 }
 
 /** The fold's line: `14 done · 1 canceled · 1 deleted`, zeros left out. */
-export function finishedLabel(finished: PlanTicket[]): string {
+export function finishedLabel(finished: StreamTicket[]): string {
   const counts = { done: 0, canceled: 0, deleted: 0 };
   for (const ticket of finished) {
     counts[ticket.deleted ? "deleted" : ticket.status === "canceled" ? "canceled" : "done"] += 1;
@@ -276,7 +276,7 @@ export function finishedLabel(finished: PlanTicket[]): string {
 /** Who a stream belongs to, said once on it (TCK-svpd): its claimant, else
  * the one assignee its tickets name — unless an open ticket is unassigned,
  * which the stream's line would wrongly cover. */
-export function streamOwner(stream: PlanStream): { name: string; claimed: boolean } | null {
+export function streamOwner(stream: WorkStream): { name: string; claimed: boolean } | null {
   if (stream.claimed_by) return { name: actorText(stream.claimed_by), claimed: true };
   if (stream.tickets.some((ticket) => !ticket.closed && !ticket.assignee)) return null;
   const names = new Set(stream.tickets.flatMap((ticket) => (ticket.assignee ? [actorText(ticket.assignee)] : [])));
@@ -285,14 +285,14 @@ export function streamOwner(stream: PlanStream): { name: string; claimed: boolea
 }
 
 /** `claimed by X` · `assignee: X`, or null when nobody owns the stream. */
-export function ownerLabel(stream: PlanStream): string | null {
+export function ownerLabel(stream: WorkStream): string | null {
   const owner = streamOwner(stream);
   if (owner === null) return null;
   return `${owner.claimed ? "claimed by " : "assignee: "}${owner.name}`;
 }
 
 /** A ticket's assignee, when its stream does not already say it. */
-export function shownAssignee(stream: PlanStream, ticket: PlanTicket): string | null {
+export function shownAssignee(stream: WorkStream, ticket: StreamTicket): string | null {
   if (!ticket.assignee) return null;
   const name = actorText(ticket.assignee);
   return streamOwner(stream)?.name === name ? null : name;

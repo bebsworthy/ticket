@@ -1030,8 +1030,8 @@ fn next_and_ready_name_an_expired_lease_and_doing_hands_it_out() {
 fn a_stream_hands_out_an_expired_lease() {
     let world = World::new();
     let id = world.new_ticket(None, "Current");
-    let plan = format!("## core\n- {id}\n");
-    world.run(None, &["plan", "set"], Some(&plan), 0);
+    let text = format!("## core\n- {id}\n");
+    world.run(None, &["stream", "set"], Some(&text), 0);
     let claim = ["next", "--stream", "core", "--claim"];
     let leased = [&claim[..], &["--ttl", "1h"]].concat();
     let out = world.json(Some("alice"), &leased, None, 0);
@@ -1039,7 +1039,7 @@ fn a_stream_hands_out_an_expired_lease() {
     let out = world.json(Some("bob"), &claim, None, 0);
     assert_eq!(out["data"]["reason"], "assigned", "{out}");
     expire_leases(&world);
-    let shown = world.json(None, &["plan"], None, 0);
+    let shown = world.json(None, &["stream"], None, 0);
     let item = &shown["data"]["streams"][0]["tickets"][0];
     assert_eq!(item["lease_expired"], true, "{shown}");
     let out = world.json(Some("bob"), &claim, None, 0);

@@ -80,7 +80,7 @@ describe("request: envelope unwrapping", () => {
 
   it("an explicit code wins over the route; it is URL-encoded", () => {
     expect(projectApiPath("/api/events", "KITE")).toBe("/api/projects/KITE/events");
-    expect(projectApiPath("/api/plan", "A B")).toBe("/api/projects/A%20B/plan");
+    expect(projectApiPath("/api/streams", "A B")).toBe("/api/projects/A%20B/streams");
   });
 
   it("no request sets a project header (the header is gone, TCK-nmah)", async () => {

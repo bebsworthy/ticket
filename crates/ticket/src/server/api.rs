@@ -212,23 +212,17 @@ fn project_router() -> axum::Router<AppState> {
             axum::routing::patch(theme_rename).delete(theme_delete),
         )
         .route(
-            "/plan",
-            axum::routing::get(plan_get)
-                .put(plan_put)
-                .delete(plan_delete),
+            "/streams",
+            axum::routing::get(streams_get)
+                .put(streams_put)
+                .delete(streams_delete),
         )
+        .route("/streams/{name}/claim", axum::routing::post(stream_claim))
         .route(
-            "/plan/streams/{name}/claim",
-            axum::routing::post(plan_stream_claim),
+            "/streams/{name}/release",
+            axum::routing::post(stream_release),
         )
-        .route(
-            "/plan/streams/{name}/release",
-            axum::routing::post(plan_stream_release),
-        )
-        .route(
-            "/plan/streams/{name}/next",
-            axum::routing::get(plan_stream_next),
-        )
+        .route("/streams/{name}/next", axum::routing::get(stream_next))
         .route("/search", axum::routing::get(search))
         .route("/similar", axum::routing::get(similar_to_text))
         .route("/index", axum::routing::get(index_state).post(index_build))
@@ -2798,24 +2792,24 @@ async fn search(ProjectPath(project): ProjectPath, request: Request) -> Response
     .await
 }
 
-// --- plan (TCK-0138) -------------------------------------------------------------------
+// --- streams (TCK-0138) ----------------------------------------------------------------
 
-/// `GET /api/projects/{code}/plan` — `ticket plan --json`'s data: every stream with its
-/// computed state, the waves, the unplanned todo tickets; each ticket with
+/// `GET /api/projects/{code}/streams` — `ticket stream --json`'s data: every stream with its
+/// computed state, the waves, the todo tickets in no stream; each ticket with
 /// `ready` (TCK-p3gf).
-async fn plan_get(ProjectPath(project): ProjectPath) -> Response {
+async fn streams_get(ProjectPath(project): ProjectPath) -> Response {
     respond_with(project, |resolved| {
-        let mut out = crate::plan::plan_show_with(resolved)?;
-        readiness::annotate_plan(resolved, &mut out.data)?;
+        let mut out = crate::streams::stream_show_with(resolved)?;
+        readiness::annotate_streams(resolved, &mut out.data)?;
         Ok(out)
     })
     .await
 }
 
-/// `PUT /api/projects/{code}/plan` — `ticket plan set`: the body IS the plan text (the
-/// markdown `plan set` reads on stdin). Warnings ride `data.warnings`
+/// `PUT /api/projects/{code}/streams` — `ticket stream set`: the body IS the text (the
+/// markdown `stream set` reads on stdin). Warnings ride `data.warnings`
 /// (status-neutral, as on the CLI).
-async fn plan_put(ProjectPath(project): ProjectPath, request: Request) -> Response {
+async fn streams_put(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
@@ -2825,18 +2819,18 @@ async fn plan_put(ProjectPath(project): ProjectPath, request: Request) -> Respon
         Err(err) => {
             return error_response(TicketError::new(
                 ErrorKind::Invalid,
-                format!("the plan body is not valid UTF-8: {err}"),
+                format!("the streams body is not valid UTF-8: {err}"),
             ))
         }
     };
     respond_with(project, move |resolved| {
-        crate::plan::plan_set_with(resolved, &text)
+        crate::streams::stream_set_with(resolved, &text)
     })
     .await
 }
 
-/// `DELETE /api/projects/{code}/plan` — `ticket plan clear`. Empty body.
-async fn plan_delete(ProjectPath(project): ProjectPath, request: Request) -> Response {
+/// `DELETE /api/projects/{code}/streams` — `ticket stream clear`. Empty body.
+async fn streams_delete(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let bytes = match read_body(request).await {
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
@@ -2844,12 +2838,15 @@ async fn plan_delete(ProjectPath(project): ProjectPath, request: Request) -> Res
     if let Err(err) = require_empty_body(&bytes) {
         return error_response(err);
     }
-    respond_with(project, |resolved| crate::plan::plan_clear_with(resolved)).await
+    respond_with(project, |resolved| {
+        crate::streams::stream_clear_with(resolved)
+    })
+    .await
 }
 
-/// `POST /api/projects/{code}/plan/streams/{name}/claim` — `ticket plan claim <name>` as
+/// `POST /api/projects/{code}/streams/{name}/claim` — `ticket stream claim <name>` as
 /// the server's actor; a claimed stream is 409 `ok:false` `conflict`.
-async fn plan_stream_claim(
+async fn stream_claim(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, name)): axum::extract::Path<(String, String)>,
     request: Request,
@@ -2862,13 +2859,13 @@ async fn plan_stream_claim(
         return error_response(err);
     }
     respond_with(project, move |resolved| {
-        crate::plan::plan_claim_with(resolved, &name)
+        crate::streams::stream_claim_with(resolved, &name)
     })
     .await
 }
 
-/// `POST /api/projects/{code}/plan/streams/{name}/release` — `ticket plan release <name>`.
-async fn plan_stream_release(
+/// `POST /api/projects/{code}/streams/{name}/release` — `ticket stream release <name>`.
+async fn stream_release(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, name)): axum::extract::Path<(String, String)>,
     request: Request,
@@ -2881,15 +2878,15 @@ async fn plan_stream_release(
         return error_response(err);
     }
     respond_with(project, move |resolved| {
-        crate::plan::plan_release_with(resolved, &name)
+        crate::streams::stream_release_with(resolved, &name)
     })
     .await
 }
 
-/// `GET /api/projects/{code}/plan/streams/{name}/next?brief=` — `ticket next --stream
+/// `GET /api/projects/{code}/streams/{name}/next?brief=` — `ticket next --stream
 /// <name> [--brief]` (read-only: claiming is a write, so the API has no
 /// `claim` here — `POST /api/projects/{code}/tasks/{id}/claim` the answer's id).
-async fn plan_stream_next(
+async fn stream_next(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, name)): axum::extract::Path<(String, String)>,
     request: Request,
@@ -2909,7 +2906,7 @@ async fn plan_stream_next(
         Err(err) => return error_response(err),
     };
     respond_with(project, move |resolved| {
-        crate::plan::next_stream_with(resolved, &name, brief, false, None)
+        crate::streams::next_stream_with(resolved, &name, brief, false, None)
     })
     .await
 }

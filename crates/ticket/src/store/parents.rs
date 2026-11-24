@@ -148,7 +148,7 @@ impl Store {
         parent_of(&self.conn, child)
     }
 
-    /// Every parent edge, child → parent, tombstones included (the plan
+    /// Every parent edge, child → parent, tombstones included (the streams
     /// view reads it once instead of a query per ticket).
     pub fn parents_by_child(&self) -> Result<HashMap<String, String>, TicketError> {
         let mut stmt = self.conn.prepare("SELECT child, parent FROM parents")?;

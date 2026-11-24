@@ -5,8 +5,8 @@
 use clap::Parser;
 use ticket::cli::{
     try_parse_task_target, AssetCommand, Cli, Commands, CommentCommand, DescCommand, LinkCommand,
-    OrderCommand, PlanCommand, ProjectCommand, QuestionCommand, ReportCommand, SkillCommand,
-    SpecCommand, TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
+    OrderCommand, ProjectCommand, QuestionCommand, ReportCommand, SkillCommand, SpecCommand,
+    StreamCommand, TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
 };
 
 fn parse(args: &[&str]) -> Cli {
@@ -688,39 +688,41 @@ fn ready_parses_with_all_flags() {
 }
 
 #[test]
-fn plan_and_next_stream_parse() {
-    // TCK-0138: `plan [set|ready|claim S|release S|clear]`, `next --stream S`.
+fn stream_and_next_stream_parse() {
+    // TCK-0138: `stream [set|ready|claim S|release S|clear]`, `next --stream S`.
     assert!(matches!(
-        parse(&["plan"]).command,
-        Commands::Plan { command: None }
+        parse(&["stream"]).command,
+        Commands::Stream { command: None }
     ));
     assert!(matches!(
-        parse(&["plan", "set"]).command,
-        Commands::Plan {
-            command: Some(PlanCommand::Set)
+        parse(&["stream", "set"]).command,
+        Commands::Stream {
+            command: Some(StreamCommand::Set)
         }
     ));
     assert!(matches!(
-        parse(&["plan", "ready"]).command,
-        Commands::Plan {
-            command: Some(PlanCommand::Ready)
+        parse(&["stream", "ready"]).command,
+        Commands::Stream {
+            command: Some(StreamCommand::Ready)
         }
     ));
     assert!(matches!(
-        parse(&["plan", "claim", "A"]).command,
-        Commands::Plan { command: Some(PlanCommand::Claim { ref stream }) } if stream == "A"
+        parse(&["stream", "claim", "A"]).command,
+        Commands::Stream { command: Some(StreamCommand::Claim { ref stream }) } if stream == "A"
     ));
     assert!(matches!(
-        parse(&["plan", "release", "B-2"]).command,
-        Commands::Plan { command: Some(PlanCommand::Release { ref stream }) } if stream == "B-2"
+        parse(&["stream", "release", "B-2"]).command,
+        Commands::Stream { command: Some(StreamCommand::Release { ref stream }) } if stream == "B-2"
     ));
     assert!(matches!(
-        parse(&["plan", "clear"]).command,
-        Commands::Plan {
-            command: Some(PlanCommand::Clear)
+        parse(&["stream", "clear"]).command,
+        Commands::Stream {
+            command: Some(StreamCommand::Clear)
         }
     ));
-    assert!(Cli::try_parse_from(["ticket", "plan", "claim"]).is_err());
+    assert!(Cli::try_parse_from(["ticket", "stream", "claim"]).is_err());
+    // TCK-01fd: no alias for the old name.
+    assert!(Cli::try_parse_from(["ticket", "plan"]).is_err());
     assert!(matches!(
         parse(&["next", "--stream", "A", "--claim", "--brief"]).command,
         Commands::Next { brief: true, claim: true, stream: Some(ref s), .. } if s == "A"

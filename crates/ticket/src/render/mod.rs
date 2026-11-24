@@ -289,7 +289,11 @@ use crate::store::{
 /// TCK-071v **counts the report among the documents** of `brief`'s `## Assets`
 /// section: its first line, and `linked from … report`. MD_FMT_VERSION moves
 /// to `33` with the re-pinned brief-assets.md.
-pub const MD_FMT_VERSION: u32 = 33;
+/// TCK-01fd **renames `plan` to `stream`**: the command group, its output
+/// headings and messages, "Todo in no stream" for what `unplanned` listed.
+/// MD_FMT_VERSION moves to `34` with the re-pinned help-tree.txt and root
+/// help, and the plan-*.md goldens as streams-*.md.
+pub const MD_FMT_VERSION: u32 = 34;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

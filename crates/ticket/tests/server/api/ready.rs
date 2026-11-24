@@ -1,5 +1,5 @@
 //! TCK-p3gf: readiness on the wire — `?ready=1` on the list, the reasons on
-//! rows and on one ticket, the `ready` flag of the history and plan rows —
+//! rows and on one ticket, the `ready` flag of the history and stream rows —
 //! and that the CLI's `--json` of the same cores gains none of it.
 
 use crate::common;
@@ -188,17 +188,17 @@ fn rows_and_a_ticket_say_what_holds_them() {
 }
 
 #[test]
-fn history_and_plan_rows_say_whether_a_ticket_is_ready() {
+fn history_and_stream_rows_say_whether_a_ticket_is_ready() {
     let f = fixture();
     let port = f.server.port;
     let history = ok(port, "GET", "/api/projects/TCK/history", None);
-    let todo = new(port, "Unplanned, free");
+    let todo = new(port, "In no stream, free");
     patch(port, &todo, r#"{"status":"todo"}"#);
     patch(port, &f.blocked, r#"{"status":"todo"}"#);
     let text = format!("## A\n- {}\n- {}\n- {}\n", f.blocker, f.child, f.done);
-    ok(port, "PUT", "/api/projects/TCK/plan", Some(&text));
-    let plan = ok(port, "GET", "/api/projects/TCK/plan", None);
-    let planned = &plan["streams"][0]["tickets"];
+    ok(port, "PUT", "/api/projects/TCK/streams", Some(&text));
+    let streams = ok(port, "GET", "/api/projects/TCK/streams", None);
+    let placed = &streams["streams"][0]["tickets"];
     for (id, ready) in [
         (&f.blocker, true),
         (&f.blocked, false),
@@ -213,11 +213,14 @@ fn history_and_plan_rows_say_whether_a_ticket_is_ready() {
             "{history}"
         );
     }
-    assert_eq!(row(planned, &f.blocker)["ready"], json!(true));
-    assert_eq!(row(planned, &f.child)["ready"], json!(false));
-    assert_eq!(row(planned, &f.done)["ready"], json!(false));
-    assert_eq!(row(&plan["unplanned"], &todo)["ready"], json!(true));
-    assert_eq!(row(&plan["unplanned"], &f.blocked)["ready"], json!(false));
+    assert_eq!(row(placed, &f.blocker)["ready"], json!(true));
+    assert_eq!(row(placed, &f.child)["ready"], json!(false));
+    assert_eq!(row(placed, &f.done)["ready"], json!(false));
+    assert_eq!(row(&streams["no_stream"], &todo)["ready"], json!(true));
+    assert_eq!(
+        row(&streams["no_stream"], &f.blocked)["ready"],
+        json!(false)
+    );
 }
 
 /// The cores are shared; what this adds is the API's alone.
@@ -226,11 +229,11 @@ fn the_cli_json_gains_no_key() {
     let f = fixture();
     let port = f.server.port;
     let text = format!("## A\n- {}\n", f.blocked);
-    ok(port, "PUT", "/api/projects/TCK/plan", Some(&text));
+    ok(port, "PUT", "/api/projects/TCK/streams", Some(&text));
     for args in [
         vec!["--json", "list", "--all", "--limit", "0"],
         vec!["--json", "task", &f.blocked],
-        vec!["--json", "plan"],
+        vec!["--json", "stream"],
     ] {
         let out = run_cli(&f.server.world, &f.server.root, args.clone(), None);
         assert_eq!(out.status.code(), Some(0), "{args:?}");

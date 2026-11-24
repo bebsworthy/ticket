@@ -89,12 +89,12 @@ ticket order set
 ticket next
 ticket ready
 ticket changes
-ticket plan
-ticket plan set
-ticket plan ready
-ticket plan claim
-ticket plan release
-ticket plan clear
+ticket stream
+ticket stream set
+ticket stream ready
+ticket stream claim
+ticket stream release
+ticket stream clear
 ticket search
 ticket similar
 ticket index status
@@ -214,7 +214,7 @@ Exit codes:
    and `ticket search <query>` finds tickets by content. Read a ticket with
    `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
    for handing it to a sub-agent. **If the ticket you picked up has no spec**
-   (`next`, `ready` and `plan` say so), write the spec first: that is the
+   (`next`, `ready` and `stream` say so), write the spec first: that is the
    first step of the work.
 2. **Create → analyze → ask → todo.** `ticket task new <title>` creates it in
    `backlog`; put the what/why in `desc set` and the plan in `spec set`, then
@@ -427,20 +427,20 @@ a link for everything else); put it in the description or spec
 
 ## Parallelize the backlog (orchestrating N implementers)
 
-A **plan** splits work into **streams** — ordered lists of tickets — that
-separate implementers can work through at the same time. It is advisory
-sequencing kept in the database only: it never moves a ticket, never adds
-a `blocks` link, and you may rewrite it whenever it stops matching
-reality. One plan per project.
+Split the work into **streams** (work streams): ordered lists of tickets
+that separate implementers can work through at the same time. They are
+advisory sequencing kept in the database only: they never move a ticket,
+never add a `blocks` link, and you may rewrite them whenever they stop
+matching reality. One set of streams per project.
 
 1. **Inspect** the queue: `ticket list --status todo` (and `ticket task
-   <ID>` where the scope is unclear). `ticket plan` marks the tickets that
+   <ID>` where the scope is unclear). `ticket stream` marks the tickets that
    still need a spec (`no spec`).
 2. **Group** tickets that touch the same area (files, module, schema) into
    one stream, in the order they should land; tickets in different
    streams must be safe to build in parallel. Order streams with `after`
    when one must finish first (like CI `needs:`).
-3. **Write the plan** with `ticket plan set`, markdown on stdin:
+3. **Write the streams** with `ticket stream set`, markdown on stdin:
 
    ```text
    ## A
@@ -456,23 +456,23 @@ reality. One plan per project.
 
    Anything after an ID is ignored. Read the `warning:` lines it prints:
    a ticket blocked by one in a later or parallel stream, todo tickets you
-   left out (unplanned). `ticket plan` prints the plan with each stream's
+   left out. `ticket stream` prints the streams, each with its
    state (`done` · `active` · `ready` · `waiting`), progress and current
    ticket — in the same format, so you can edit its output and pipe it
-   back into `ticket plan set`.
+   back into `ticket stream set`.
 4. **Start one implementer per ready stream**, up to N:
-   `ticket plan ready` lists them. Give each implementer its own
-   `TICKET_AGENT`; it claims its stream once with `ticket plan claim <S>`
+   `ticket stream ready` lists them. Give each implementer its own
+   `TICKET_AGENT`; it claims its stream once with `ticket stream claim <S>`
    (exit 1 = someone holds it: take another), then loops
    `ticket next --stream <S> --claim` — claim the stream's current ticket,
    do it, `move done`, repeat. `next --stream` never skips ahead: when it
    prints `next: nothing — …` (exit 0, `data.id: null`) the stream is
    done, waits on other streams, or its current ticket is blocked, waits
-   on a blocking question or is held by someone else. Stop then, and `ticket plan release <S>` when done.
-5. As streams finish, `ticket plan ready` shows the next wave. **Rewrite
-   the plan** (`ticket plan set` again — claims of surviving stream names
-   are kept) when tickets are added, split or turn out to overlap;
-   `ticket plan clear` deletes it.
+   on a blocking question or is held by someone else. Stop then, and `ticket stream release <S>` when done.
+5. As streams finish, `ticket stream ready` shows the next wave. **Rewrite
+   the streams** (`ticket stream set` again — claims of surviving stream
+   names are kept) when tickets are added, split or turn out to overlap;
+   `ticket stream clear` deletes them.
 
 ## Mirror rule (for humans)
 

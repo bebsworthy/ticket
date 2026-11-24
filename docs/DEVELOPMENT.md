@@ -72,7 +72,7 @@ cargo test --features embeddings             # the feature-on leg
 cargo test --release perf_ -- --ignored --test-threads=1   # perf budgets — serial is required
 just e2e                                     # Playwright, against its own hermetic world
 just e2e-release                             # Playwright on a --release binary serving the EMBEDDED SPA
-scripts/e2e-loop.sh <ticket-binary> <workdir>   # agent loop, comments, claims, plan, search, purge, two-clone sync
+scripts/e2e-loop.sh <ticket-binary> <workdir>   # agent loop, comments, claims, streams, search, purge, two-clone sync
 ```
 
 `just check-spa` alone runs `npm ci`, `npm run check` (tsc + svelte-check,

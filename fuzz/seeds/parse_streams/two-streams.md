@@ -1,4 +1,4 @@
-# Plan
+# Streams
 
 ## core
 - TCK-k3v9
@@ -8,5 +8,5 @@
 1. ~~TCK-0042~~
 2. tck-Q7RX
 
-# Unplanned todo
+# Todo in no stream
 - TCK-zz99

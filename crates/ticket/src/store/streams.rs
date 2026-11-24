@@ -1,8 +1,10 @@
-//! The parallel work plan's tables (TCK-0138, schema v17): one plan per
-//! project, database only — never mirrored, never in git.
+//! The work streams' tables (TCK-0138, schema v17): one set of streams per
+//! project, database only — never mirrored, never in git. The tables are
+//! still named `plan_*` (TCK-01fd): a rename would need a migration that
+//! older binaries cannot open.
 //!
 //! - `plan_streams(name, position, claimed_by, claimed_at)` — the streams
-//!   in plan order, each with its optional claim (TCK-0137's actor);
+//!   in their order, each with its optional claim (TCK-0137's actor);
 //! - `plan_stream_after(stream, "after")` — stream-to-stream ordering. A
 //!   scheduling choice only: it never creates, removes or reads as a
 //!   `blocks` link;
@@ -10,8 +12,8 @@
 //!   work order. `ticket_id` is UNIQUE (a ticket sits in at most one
 //!   stream) and cascades on a purge (`ON DELETE CASCADE`).
 //!
-//! Every write is one transaction: [`Store::plan_replace`] swaps the whole
-//! plan inside `BEGIN IMMEDIATE` (claims survive by stream name), and the
+//! Every write is one transaction: [`Store::streams_replace`] swaps the whole
+//! set inside `BEGIN IMMEDIATE` (claims survive by stream name), and the
 //! stream claim / release are single guarded UPDATEs whose rows-affected
 //! count is the verdict (the [`Store::claim_ticket`] shape).
 
@@ -22,12 +24,12 @@ use crate::error::{ErrorKind, TicketError};
 
 use super::Store;
 
-/// One stream as `plan set` hands it to the store: canonical ticket ids,
+/// One stream as `stream set` hands it to the store: canonical ticket ids,
 /// validated by the caller (names unique, `after` acyclic, tickets live).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanStreamSpec {
+pub struct StreamSpec {
     pub name: String,
-    /// The streams this one comes after (names of streams in the same plan).
+    /// The streams this one comes after (names of streams in the same set).
     pub after: Vec<String>,
     /// The stream's tickets in work order.
     pub tickets: Vec<String>,
@@ -35,9 +37,9 @@ pub struct PlanStreamSpec {
 
 /// One stored stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanStreamRow {
+pub struct StreamRow {
     pub name: String,
-    /// The `after` streams, in plan order.
+    /// The `after` streams, in stream order.
     pub after: Vec<String>,
     /// The stream's tickets in work order (a purged ticket is gone).
     pub tickets: Vec<String>,
@@ -45,7 +47,7 @@ pub struct PlanStreamRow {
     pub claimed_at: Option<String>,
 }
 
-/// A claim `plan set` dropped because its stream's name did not survive.
+/// A claim `stream set` dropped because its stream's name did not survive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DroppedClaim {
     pub stream: String,
@@ -53,15 +55,15 @@ pub struct DroppedClaim {
 }
 
 impl Store {
-    /// The whole plan, streams in plan order (empty = no plan).
-    pub fn plan_streams(&self) -> Result<Vec<PlanStreamRow>, TicketError> {
-        read_plan(&self.conn)
+    /// All the streams, in their order.
+    pub fn streams(&self) -> Result<Vec<StreamRow>, TicketError> {
+        read_streams(&self.conn)
     }
 
-    /// Replace the whole plan in one `BEGIN IMMEDIATE` transaction. The
+    /// Replace all the streams in one `BEGIN IMMEDIATE` transaction. The
     /// claim of every stream whose name survives is kept (holder and
     /// stamp); the others are returned so the caller can say so.
-    pub fn plan_replace(&self, specs: &[PlanStreamSpec]) -> Result<Vec<DroppedClaim>, TicketError> {
+    pub fn streams_replace(&self, specs: &[StreamSpec]) -> Result<Vec<DroppedClaim>, TicketError> {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
@@ -120,9 +122,8 @@ impl Store {
         self.finish_tx(result)
     }
 
-    /// Delete the plan (claims included). Returns the number of streams
-    /// removed (0 = there was no plan).
-    pub fn plan_clear(&self) -> Result<usize, TicketError> {
+    /// Delete the streams (claims included). Returns how many there were.
+    pub fn streams_clear(&self) -> Result<usize, TicketError> {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = clear_tx(conn);
@@ -135,12 +136,12 @@ impl Store {
     /// `actor` included — is a Conflict naming the holder (details
     /// `{stream, claimed_by, claim: "lost"}`); an unknown stream is
     /// NotFound.
-    pub fn plan_claim_stream(
+    pub fn stream_claim(
         &self,
         name: &str,
         actor: &str,
         at: &str,
-    ) -> Result<PlanStreamRow, TicketError> {
+    ) -> Result<StreamRow, TicketError> {
         crate::actor::validate("actor", actor)?;
         let affected = self.conn.execute(
             "UPDATE plan_streams SET claimed_by = ?2, claimed_at = ?3 \
@@ -152,7 +153,9 @@ impl Store {
             let holder = row.claimed_by.clone();
             let message = match &holder {
                 Some(holder) => format!("stream {name} is already claimed by {holder}"),
-                None => format!("stream {name} changed concurrently — re-read the plan and retry"),
+                None => {
+                    format!("stream {name} changed concurrently — re-read the streams and retry")
+                }
             };
             return Err(
                 TicketError::new(ErrorKind::Conflict, message).with_details(json!({
@@ -170,7 +173,7 @@ impl Store {
     /// = released; `Ok(false)` = the stream was not claimed (a no-op);
     /// someone else's claim is a Conflict (details `{stream,
     /// claimed_by}`); an unknown stream is NotFound.
-    pub fn plan_release_stream(&self, name: &str, actor: &str) -> Result<bool, TicketError> {
+    pub fn stream_release(&self, name: &str, actor: &str) -> Result<bool, TicketError> {
         let affected = self.conn.execute(
             "UPDATE plan_streams SET claimed_by = NULL, claimed_at = NULL \
              WHERE name = ?1 AND claimed_by = ?2",
@@ -194,7 +197,7 @@ impl Store {
     }
 }
 
-/// Delete every plan row, inside the caller's transaction (the cascades
+/// Delete every stream row, inside the caller's transaction (the cascades
 /// would cover the children; the explicit deletes keep it obvious).
 fn clear_tx(conn: &Connection) -> Result<usize, TicketError> {
     conn.execute("DELETE FROM plan_items", ())?;
@@ -203,7 +206,7 @@ fn clear_tx(conn: &Connection) -> Result<usize, TicketError> {
 }
 
 /// One stream by name, NotFound naming the command that lists them.
-fn require_stream(conn: &Connection, name: &str) -> Result<PlanStreamRow, TicketError> {
+fn require_stream(conn: &Connection, name: &str) -> Result<StreamRow, TicketError> {
     let found = conn
         .query_row(
             "SELECT name FROM plan_streams WHERE name = ?1",
@@ -214,28 +217,28 @@ fn require_stream(conn: &Connection, name: &str) -> Result<PlanStreamRow, Ticket
     if found.is_none() {
         return Err(TicketError::new(
             ErrorKind::NotFound,
-            format!("no stream {name:?} in the plan — `ticket plan` lists the streams"),
+            format!("no stream {name:?} — `ticket stream` lists them"),
         )
         .with_details(json!({ "stream": name })));
     }
-    read_plan(conn)?
+    read_streams(conn)?
         .into_iter()
         .find(|row| row.name == name)
         .ok_or_else(|| {
             TicketError::new(
                 ErrorKind::NotFound,
-                format!("no stream {name:?} in the plan — `ticket plan` lists the streams"),
+                format!("no stream {name:?} — `ticket stream` lists them"),
             )
         })
 }
 
-/// The whole plan (three small scans of personal-scale tables).
-fn read_plan(conn: &Connection) -> Result<Vec<PlanStreamRow>, TicketError> {
+/// All the streams (three small scans of personal-scale tables).
+fn read_streams(conn: &Connection) -> Result<Vec<StreamRow>, TicketError> {
     let mut stmt = conn
         .prepare("SELECT name, claimed_by, claimed_at FROM plan_streams ORDER BY position, name")?;
-    let mut streams: Vec<PlanStreamRow> = stmt
+    let mut streams: Vec<StreamRow> = stmt
         .query_map((), |row| {
-            Ok(PlanStreamRow {
+            Ok(StreamRow {
                 name: row.get(0)?,
                 after: Vec::new(),
                 tickets: Vec::new(),

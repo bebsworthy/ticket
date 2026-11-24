@@ -93,7 +93,7 @@ test.describe("changes panel (spawned server, hermetic project)", () => {
   });
 
   test("looking, reloading and a second tab mark nothing; every ticket view has it", async ({ page, context }) => {
-    for (const view of ["board", "list", "timeline", "plan"]) {
+    for (const view of ["board", "list", "timeline", "streams"]) {
       await page.goto(`${p.base}/CHG/${view}`);
       await toggle(page).click();
       await expect(rows(page, "created")).toHaveCount(1);

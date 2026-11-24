@@ -2,30 +2,30 @@
 // per-project feed, and the global one behind `/q` (`GlobalFeed`, TCK-st5d).
 //
 // Wire contract (server/events.rs): `text/event-stream` with named events
-// `hello | task | comment | question | theme | link | asset | plan | changes |
+// `hello | task | comment | question | theme | link | asset | stream | changes |
 // sync | gap`, each
 // `id:`-carrying JSON `data:` of IDENTITY (never content — refetch).
 //
 //   hello {"project","snapshot","fallback":{"poll_ms":10000}}
 //   task/comment/question/theme/link/asset {"type","kind","id"?,"ticket"?,"rev"?}
-//   plan {"type":"plan","kind":"changed"}           // TCK-0138, id-less
+//   stream {"type":"stream","kind":"changed"}       // TCK-0138, id-less
 //   changes {"type":"changes","kind":"seen"}        // TCK-sscm, id-less
 //   sync {"type":"sync","summary":{"conflicts","missing","extra"}}
 //   gap  {"type":"gap","missed"?,"reason"?}   // refetch everything visible
 //
-// Transport — LOGGED deviation: the stream is read with `fetch` + a
+// Transport — LOGGED deviation: the event stream is read with `fetch` + a
 // TextDecoder rather than `EventSource` (originally because EventSource
 // could not send the old project header; since TCK-nmah the project is in
 // the path, `/api/projects/<CODE>/events`, and fetch stays because it can
 // send `Last-Event-ID` on a fresh connection and abort cleanly). The failure policy is the spec's
 // EventSource policy verbatim: on connection failure show the "live
 // updates paused" banner and poll-refetch every `fallback.poll_ms` (10 s)
-// while retrying the stream; a received `hello` clears the banner.
+// while retrying the event stream; a received `hello` clears the banner.
 //
 // Hidden tabs (TCK-0114): browsers cap HTTP/1.1 at 6 connections per host
-// ACROSS tabs, and this stream holds one forever — ~6 open tabs starved
+// ACROSS tabs, and this event stream holds one forever — ~6 open tabs starved
 // every other request. While `document.hidden` the feed releases its
-// stream (no polling either) and resumes with `Last-Event-ID` on show; the
+// event stream (no polling either) and resumes with `Last-Event-ID` on show; the
 // replay ring catches it up, an older id answers `gap`. A tab that never
 // connected (opened in the background) refetches visible data on its
 // first `hello` instead, since there is no id to resume from.
@@ -35,11 +35,11 @@
 // + the registry counts (TCK-0053, TCK-590a: the switcher's /api/projects rows
 // carry open-ticket counts, which a status move changes); comment -> the
 // ticket family; question -> the ticket family + the board lists + the
-// timeline and the plan (readiness, TCK-p3gf) + the
+// timeline and the streams (readiness, TCK-p3gf) + the
 // /api/questions family (the project inbox and the nav's "Q N" open count,
 // TCK-0027); theme -> themes; link -> the ticket family + board;
-// sync -> banner + everything visible; gap -> everything visible; plan
-// (TCK-0138) -> /api/plan, which task and link events also refresh (stream
+// sync -> banner + everything visible; gap -> everything visible; stream
+// (TCK-0138) -> /api/streams, which task and link events also refresh (stream
 // states and blockers derive from ticket status and links); task, comment,
 // question and changes -> /api/changes (TCK-sscm). Board
 // badges (TCK-0097: open-question counts + blocker counts ride the
@@ -69,7 +69,7 @@ export interface HelloEvent {
 }
 
 export interface ChangeEvent {
-  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "plan" | "changes" | "sync";
+  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "stream" | "changes" | "sync";
   kind?: string;
   id?: string;
   ticket?: string;
@@ -129,7 +129,7 @@ export interface FeedOptions {
   fetchImpl?: typeof fetch;
   /** Fallback poll cadence before `hello` supplies one (contract: 10 s). */
   pollMsDefault?: number;
-  /** Stream retry delay after a failure (EventSource-like: seconds). */
+  /** Event stream retry delay after a failure (EventSource-like: seconds). */
   retryMs?: number;
   /** Extra project-feed observer (tests); invalidation still runs. */
   onEvent?: (event: SseEvent) => void;
@@ -180,7 +180,7 @@ abstract class EventFeed<Frame extends { type: string }> {
   private readonly retryMs: number;
   private readonly fetchImpl: typeof fetch;
 
-  /** The stream being followed (null = stopped). */
+  /** The event stream being followed (null = stopped). */
   private url: string | null = null;
   protected lastEventId: string | null = null;
   private aborted = false;
@@ -209,7 +209,7 @@ abstract class EventFeed<Frame extends { type: string }> {
   /** Any other event. */
   protected abstract event(event: Frame): void;
 
-  /** Follow `url` (another url restarts the stream). */
+  /** Follow `url` (another url restarts the event stream). */
   protected open(url: string): void {
     if (this.url === url && !this.aborted) return;
     this.stopStream();
@@ -277,9 +277,9 @@ abstract class EventFeed<Frame extends { type: string }> {
       const parser = createSseParser((frame) => this.handleFrame(frame));
       const reader = (response.body as ReadableStream<Uint8Array>).getReader();
       const decoder = new TextDecoder();
-      // Read until the server ends the stream or abort tears it down; an
+      // Read until the server ends the event stream or abort tears it down; an
       // orderly end is still a failure to the client (the server never
-      // ends a live stream outside shutdown) -> fallback + retry.
+      // ends a live event stream outside shutdown) -> fallback + retry.
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -289,13 +289,13 @@ abstract class EventFeed<Frame extends { type: string }> {
     } catch {
       // A deliberate abort (stop, project switch, hidden tab) is not a
       // failure: this connection's own signal says so, whatever `aborted`
-      // reads by now (a switch has already reset it for the next stream).
+      // reads by now (a switch has already reset it for the next event stream).
       if (controller.signal.aborted || this.aborted) return;
       this.onFailure();
     }
   }
 
-  /** The failure policy: banner + poll-refetch + retry the stream. */
+  /** The failure policy: banner + poll-refetch + retry the event stream. */
   private onFailure(): void {
     this.connected = false;
     this.paused = true;
@@ -322,10 +322,10 @@ abstract class EventFeed<Frame extends { type: string }> {
     try {
       parsed = JSON.parse(frame.data) as Frame;
     } catch {
-      return; // A malformed frame never kills the stream.
+      return; // A malformed frame never kills the event stream.
     }
     if (parsed.type === "hello") {
-      // A live hello (re)confirms the stream: clear the fallback banner.
+      // A live hello (re)confirms the event stream: clear the fallback banner.
       this.pollMs = (parsed as { fallback?: { poll_ms?: number } }).fallback?.poll_ms ?? this.pollMs;
       this.paused = false;
       this.stopPolling();
@@ -355,7 +355,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
     this.onEvent = options.onEvent;
   }
 
-  /** Subscribe to `code`'s feed (switching projects restarts the stream). */
+  /** Subscribe to `code`'s feed (switching projects restarts the event stream). */
   start(code: string): void {
     this.open(projectApiPath("/api/events", code));
   }
@@ -402,7 +402,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         // TCK-ag4w: a ticket reference shows the ticket's title and status.
         invalidate("/api/refs");
         // TCK-0138: stream states derive from ticket status.
-        invalidate("/api/plan");
+        invalidate("/api/streams");
         // TCK-7v8m: inbox rows and the question page carry the ticket's
         // title, status, theme and description excerpt.
         invalidate("/api/questions");
@@ -423,7 +423,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
           invalidateTaskLists();
           // TCK-p3gf: a blocking question holds its ticket back.
           invalidate("/api/history");
-          invalidate("/api/plan");
+          invalidate("/api/streams");
           // The Q&A surfaces (TCK-0027): the project-wide inbox + the nav's
           // "Q N" badge ride the /api/questions family (prefix covers both
           // status modes).
@@ -449,11 +449,11 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         invalidate("/api/tasks");
         // TCK-0119: the timeline's parent filter/grouping rides links.
         invalidate("/api/history");
-        // TCK-0138: the plan's blocked-by markers.
-        invalidate("/api/plan");
+        // TCK-0138: the streams' blocked-by markers.
+        invalidate("/api/streams");
         break;
-      case "plan":
-        invalidate("/api/plan");
+      case "stream":
+        invalidate("/api/streams");
         break;
       case "sync":
         this.syncNotice = event.summary ?? { conflicts: 0, missing: 0, extra: 0 };

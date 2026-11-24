@@ -1,4 +1,4 @@
-# Plan · 1 stream: 0 done · 1 active · 0 ready · 0 waiting
+# Streams · 1: 0 done · 1 active · 0 ready · 0 waiting
 
 ## core
 state: active · 0/2 · current TCK-pca9

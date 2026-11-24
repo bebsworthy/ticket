@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-01fd — Streams: one word for the parallel work plan.** `ticket plan`
+  is now `ticket stream` (same subcommands), the web tab, sidebar and palette
+  say Streams, the API is `/api/projects/<CODE>/streams` and the live event is
+  `stream`. Nothing stored changes: the streams you have stay as they are, and
+  `set` takes the same text. `unplanned` is now "Todo in no stream"
+  (`no_stream` in JSON). Links to `/<CODE>/plan` open the Streams tab; the old
+  command and API path are gone, without an alias. Markdown format 34.
+  **Upgrade:** re-run `ticket skill install` for the new skill text.
 - **TCK-s15v — A refused request keeps its answer.** `ticket serve` closed the
   connection when it answered before the request's body had arrived (a 403 of
   the request boundary, a 404, a 405), so the client could see a reset instead

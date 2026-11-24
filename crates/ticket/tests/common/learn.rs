@@ -7,7 +7,7 @@
 //! create returns — in ANY project (`POST /api/projects/<CODE>/tasks`,
 //! `task new` in whichever project the cwd selects).
 //!
-//! Two-world suites (`parity.rs`, `plan_api.rs`) keep one map per twin and
+//! Two-world suites (`parity.rs`, `streams.rs`) keep one map per twin and
 //! do not use this module.
 
 use std::path::Path;

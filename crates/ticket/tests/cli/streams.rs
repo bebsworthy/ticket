@@ -1,17 +1,17 @@
-//! TCK-0138 end-to-end: the parallel work plan through the real binary.
+//! TCK-0138 end-to-end: the work streams through the real binary.
 //!
-//! - `plan set` validation: every refusal (exit 1, plan unchanged) and
+//! - `stream set` validation: every refusal (exit 1, nothing changed) and
 //!   every warning (exit 0, saved);
-//! - the computed state over status changes; claims survive `plan set` by
+//! - the computed state over status changes; claims survive `stream set` by
 //!   name; `after` never creates a `blocks` link;
 //! - `next --stream`: waiting, done, blocked and assigned-elsewhere are
 //!   exit 0 with `data.id: null`; it never skips ahead; a lost `--claim`
 //!   exits 1;
 //! - the strict stream claim: 8 racing processes, exactly one winner;
 //!   same-actor re-claim loses; release is a compare-and-set;
-//! - a soft-deleted planned ticket counts as closed and `plan set` drops
+//! - a soft-deleted ticket in a stream counts as closed and `stream set` drops
 //!   it with a note; a purge removes the item (FK cascade);
-//! - `plan` output round-trips through `plan set`;
+//! - `stream` output round-trips through `stream set`;
 //! - the v16 → v17 migration keeps existing data.
 //!
 //! Hermetic (TCK-46ek): every spawn runs through a `common::World` — an
@@ -99,12 +99,12 @@ impl World {
             .collect()
     }
 
-    fn plan(&self) -> Value {
-        self.json(None, &["plan"], None, 0)["data"].clone()
+    fn streams(&self) -> Value {
+        self.json(None, &["stream"], None, 0)["data"].clone()
     }
 
     fn stream(&self, name: &str) -> Value {
-        self.plan()["streams"]
+        self.streams()["streams"]
             .as_array()
             .unwrap()
             .iter()
@@ -131,10 +131,10 @@ fn abcd(t: &[String]) -> String {
 }
 
 #[test]
-fn plan_set_stores_streams_and_reports_states() {
+fn stream_set_stores_streams_and_reports_states() {
     let world = World::new();
     let t = world.tickets(9);
-    let out = world.json(None, &["plan", "set"], Some(&abcd(&t)), 0);
+    let out = world.json(None, &["stream", "set"], Some(&abcd(&t)), 0);
     let data = &out["data"];
     let names: Vec<&str> = data["streams"]
         .as_array()
@@ -170,9 +170,9 @@ fn plan_set_stores_streams_and_reports_states() {
         );
     }
     // The markdown: the input format plus state lines.
-    let md = world.stdout(None, &["plan"], None, 0);
+    let md = world.stdout(None, &["stream"], None, 0);
     assert!(
-        md.starts_with("# Plan · 4 streams: 0 done · 0 active · 1 ready · 3 waiting\n"),
+        md.starts_with("# Streams · 4: 0 done · 0 active · 1 ready · 3 waiting\n"),
         "{md}"
     );
     assert!(
@@ -192,7 +192,7 @@ fn plan_set_stores_streams_and_reports_states() {
 fn states_follow_ticket_status_changes() {
     let world = World::new();
     let t = world.tickets(9);
-    world.run(None, &["plan", "set"], Some(&abcd(&t)), 0);
+    world.run(None, &["stream", "set"], Some(&abcd(&t)), 0);
     world.mv(&t[0], "doing");
     assert_eq!(world.stream("A")["state"], "active");
     world.mv(&t[0], "done");
@@ -211,8 +211,8 @@ fn states_follow_ticket_status_changes() {
         world.stream("D")["waiting_on"],
         serde_json::json!(["B", "C"])
     );
-    // `plan ready` lists B and C.
-    let ready = world.json(None, &["plan", "ready"], None, 0);
+    // `stream ready` lists B and C.
+    let ready = world.json(None, &["stream", "ready"], None, 0);
     let names: Vec<&str> = ready["data"]["ready"]
         .as_array()
         .unwrap()
@@ -220,11 +220,11 @@ fn states_follow_ticket_status_changes() {
         .map(|s| s["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["B", "C"]);
-    // A claim makes a stream active (and leaves `plan ready`).
-    world.run(Some("agent-c"), &["plan", "claim", "C"], None, 0);
+    // A claim makes a stream active (and leaves `stream ready`).
+    world.run(Some("agent-c"), &["stream", "claim", "C"], None, 0);
     assert_eq!(world.stream("C")["state"], "active");
     assert_eq!(world.stream("C")["claimed_by"], "agent-c");
-    let ready = world.stdout(None, &["plan", "ready"], None, 0);
+    let ready = world.stdout(None, &["stream", "ready"], None, 0);
     assert!(
         ready.starts_with("# Ready streams · 1\n- B · 0/3 · current "),
         "{ready}"
@@ -239,15 +239,15 @@ fn states_follow_ticket_status_changes() {
 }
 
 #[test]
-fn every_validation_error_refuses_the_whole_plan() {
+fn every_validation_error_refuses_the_whole_input() {
     let world = World::new();
     let t = world.tickets(3);
     let good = format!("## A\n- {}\n", t[0]);
-    world.run(None, &["plan", "set"], Some(&good), 0);
+    world.run(None, &["stream", "set"], Some(&good), 0);
     world.run(None, &["task", &t[2], "delete"], None, 0);
     let idea = world.new_ticket("An idea");
     world.mv(&idea, "idea");
-    let before = world.plan();
+    let before = world.streams();
     let cases: Vec<(String, &str)> = vec![
         ("## A\n- TST-zzzz\n".to_string(), "unknown ticket TST-zzzz"),
         (format!("## A\n- {}\n", t[2]), "is deleted"),
@@ -278,20 +278,20 @@ fn every_validation_error_refuses_the_whole_plan() {
         ("## A b c\n".to_string(), "line 1"),
     ];
     for (input, needle) in cases {
-        let err = world.json(None, &["plan", "set"], Some(&input), 1);
+        let err = world.json(None, &["stream", "set"], Some(&input), 1);
         assert_eq!(error_code(&err), "invalid", "{input:?}: {err}");
         let message = err["error"]["message"].as_str().unwrap();
         assert!(message.contains(needle), "{input:?}: {message}");
         assert_eq!(
-            world.plan(),
+            world.streams(),
             before,
-            "plan changed by a refused set: {input:?}"
+            "streams changed by a refused set: {input:?}"
         );
     }
     // Several problems are reported together.
     let err = world.json(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some("## A after Q\n- TST-zzzz\n## A\n"),
         1,
     );
@@ -303,7 +303,7 @@ fn every_validation_error_refuses_the_whole_plan() {
 }
 
 #[test]
-fn warnings_save_the_plan_and_keep_the_exit_code() {
+fn warnings_save_the_streams_and_keep_the_exit_code() {
     let world = World::new();
     let t = world.tickets(6);
     world.mv(&t[0], "done");
@@ -328,12 +328,12 @@ fn warnings_save_the_plan_and_keep_the_exit_code() {
         None,
         0,
     );
-    let unplanned = world.new_ticket("Left out");
+    let left_out = world.new_ticket("Left out");
     let input = format!(
         "## A\n- {}\n- {}\n- {}\n- {}\n## B after A\n- {}\n## C\n- {}\n",
         t[0], t[1], t[2], t[5], t[3], t[4]
     );
-    let out = world.run(None, &["plan", "set"], Some(&input), 0);
+    let out = world.run(None, &["stream", "set"], Some(&input), 0);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(&format!(
@@ -362,21 +362,21 @@ fn warnings_save_the_plan_and_keep_the_exit_code() {
     );
     assert!(
         stderr.contains(&format!(
-            "warning: 1 todo ticket is in no stream (unplanned): {unplanned}"
+            "warning: 1 todo ticket is in no stream: {left_out}"
         )),
         "{stderr}"
     );
     // JSON: the warnings ride data.warnings; exit 0.
-    let json = world.json(None, &["plan", "set"], Some(&input), 0);
+    let json = world.json(None, &["stream", "set"], Some(&input), 0);
     assert_eq!(
         json["data"]["warnings"].as_array().unwrap().len(),
         5,
         "{json}"
     );
-    assert_eq!(json["data"]["unplanned"][0]["id"], unplanned.as_str());
+    assert_eq!(json["data"]["no_stream"][0]["id"], left_out.as_str());
     // A blocked-by from an EARLIER stream is no contradiction.
     let ok = format!("## B\n- {}\n## A after B\n- {}\n", t[3], t[1]);
-    let out = world.run(None, &["plan", "set"], Some(&ok), 0);
+    let out = world.run(None, &["stream", "set"], Some(&ok), 0);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         !stderr.contains(&format!("blocked by {}", t[3])),
@@ -385,70 +385,71 @@ fn warnings_save_the_plan_and_keep_the_exit_code() {
 }
 
 #[test]
-fn plan_output_round_trips_through_plan_set() {
+fn stream_output_round_trips_through_stream_set() {
     let world = World::new();
     let t = world.tickets(9);
-    world.run(None, &["plan", "set"], Some(&abcd(&t)), 0);
+    world.run(None, &["stream", "set"], Some(&abcd(&t)), 0);
     world.mv(&t[0], "done");
     world.run(Some("agent-x"), &["task", &t[1], "claim"], None, 0);
-    world.run(Some("agent-a"), &["plan", "claim", "A"], None, 0);
+    world.run(Some("agent-a"), &["stream", "claim", "A"], None, 0);
     world.run(
         None,
         &["task", &t[4], "link", "add", "blocked-by", &t[8]],
         None,
         0,
     );
-    let first = world.stdout(None, &["plan"], None, 0);
-    let first_json = world.plan();
-    world.run(None, &["plan", "set"], Some(&first), 0);
-    let second = world.stdout(None, &["plan"], None, 0);
+    let first = world.stdout(None, &["stream"], None, 0);
+    let first_json = world.streams();
+    world.run(None, &["stream", "set"], Some(&first), 0);
+    let second = world.stdout(None, &["stream"], None, 0);
     assert_eq!(first, second);
-    let mut second_json = world.plan();
+    let mut second_json = world.streams();
     // The claim stamp survives byte-for-byte too.
     assert_eq!(first_json, std::mem::take(&mut second_json));
 }
 
 #[test]
-fn claims_survive_plan_set_by_name() {
+fn claims_survive_stream_set_by_name() {
     let world = World::new();
     let t = world.tickets(3);
     world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n## B\n- {}\n", t[0], t[1])),
         0,
     );
-    world.run(Some("agent-a"), &["plan", "claim", "A"], None, 0);
-    world.run(Some("agent-b"), &["plan", "claim", "B"], None, 0);
+    world.run(Some("agent-a"), &["stream", "claim", "A"], None, 0);
+    world.run(Some("agent-b"), &["stream", "claim", "B"], None, 0);
     let stamp = world.stream("A")["claimed_at"].clone();
     // A survives (with other tickets), B goes, C is new.
     let out = world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## C\n- {}\n## A after C\n- {}\n", t[1], t[2])),
         0,
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains(
-            "note: dropped the claim of agent-b on stream B: the stream is no longer in the plan"
-        ),
+        stderr.contains("note: dropped the claim of agent-b on stream B: the stream is gone"),
         "{stderr}"
     );
     let a = world.stream("A");
     assert_eq!(a["claimed_by"], "agent-a");
     assert_eq!(a["claimed_at"], stamp);
     assert_eq!(world.stream("C")["claimed_by"], Value::Null);
-    // `plan clear` drops everything.
-    let cleared = world.stdout(None, &["plan", "clear"], None, 0);
-    assert_eq!(cleared, "plan clear · 2 streams removed\n");
-    assert_eq!(world.plan()["streams"], serde_json::json!([]));
+    // `stream clear` drops everything.
+    let cleared = world.stdout(None, &["stream", "clear"], None, 0);
+    assert_eq!(cleared, "stream clear · 2 streams removed\n");
+    assert_eq!(world.streams()["streams"], serde_json::json!([]));
     assert_eq!(
-        world.stdout(None, &["plan", "clear"], None, 0),
-        "plan clear · there was no plan\n"
+        world.stdout(None, &["stream", "clear"], None, 0),
+        "stream clear · there were no streams\n"
     );
-    let md = world.stdout(None, &["plan"], None, 0);
-    assert!(md.starts_with("# Plan · no streams"), "{md}");
+    let md = world.stdout(None, &["stream"], None, 0);
+    assert!(
+        md.starts_with("# Streams · none — write them with `ticket stream set`"),
+        "{md}"
+    );
 }
 
 #[test]
@@ -457,37 +458,37 @@ fn stream_claim_is_strict_and_release_compares_and_sets() {
     let t = world.tickets(1);
     world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n", t[0])),
         0,
     );
     // No actor at all: exit 1.
-    let err = world.json(None, &["plan", "claim", "A"], None, 1);
+    let err = world.json(None, &["stream", "claim", "A"], None, 1);
     assert!(err["error"]["message"]
         .as_str()
         .unwrap()
         .contains("no actor identity"));
     // Unknown stream: not_found.
-    let err = world.json(Some("agent-a"), &["plan", "claim", "Z"], None, 1);
+    let err = world.json(Some("agent-a"), &["stream", "claim", "Z"], None, 1);
     assert_eq!(error_code(&err), "not-found", "{err}");
-    world.run(Some("agent-a"), &["plan", "claim", "A"], None, 0);
+    world.run(Some("agent-a"), &["stream", "claim", "A"], None, 0);
     // The same actor cannot claim again (agents may share an actor).
-    let err = world.json(Some("agent-a"), &["plan", "claim", "A"], None, 1);
+    let err = world.json(Some("agent-a"), &["stream", "claim", "A"], None, 1);
     assert_eq!(error_code(&err), "conflict");
     assert_eq!(err["error"]["details"]["claimed_by"], "agent-a");
-    let err = world.json(Some("agent-b"), &["plan", "claim", "A"], None, 1);
+    let err = world.json(Some("agent-b"), &["stream", "claim", "A"], None, 1);
     assert_eq!(error_code(&err), "conflict");
     // Someone else's release is a conflict and changes nothing.
-    let err = world.json(Some("agent-b"), &["plan", "release", "A"], None, 1);
+    let err = world.json(Some("agent-b"), &["stream", "release", "A"], None, 1);
     assert_eq!(error_code(&err), "conflict");
     assert_eq!(world.stream("A")["claimed_by"], "agent-a");
-    let out = world.json(Some("agent-a"), &["plan", "release", "A"], None, 0);
+    let out = world.json(Some("agent-a"), &["stream", "release", "A"], None, 0);
     assert_eq!(out["data"]["released"], true);
     assert_eq!(world.stream("A")["claimed_by"], Value::Null);
     // Unclaimed: a no-op.
-    let md = world.stdout(Some("agent-b"), &["plan", "release", "A"], None, 0);
+    let md = world.stdout(Some("agent-b"), &["stream", "release", "A"], None, 0);
     assert!(
-        md.starts_with("plan release · stream A · not claimed (nothing to release)\n"),
+        md.starts_with("stream release · A · not claimed (nothing to release)\n"),
         "{md}"
     );
     // Stream claims never touch the tickets.
@@ -503,14 +504,14 @@ fn eight_processes_racing_one_stream_claim_have_exactly_one_winner() {
     let t = world.tickets(1);
     world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n", t[0])),
         0,
     );
     let children: Vec<_> = (0..8)
         .map(|n| {
             let mut cmd = world.cmd(Some(&format!("agent-{n}")));
-            cmd.args(["--json", "plan", "claim", "A"])
+            cmd.args(["--json", "stream", "claim", "A"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -540,7 +541,7 @@ fn eight_processes_racing_one_stream_claim_have_exactly_one_winner() {
 fn next_stream_answers_the_current_ticket_or_nothing() {
     let world = World::new();
     let t = world.tickets(9);
-    world.run(None, &["plan", "set"], Some(&abcd(&t)), 0);
+    world.run(None, &["stream", "set"], Some(&abcd(&t)), 0);
     // Waiting: names the streams it waits on.
     let out = world.json(None, &["next", "--stream", "B"], None, 0);
     assert_eq!(out["data"]["id"], Value::Null);
@@ -634,14 +635,14 @@ fn next_stream_answers_the_current_ticket_or_nothing() {
 
 /// TCK-sc5p: `next --stream` follows the shared readiness rule — an open
 /// blocking question and a blocker inherited from the parent stop the
-/// current ticket, and `plan` says so.
+/// current ticket, and `stream` says so.
 #[test]
 fn next_stream_stops_at_a_blocking_question_and_an_inherited_blocker() {
     let world = World::new();
     let t = world.tickets(2);
     world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n- {}\n", t[0], t[1])),
         0,
     );
@@ -664,9 +665,9 @@ fn next_stream_stops_at_a_blocking_question_and_an_inherited_blocker() {
             t[0]
         )
     );
-    let plan = world.stream("A");
+    let stream = world.stream("A");
     assert_eq!(
-        plan["tickets"][0]["blocking_questions"],
+        stream["tickets"][0]["blocking_questions"],
         serde_json::json!([qid])
     );
     world.run(
@@ -702,7 +703,7 @@ fn next_stream_stops_at_a_blocking_question_and_an_inherited_blocker() {
     let out = world.json(None, &["next", "--stream", "A"], None, 0);
     assert_eq!(out["data"]["reason"], "blocked", "{out}");
     assert_eq!(out["data"]["blocked_by"], serde_json::json!([blocker]));
-    let shown = world.stdout(None, &["plan"], None, 0);
+    let shown = world.stdout(None, &["stream"], None, 0);
     assert!(
         shown.contains(&format!(
             "- {} · todo · current · blocked by {blocker} (via {feature}) · no spec · Ticket 1",
@@ -725,8 +726,8 @@ fn next_stream_stops_at_a_blocking_question_and_an_inherited_blocker() {
 fn next_stream_claim_loop_walks_the_stream_in_order() {
     let world = World::new();
     let t = world.tickets(9);
-    world.run(None, &["plan", "set"], Some(&abcd(&t)), 0);
-    world.run(Some("impl-a"), &["plan", "claim", "A"], None, 0);
+    world.run(None, &["stream", "set"], Some(&abcd(&t)), 0);
+    world.run(Some("impl-a"), &["stream", "claim", "A"], None, 0);
     for expected in &t[0..3] {
         let out = world.json(
             Some("impl-a"),
@@ -764,7 +765,7 @@ fn soft_deleted_counts_as_closed_and_purge_removes_the_item() {
     let t = world.tickets(3);
     world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n- {}\n- {}\n", t[0], t[1], t[2])),
         0,
     );
@@ -774,13 +775,13 @@ fn soft_deleted_counts_as_closed_and_purge_removes_the_item() {
     assert_eq!(a["current"], t[1].as_str());
     assert_eq!(a["tickets"][0]["deleted"], true);
     assert_eq!(a["tickets"][0]["closed"], true);
-    let md = world.stdout(None, &["plan"], None, 0);
+    let md = world.stdout(None, &["stream"], None, 0);
     assert!(
         md.contains(&format!("- ~~{}~~ · deleted · Ticket 1\n", t[0])),
         "{md}"
     );
-    // Round trip: plan set drops it with a note.
-    let out = world.run(None, &["plan", "set"], Some(&md), 0);
+    // Round trip: `stream set` drops it with a note.
+    let out = world.run(None, &["stream", "set"], Some(&md), 0);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(&format!(
@@ -835,15 +836,15 @@ fn rows_carry_theme_release_parent_and_was() {
     drop(conn);
     let markdown = world.stdout(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n- {}\n", t[0], t[1])),
         0,
     );
     assert!(!markdown.contains("filter-bar"), "{markdown}");
     let facets =
         |row: &Value| serde_json::json!([row["theme"], row["release"], row["parent"], row["was"]]);
-    let plan = world.plan();
-    let rows = &plan["streams"][0]["tickets"];
+    let streams = world.streams();
+    let rows = &streams["streams"][0]["tickets"];
     assert_eq!(
         facets(&rows[0]),
         serde_json::json!(["filter-bar", 3, t[3], "TST-0091"])
@@ -853,18 +854,42 @@ fn rows_carry_theme_release_parent_and_was() {
         serde_json::json!([null, null, null, null])
     );
     assert!(rows[1].as_object().unwrap().contains_key("parent"));
-    let left: Vec<&Value> = plan["unplanned"].as_array().unwrap().iter().collect();
+    let left: Vec<&Value> = streams["no_stream"].as_array().unwrap().iter().collect();
     assert_eq!(left[0]["id"], t[2].as_str());
     assert_eq!(
         facets(left[0]),
         serde_json::json!(["filter-bar", 3, t[3], "TST-0093"])
     );
     assert_eq!(facets(left[1]), serde_json::json!([null, null, null, null]));
-    // A soft-deleted planned ticket keeps them.
+    // A soft-deleted ticket in a stream keeps them.
     world.run(None, &["task", &t[0], "delete"], None, 0);
-    let gone = &world.plan()["streams"][0]["tickets"][0];
+    let gone = &world.streams()["streams"][0]["tickets"][0];
     assert_eq!(gone["deleted"], true);
     assert_eq!(gone["theme"], "filter-bar");
+}
+
+/// TCK-01fd: `plan` is the agent's own word now — no alias is left, and the
+/// old spelling writes nothing.
+#[test]
+fn the_old_plan_command_is_a_usage_error() {
+    let world = World::new();
+    let t = world.tickets(2);
+    let text = format!("## A\n- {}\n", t[0]);
+    world.run(None, &["stream", "set"], Some(&text), 0);
+    let before = world.streams();
+    let other = format!("## B\n- {}\n", t[1]);
+    for (args, stdin) in [
+        (&["plan"][..], None),
+        (&["plan", "set"], Some(other.as_str())),
+        (&["plan", "ready"], None),
+        (&["plan", "claim", "A"], None),
+        (&["plan", "release", "A"], None),
+        (&["plan", "clear"], None),
+    ] {
+        let err = world.json(None, args, stdin, 1);
+        assert_eq!(error_code(&err), "usage", "{args:?}: {err}");
+        assert_eq!(world.streams(), before, "{args:?}");
+    }
 }
 
 #[test]
@@ -885,7 +910,7 @@ fn the_v16_to_v17_migration_keeps_existing_data() {
     drop(conn);
     world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n- {}\n", t[0], t[1])),
         0,
     );
@@ -898,7 +923,7 @@ fn racing_next_stream_claims_take_the_current_ticket_once() {
     let t = world.tickets(2);
     world.run(
         None,
-        &["plan", "set"],
+        &["stream", "set"],
         Some(&format!("## A\n- {}\n- {}\n", t[0], t[1])),
         0,
     );

@@ -188,8 +188,8 @@ pub enum Commands {
     /// user.name): a ticket someone else claims first is skipped for the
     /// next ready one, and only when every one is lost does it exit 1.
     ///
-    /// With --stream S the pick is the current ticket of plan stream S
-    /// (`ticket plan`): its first ticket that is not closed — never a later
+    /// With --stream S the pick is the current ticket of work stream S
+    /// (`ticket stream`): its first ticket that is not closed — never a later
     /// one. Exits 0 with an empty result and one explanatory line when the
     /// stream is done, waits on other streams, or its current ticket is
     /// blocked, waiting on a blocking question or assigned to someone else.
@@ -207,7 +207,7 @@ pub enum Commands {
         /// How long the claim holds without a heartbeat (30m, 4h, 2d)
         #[arg(long, value_name = "DUR", requires = "claim")]
         ttl: Option<String>,
-        /// Pick the current ticket of this plan stream instead of a column
+        /// Pick the current ticket of this stream instead of a column
         #[arg(long, value_name = "S", conflicts_with = "status")]
         stream: Option<String>,
     },
@@ -257,20 +257,21 @@ pub enum Commands {
         mark: bool,
     },
 
-    /// The parallel work plan: streams of tickets for several implementers
+    /// Work streams: tickets for several implementers to work in parallel
     ///
-    /// One plan per project, kept in the database only (not mirrored, not
-    /// in git): advisory sequencing that never changes a ticket, a link or
-    /// the board order, and can be rewritten at any time. A stream is a
-    /// name and an ordered list of tickets (the work sequence); `after`
-    /// orders streams (never a `blocks` link) — streams with no `after`
-    /// path between them run in parallel. Bare `plan` prints the plan with
-    /// each stream's state (done|active|ready|waiting), progress, current
-    /// ticket and claimant, then the unplanned todo tickets — in the format
-    /// `plan set` reads, so the output round-trips after edits.
-    Plan {
+    /// One set of streams per project, kept in the database only (not
+    /// mirrored, not in git): advisory sequencing that never changes a
+    /// ticket, a link or the board order, and can be rewritten at any
+    /// time. A stream is a name and an ordered list of tickets (the work
+    /// sequence); `after` orders streams (never a `blocks` link) — streams
+    /// with no `after` path between them run in parallel. Bare `stream`
+    /// prints them with each one's state (done|active|ready|waiting),
+    /// progress, current ticket and claimant, then the todo tickets in no
+    /// stream — in the format `stream set` reads, so the output
+    /// round-trips after edits.
+    Stream {
         #[command(subcommand)]
-        command: Option<PlanCommand>,
+        command: Option<StreamCommand>,
     },
 
     /// Full-text search across tickets (FTS5)
@@ -770,20 +771,20 @@ pub enum OrderCommand {
     Set,
 }
 
-/// `ticket plan …` subcommands (TCK-0138).
+/// `ticket stream …` subcommands (TCK-0138).
 #[derive(Debug, Subcommand)]
-pub enum PlanCommand {
-    /// Replace the whole plan from stdin (markdown)
+pub enum StreamCommand {
+    /// Replace all the streams from stdin (markdown)
     ///
     /// One `## <name>` heading per stream (`[A-Za-z0-9_-]+`), optionally
     /// `## <name> after <name>[, <name>…]`, then its tickets in work
     /// order, one `- <ID>` per line (anything after the ID is ignored).
     /// Other lines are ignored; a `# ` heading ends a stream. Refused
-    /// (exit 1, plan unchanged): an unknown or deleted ticket, an idea
+    /// (exit 1, nothing changed): an unknown or deleted ticket, an idea
     /// ticket, a ticket in two streams, an unknown `after` stream, a cycle,
-    /// a duplicate name, no stream at all (use `plan clear`). Warned,
+    /// a duplicate name, no stream at all (use `stream clear`). Warned,
     /// saved: a closed ticket (counts as done), a ticket blocked by one in
-    /// a later or parallel stream, todo tickets left unplanned. Claims of
+    /// a later or parallel stream, todo tickets in no stream. Claims of
     /// streams whose names survive are kept.
     Set,
     /// List the streams ready to start: every stream they come after is
@@ -807,7 +808,7 @@ pub enum PlanCommand {
         #[arg(value_name = "STREAM")]
         stream: String,
     },
-    /// Delete the plan (claims included)
+    /// Delete the streams (claims included)
     Clear,
 }
 

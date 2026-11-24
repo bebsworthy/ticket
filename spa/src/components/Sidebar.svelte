@@ -24,7 +24,7 @@
     board: "Board",
     list: "List",
     timeline: "Timeline",
-    plan: "Plan",
+    streams: "Streams",
     questions: "Questions",
     themes: "Themes",
   };
@@ -167,7 +167,7 @@
       {@render link("questions", code, `/${code}/q`)}
       <h2 class:sr={folded} id="nav-tickets">Tickets</h2>
       <div class="group" role="group" aria-labelledby="nav-tickets">
-        {#each ["board", "list", "timeline", "plan"] as const as view (view)}
+        {#each ["board", "list", "timeline", "streams"] as const as view (view)}
           {@render link(view, code, views.href(view, code))}
         {/each}
       </div>

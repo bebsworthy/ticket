@@ -17,7 +17,7 @@
 //!   TCK-9hkw's `GET /api/lookup`.
 //! - `similarity` — TCK-1qaa's typed queries, index routes and background
 //!   indexing.
-//! - `parity` (API/CLI parity), `plan` (the plan API), `serve` (server
+//! - `parity` (API/CLI parity), `streams` (the streams API), `serve` (server
 //!   lifecycle), `spa` (SPA asset serving), `guard` (TCK-s46e: the `Host`
 //!   and `Origin` checks in front of every route), `unread` (TCK-s15v: a
 //!   request body no one read, behind its answer).
@@ -32,9 +32,9 @@ mod guard;
 mod inbox;
 mod lookup;
 mod parity;
-mod plan;
 mod serve;
 mod similarity;
 mod spa;
 mod sse;
+mod streams;
 mod unread;

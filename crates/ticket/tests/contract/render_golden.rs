@@ -1278,64 +1278,64 @@ fn question_block_with_actors_is_pinned() {
     check_or_bless("question-block-actor.md", &rendered);
 }
 
-// --- TCK-0138: the plan (MD_FMT_VERSION 9) ----------------------------------------
+// --- TCK-0138: the work streams (MD_FMT_VERSION 9) ----------------------------------------
 
-/// `ticket plan` over the fixture: a ready stream (with the legacy alias
+/// `ticket stream` over the fixture: a ready stream (with the legacy alias
 /// TCK-0042 stored as its canonical hash id), an active stream holding a
 /// closed and a since-soft-deleted ticket, and a claimed stream; then
-/// `plan ready`. With no plan, the unplanned todo list alone.
+/// `stream ready`. With no streams, the list of todo tickets in none alone.
 #[test]
-fn plan_renders_are_pinned() {
+fn stream_renders_are_pinned() {
     let fx = Fixture::new();
     let resolved = fx.resolved();
     let r = |text: &str| fx.ids.real(text);
-    let empty = ticket::plan::plan_show_with(&resolved).expect("plan");
-    check_or_bless("plan-empty.md", &empty.markdown);
+    let empty = ticket::streams::stream_show_with(&resolved).expect("streams");
+    check_or_bless("streams-empty.md", &empty.markdown);
     let input = r(
         "## core\n- TCK-0001 scaffold\n- TCK-0042 legacy id\n\n## cli after core\n- TCK-0002\n- TCK-0004\n\n## storage after core\n- TCK-0003\n- TCK-0005\n",
     );
-    let set = ticket::plan::plan_set_with(&resolved, &input).expect("plan set");
+    let set = ticket::streams::stream_set_with(&resolved, &input).expect("stream set");
     assert_eq!(
         set.advisories,
         vec![r(
             "warning: TCK-0004 is done — kept in stream cli; it counts as done"
         )]
     );
-    // The alias resolved: the plan stores the canonical id.
-    let rows = resolved.store.plan_streams().unwrap();
+    // The alias resolved: the stream stores the canonical id.
+    let rows = resolved.store.streams().unwrap();
     assert_eq!(rows[0].tickets, vec![fx.id(1), fx.id(6)]);
     assert_eq!(rows[1].after, vec!["core".to_string()]);
-    // A ticket soft-deleted since the plan was set (bypassing validation,
+    // A ticket soft-deleted since the streams were set (bypassing validation,
     // as a later delete would), and a stream claim at a fixed stamp.
-    let mut specs: Vec<ticket::store::PlanStreamSpec> = rows
+    let mut specs: Vec<ticket::store::StreamSpec> = rows
         .iter()
-        .map(|row| ticket::store::PlanStreamSpec {
+        .map(|row| ticket::store::StreamSpec {
             name: row.name.clone(),
             after: row.after.clone(),
             tickets: row.tickets.clone(),
         })
         .collect();
     specs[1].tickets.push(fx.id(7));
-    resolved.store.plan_replace(&specs).unwrap();
+    resolved.store.streams_replace(&specs).unwrap();
     resolved
         .store
-        .plan_claim_stream("storage", "agent-storage", "2026-08-24T12:00:00Z")
+        .stream_claim("storage", "agent-storage", "2026-08-24T12:00:00Z")
         .unwrap();
-    let shown = ticket::plan::plan_show_with(&resolved).expect("plan");
-    check_or_bless("plan-show.md", &shown.markdown);
-    // The render round-trips: parsing it gives back the stored plan.
-    let parsed = ticket::plan::parse_plan(&shown.markdown).unwrap();
+    let shown = ticket::streams::stream_show_with(&resolved).expect("streams");
+    check_or_bless("streams-show.md", &shown.markdown);
+    // The render round-trips: parsing it gives back the stored streams.
+    let parsed = ticket::streams::parse_streams(&shown.markdown).unwrap();
     let names: Vec<&str> = parsed.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["core", "cli", "storage"]);
     assert_eq!(parsed[1].items.len(), 3);
-    let ready = ticket::plan::plan_ready_with(&resolved).expect("ready");
-    check_or_bless("plan-ready.md", &ready.markdown);
+    let ready = ticket::streams::stream_ready_with(&resolved).expect("ready");
+    check_or_bless("streams-ready.md", &ready.markdown);
 }
 
 // --- TCK-sc5p: ready (MD_FMT_VERSION 22) ------------------------------------------
 
 /// `ticket ready`, its `--explain` form, the same column with nothing
-/// ready, and the plan's item lines: a blocked ticket, an inherited
+/// ready, and the streams' item lines: a blocked ticket, an inherited
 /// blocker, an open blocking question and an assignee.
 #[test]
 fn ready_renders_are_pinned() {
@@ -1374,10 +1374,10 @@ fn ready_renders_are_pinned() {
         .update_ticket(&fx.id(6), &held)
         .expect("hold");
     check_or_bless("ready-explain.md", &ready(true));
-    let plan = fx.ids.real("## core\n- TCK-0001\n- TCK-0006\n- TCK-0005\n");
-    ticket::plan::plan_set_with(&resolved, &plan).expect("plan set");
-    let shown = ticket::plan::plan_show_with(&resolved).expect("plan");
-    check_or_bless("plan-not-ready.md", &shown.markdown);
+    let text = fx.ids.real("## core\n- TCK-0001\n- TCK-0006\n- TCK-0005\n");
+    ticket::streams::stream_set_with(&resolved, &text).expect("stream set");
+    let shown = ticket::streams::stream_show_with(&resolved).expect("streams");
+    check_or_bless("streams-not-ready.md", &shown.markdown);
     // Nothing ready.
     let held = ticket::store::TicketPatch {
         assignee: Some(Some("Ada".into())),
@@ -1390,7 +1390,7 @@ fn ready_renders_are_pinned() {
     check_or_bless("ready-none.md", &ready(true));
 }
 
-/// TCK-6whs: `ready` and the plan with a running lease (TCK-0001) and an
+/// TCK-6whs: `ready` and the streams with a running lease (TCK-0001) and an
 /// expired one (TCK-0006).
 #[test]
 fn lease_renders_are_pinned() {
@@ -1425,10 +1425,10 @@ fn lease_renders_are_pinned() {
         ready(ticket::model::TicketStatus::Doing)
     );
     check_or_bless("ready-leases.md", &both);
-    let plan = fx.ids.real("## core\n- TCK-0006\n- TCK-0001\n");
-    ticket::plan::plan_set_with(&resolved, &plan).expect("plan set");
-    let shown = ticket::plan::plan_show_with(&resolved).expect("plan");
-    check_or_bless("plan-leases.md", &shown.markdown);
+    let text = fx.ids.real("## core\n- TCK-0006\n- TCK-0001\n");
+    ticket::streams::stream_set_with(&resolved, &text).expect("stream set");
+    let shown = ticket::streams::stream_show_with(&resolved).expect("streams");
+    check_or_bless("streams-leases.md", &shown.markdown);
 }
 
 // --- the root help / visible CLI tree (TCK-47ms) -------------------------------------------

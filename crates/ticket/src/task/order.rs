@@ -265,9 +265,9 @@ pub fn cmd_next(
 ) -> Result<Output, TicketError> {
     let ttl = crate::lease::asked_ttl(ttl)?;
     if let Some(stream) = stream {
-        // TCK-0138: the current ticket of a plan stream.
+        // TCK-0138: the current ticket of a work stream.
         let mut resolved = resolve(ctx)?;
-        return crate::plan::next_stream_with(&mut resolved, stream, brief, claim, ttl);
+        return crate::streams::next_stream_with(&mut resolved, stream, brief, claim, ttl);
     }
     let status = open_status(status)?;
     let mut resolved = resolve(ctx)?;

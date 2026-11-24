@@ -1,19 +1,19 @@
-//! The parallel work plan (TCK-0138, SPEC §4.7): `ticket plan …` and
+//! Work streams (TCK-0138, SPEC §4.7): `ticket stream …` and
 //! `ticket next --stream <S>`.
 //!
-//! One plan per project, a disposable, reworkable object modelled on CI
-//! jobs with `needs:`. A plan has **streams**; a stream is a name, an
-//! ordered list of tickets (the work sequence) and a set of `after`
-//! streams. Streams with no `after` path between them run in parallel.
+//! One set of streams per project, disposable and reworkable, modelled on
+//! CI jobs with `needs:`. A **stream** is a name, an ordered list of
+//! tickets (the work sequence) and a set of `after` streams. Streams with
+//! no `after` path between them run in parallel.
 //!
-//! The plan is advisory sequencing, never a fact about the tickets: it
-//! lives in the database only (no mirror, not in git — other clones do not
-//! see it, worktrees share it through the TCK-0104 redirect), it never
-//! moves a ticket, never rejects a move, and never creates, removes or
-//! reads as a `blocks` link, a rank or a board position. Every state below
-//! is computed on read from the tickets' current status:
+//! Streams are advisory sequencing, never a fact about the tickets: they
+//! live in the database only (no mirror, not in git — other clones do not
+//! see them, worktrees share them through the TCK-0104 redirect), never
+//! move a ticket, never reject a move, and never create, remove or read
+//! as a `blocks` link, a rank or a board position. Every state below is
+//! computed on read from the tickets' current status:
 //!
-//! - a ticket is **closed** for the plan when its status is `done` or
+//! - a ticket is **closed** for its stream when its status is `done` or
 //!   `canceled`, or it is soft-deleted (so a stream can finish); a purged
 //!   ticket's item is gone (the `plan_items` FK cascade);
 //! - a stream is `done` when every ticket is closed; `active` when one of
@@ -24,9 +24,9 @@
 //!
 //! Input and output share one markdown format (`## <name> [after <name>,
 //! …]` headings, `- <ID>` items, anything after the ID ignored), so
-//! `ticket plan` output round-trips through `ticket plan set` after edits:
+//! `ticket stream` output round-trips through `ticket stream set` after edits:
 //! the state lines are plain text the parser ignores, a level-1 heading
-//! (`# Unplanned todo`) closes the last stream, and a soft-deleted item is
+//! (`# Todo in no stream`) closes the last stream, and a soft-deleted item is
 //! printed struck through (`~~ID~~`), which still parses.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -41,8 +41,7 @@ use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::server::events;
 use crate::store::{
-    ClaimMode, ClaimRequest, NotReadyReasons, PlanStreamRow, PlanStreamSpec, TicketFilter,
-    TicketOrder,
+    ClaimMode, ClaimRequest, NotReadyReasons, StreamRow, StreamSpec, TicketFilter, TicketOrder,
 };
 
 // --- parsing -------------------------------------------------------------------
@@ -77,14 +76,14 @@ fn syntax_error(line: usize, message: String) -> TicketError {
         .with_details(json!({ "line": line }))
 }
 
-/// Parse the `plan set` input (SPEC §4.7): `## <name>` headings with an
+/// Parse the `stream set` input (SPEC §4.7): `## <name>` headings with an
 /// optional ` after <name>[, <name>…]`, `- <ID>` items (a `*` bullet or
 /// `N.` numbering also works; a `~~ID~~` strike-through parses as the ID;
 /// anything after the ID is ignored). A level-1 heading closes the
 /// current stream; blank lines, other text, and items outside a stream are
 /// ignored. Syntax only — names, ids and ordering are judged by
-/// [`plan_set_with`]'s validation.
-pub fn parse_plan(input: &str) -> Result<Vec<ParsedStream>, TicketError> {
+/// [`stream_set_with`]'s validation.
+pub fn parse_streams(input: &str) -> Result<Vec<ParsedStream>, TicketError> {
     let mut streams: Vec<ParsedStream> = Vec::new();
     let mut open = false;
     for (index, raw) in input.lines().enumerate() {
@@ -98,7 +97,7 @@ pub fn parse_plan(input: &str) -> Result<Vec<ParsedStream>, TicketError> {
             }
         }
         if line == "#" || line.starts_with("# ") {
-            // A level-1 heading (`# Unplanned todo`) ends the stream.
+            // A level-1 heading (`# Todo in no stream`) ends the stream.
             open = false;
             continue;
         }
@@ -220,7 +219,7 @@ impl StreamState {
 
 /// What the web UI's shared filters match on, JSON only (TCK-rxzg).
 #[derive(Debug, Clone, Default)]
-pub struct PlanFacets {
+pub struct TicketFacets {
     pub theme: Option<String>,
     pub release: Option<i64>,
     pub parent: Option<String>,
@@ -228,9 +227,9 @@ pub struct PlanFacets {
     pub was: Option<String>,
 }
 
-impl PlanFacets {
-    fn of(ticket: &Ticket, parents: &HashMap<String, String>) -> PlanFacets {
-        PlanFacets {
+impl TicketFacets {
+    fn of(ticket: &Ticket, parents: &HashMap<String, String>) -> TicketFacets {
+        TicketFacets {
             theme: ticket.theme.clone(),
             release: ticket.release,
             parent: parents.get(&ticket.id).cloned(),
@@ -241,17 +240,17 @@ impl PlanFacets {
 
 /// One open `todo` ticket in no stream.
 #[derive(Debug, Clone)]
-pub struct UnplannedTicket {
+pub struct NoStreamTicket {
     pub id: String,
     pub title: String,
     /// Its spec is blank (TCK-ma7j).
     pub no_spec: bool,
-    pub facets: PlanFacets,
+    pub facets: TicketFacets,
 }
 
-/// One planned ticket as the plan sees it.
+/// One ticket as its stream sees it.
 #[derive(Debug, Clone)]
-pub struct PlanTicket {
+pub struct StreamTicket {
     pub id: String,
     pub title: String,
     pub status: String,
@@ -264,11 +263,11 @@ pub struct PlanTicket {
     pub reasons: NotReadyReasons,
     /// In `todo` with a blank spec (TCK-ma7j).
     pub no_spec: bool,
-    pub facets: PlanFacets,
+    pub facets: TicketFacets,
 }
 
-impl PlanTicket {
-    /// Closed for the plan: done, canceled, or soft-deleted.
+impl StreamTicket {
+    /// Closed for its stream: done, canceled, or soft-deleted.
     pub fn closed(&self) -> bool {
         self.deleted || TicketStatus::parse(&self.status).is_some_and(TicketStatus::is_closed)
     }
@@ -279,7 +278,7 @@ impl PlanTicket {
 pub struct StreamView {
     pub name: String,
     pub after: Vec<String>,
-    pub tickets: Vec<PlanTicket>,
+    pub tickets: Vec<StreamTicket>,
     pub state: StreamState,
     /// The streams this one (transitively) comes after that are not done.
     pub waiting_on: Vec<String>,
@@ -295,7 +294,7 @@ impl StreamView {
     }
 
     /// The first ticket that is not closed.
-    pub fn current(&self) -> Option<&PlanTicket> {
+    pub fn current(&self) -> Option<&StreamTicket> {
         self.tickets.iter().find(|t| !t.closed())
     }
 
@@ -354,16 +353,16 @@ impl StreamView {
     }
 }
 
-/// The whole plan, computed.
+/// All the streams, computed.
 #[derive(Debug, Clone, Default)]
-pub struct PlanView {
+pub struct StreamsView {
     pub streams: Vec<StreamView>,
     /// Open `todo` tickets in no stream, board order.
-    pub unplanned: Vec<UnplannedTicket>,
+    pub no_stream: Vec<NoStreamTicket>,
 }
 
-impl PlanView {
-    /// Stream names per topological layer, plan order inside a layer.
+impl StreamsView {
+    /// Stream names per topological layer, in their order inside a layer.
     pub fn waves(&self) -> Vec<Vec<String>> {
         let depth = self
             .streams
@@ -388,7 +387,7 @@ impl PlanView {
         json!({
             "streams": self.streams.iter().map(StreamView::json).collect::<Vec<_>>(),
             "waves": self.waves(),
-            "unplanned": self.unplanned.iter().map(|t| json!({
+            "no_stream": self.no_stream.iter().map(|t| json!({
                 "id": t.id,
                 "title": t.title,
                 "no_spec": t.no_spec,
@@ -400,20 +399,19 @@ impl PlanView {
         })
     }
 
-    /// The `ticket plan` markdown: the input format plus state lines.
+    /// The `ticket stream` markdown: the input format plus state lines.
     pub fn markdown(&self) -> String {
         let mut out = String::new();
         if self.streams.is_empty() {
             out.push_str(
-                "# Plan · no streams — write one with `ticket plan set` (markdown on stdin)\n",
+                "# Streams · none — write them with `ticket stream set` (markdown on stdin)\n",
             );
         } else {
             let count =
                 |state: StreamState| self.streams.iter().filter(|s| s.state == state).count();
             out.push_str(&format!(
-                "# Plan · {} stream{}: {} done · {} active · {} ready · {} waiting\n",
+                "# Streams · {}: {} done · {} active · {} ready · {} waiting\n",
                 self.streams.len(),
-                if self.streams.len() == 1 { "" } else { "s" },
                 count(StreamState::Done),
                 count(StreamState::Active),
                 count(StreamState::Ready),
@@ -432,9 +430,9 @@ impl PlanView {
                 }
             }
         }
-        if !self.unplanned.is_empty() {
-            out.push_str("\n# Unplanned todo\n");
-            for ticket in &self.unplanned {
+        if !self.no_stream.is_empty() {
+            out.push_str("\n# Todo in no stream\n");
+            for ticket in &self.no_stream {
                 let flag = if ticket.no_spec { " · no spec" } else { "" };
                 out.push_str(&format!("- {}{flag} · {}\n", ticket.id, ticket.title));
             }
@@ -446,7 +444,7 @@ impl PlanView {
 /// `- <ID> · <status>[ · current][ · assignee: X[ (lease expired)]][ · blocked by A, B]
 /// [ · waiting on blocking question Q][ · no spec] · <title>`
 /// (a soft-deleted ticket: `- ~~<ID>~~ · deleted · <title>`).
-fn item_line(ticket: &PlanTicket, current: bool) -> String {
+fn item_line(ticket: &StreamTicket, current: bool) -> String {
     if ticket.deleted {
         return format!("- ~~{}~~ · deleted · {}", ticket.id, ticket.title);
     }
@@ -538,26 +536,26 @@ fn layers(rows: &[(String, Vec<String>)]) -> HashMap<String, usize> {
     memo
 }
 
-/// Compute the plan view from the stored plan and the tickets' current
+/// Compute the streams from the stored rows and the tickets' current
 /// state.
-pub fn plan_view(resolved: &ResolvedProject) -> Result<PlanView, TicketError> {
-    let rows = resolved.store.plan_streams()?;
+pub fn streams_view(resolved: &ResolvedProject) -> Result<StreamsView, TicketError> {
+    let rows = resolved.store.streams()?;
     view_of(resolved, &rows)
 }
 
-fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanView, TicketError> {
+fn view_of(resolved: &ResolvedProject, rows: &[StreamRow]) -> Result<StreamsView, TicketError> {
     let parents = resolved.store.parents_by_child()?;
     let mut not_ready = resolved.store.not_ready()?;
-    let mut planned: HashSet<String> = HashSet::new();
+    let mut placed: HashSet<String> = HashSet::new();
     let mut streams: Vec<StreamView> = Vec::with_capacity(rows.len());
     for row in rows {
         let mut tickets = Vec::with_capacity(row.tickets.len());
         for id in &row.tickets {
-            planned.insert(id.clone());
+            placed.insert(id.clone());
             let Some(ticket) = resolved.store.get_ticket(id)? else {
                 continue; // purged mid-read: the cascade drops the item
             };
-            tickets.push(PlanTicket {
+            tickets.push(StreamTicket {
                 id: ticket.id.clone(),
                 title: ticket.title.clone(),
                 status: ticket.status.clone(),
@@ -566,7 +564,7 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
                 lease_expired: ticket.lease.as_ref().is_some_and(|lease| lease.expired()),
                 no_spec: ticket.todo_without_spec(),
                 reasons: not_ready.remove(id).unwrap_or_default(),
-                facets: PlanFacets::of(&ticket, &parents),
+                facets: TicketFacets::of(&ticket, &parents),
             });
         }
         streams.push(StreamView {
@@ -588,7 +586,7 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
     let layers = layers(&shape);
     let done: HashSet<String> = streams
         .iter()
-        .filter(|s| s.tickets.iter().all(PlanTicket::closed))
+        .filter(|s| s.tickets.iter().all(StreamTicket::closed))
         .map(|s| s.name.clone())
         .collect();
     let order: Vec<String> = streams.iter().map(|s| s.name.clone()).collect();
@@ -615,7 +613,7 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
             StreamState::Waiting
         };
     }
-    let unplanned = resolved
+    let no_stream = resolved
         .store
         .list_tickets(&TicketFilter {
             statuses: vec![TicketStatus::Todo.as_str().to_string()],
@@ -623,15 +621,15 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
             ..TicketFilter::default()
         })?
         .into_iter()
-        .filter(|ticket| !planned.contains(&ticket.id))
-        .map(|ticket| UnplannedTicket {
+        .filter(|ticket| !placed.contains(&ticket.id))
+        .map(|ticket| NoStreamTicket {
             no_spec: ticket.todo_without_spec(),
-            facets: PlanFacets::of(&ticket, &parents),
+            facets: TicketFacets::of(&ticket, &parents),
             id: ticket.id,
             title: ticket.title,
         })
         .collect();
-    Ok(PlanView { streams, unplanned })
+    Ok(StreamsView { streams, no_stream })
 }
 
 // --- commands ------------------------------------------------------------------
@@ -641,42 +639,42 @@ fn read_stdin() -> Result<String, TicketError> {
     std::io::stdin().read_to_string(&mut buf).map_err(|err| {
         TicketError::new(
             ErrorKind::Io,
-            format!("cannot read the plan from stdin: {err}"),
+            format!("cannot read the streams from stdin: {err}"),
         )
     })?;
     Ok(buf)
 }
 
-/// `ticket plan` (env wrapper).
-pub fn cmd_plan_show(ctx: &CliContext) -> Result<Output, TicketError> {
+/// `ticket stream` (env wrapper).
+pub fn cmd_stream_show(ctx: &CliContext) -> Result<Output, TicketError> {
     let resolved = resolve(ctx)?;
-    plan_show_with(&resolved)
+    stream_show_with(&resolved)
 }
 
-/// The plan in its input format with per-stream state, progress, current
-/// ticket and claimant; then the unplanned todo tickets.
-pub fn plan_show_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
-    let view = plan_view(resolved)?;
+/// The streams in their input format with each one's state, progress,
+/// current ticket and claimant; then the todo tickets in no stream.
+pub fn stream_show_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
+    let view = streams_view(resolved)?;
     Ok(Output::new(view.markdown(), view.json()))
 }
 
-/// `ticket plan set` (env wrapper): the plan on stdin.
-pub fn cmd_plan_set(ctx: &CliContext) -> Result<Output, TicketError> {
+/// `ticket stream set` (env wrapper): the streams on stdin.
+pub fn cmd_stream_set(ctx: &CliContext) -> Result<Output, TicketError> {
     let input = read_stdin()?;
     let resolved = resolve(ctx)?;
-    plan_set_with(&resolved, &input)
+    stream_set_with(&resolved, &input)
 }
 
-/// The result of validating a parsed plan.
+/// The result of validating the parsed streams.
 struct Checked {
-    specs: Vec<PlanStreamSpec>,
+    specs: Vec<StreamSpec>,
     warnings: Vec<String>,
     notes: Vec<String>,
     dropped: Vec<String>,
 }
 
 /// Validate `streams` against the project (SPEC §4.7 "Validation"):
-/// every problem is collected, and any one refuses the whole plan.
+/// every problem is collected, and any one refuses the whole input.
 fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Checked, TicketError> {
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -685,8 +683,8 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
     if streams.is_empty() {
         return Err(TicketError::new(
             ErrorKind::Invalid,
-            "plan not saved — the input names no stream (`## <name>` headings with `- <ID>` \
-             items); to delete the plan use `ticket plan clear`",
+            "streams not saved — the input names no stream (`## <name>` headings with `- <ID>` \
+             items); to delete the streams use `ticket stream clear`",
         ));
     }
     // Names: unique; `after` known and acyclic.
@@ -715,16 +713,16 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
             cycle.join(" → ")
         ));
     }
-    // Tickets: known, live (or already planned and since soft-deleted),
-    // plannable, in one stream only.
+    // Tickets: known, live (or already in a stream and since soft-deleted),
+    // not an idea, in one stream only.
     let previously: HashSet<String> = resolved
         .store
-        .plan_streams()?
+        .streams()?
         .into_iter()
         .flat_map(|row| row.tickets)
         .collect();
     let mut placed: HashMap<String, (String, usize)> = HashMap::new();
-    let mut specs: Vec<PlanStreamSpec> = Vec::with_capacity(streams.len());
+    let mut specs: Vec<StreamSpec> = Vec::with_capacity(streams.len());
     for stream in streams {
         let mut tickets = Vec::with_capacity(stream.items.len());
         for item in &stream.items {
@@ -766,8 +764,8 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
                 )),
                 Some(TicketStatus::Idea) => {
                     errors.push(format!(
-                        "line {}: {id} is an idea — only backlog, todo and doing tickets are \
-                         plannable (`ticket task {id} move backlog` first)",
+                        "line {}: {id} is an idea — only backlog, todo and doing tickets can \
+                         be in a stream (`ticket task {id} move backlog` first)",
                         item.line
                     ));
                     continue;
@@ -776,7 +774,7 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
             }
             tickets.push(id);
         }
-        specs.push(PlanStreamSpec {
+        specs.push(StreamSpec {
             name: stream.name.clone(),
             after: stream.after.clone(),
             tickets,
@@ -784,7 +782,7 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
     }
     if !errors.is_empty() {
         let message = format!(
-            "plan not saved — {} problem{}:\n  {}",
+            "streams not saved — {} problem{}:\n  {}",
             errors.len(),
             if errors.len() == 1 { "" } else { "s" },
             errors.join("\n  ")
@@ -793,7 +791,7 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
             TicketError::new(ErrorKind::Invalid, message).with_details(json!({ "errors": errors }))
         );
     }
-    // Warnings: the plan contradicts a `blocks` dependency.
+    // Warnings: the streams contradict a `blocks` dependency.
     let shape: Vec<(String, Vec<String>)> = specs
         .iter()
         .map(|spec| (spec.name.clone(), spec.after.clone()))
@@ -832,16 +830,16 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
                 };
                 if let Some(relation) = relation {
                     warnings.push(format!(
-                        "warning: {id} (stream {}) is blocked by {blocker}, {relation} — the plan \
-                         contradicts the dependency",
+                        "warning: {id} (stream {}) is blocked by {blocker}, {relation} — the streams \
+                         contradict the dependency",
                         spec.name
                     ));
                 }
             }
         }
     }
-    let planned: HashSet<&str> = position.keys().copied().collect();
-    let unplanned: Vec<String> = resolved
+    let placed: HashSet<&str> = position.keys().copied().collect();
+    let no_stream: Vec<String> = resolved
         .store
         .list_tickets(&TicketFilter {
             statuses: vec![TicketStatus::Todo.as_str().to_string()],
@@ -850,14 +848,14 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
         })?
         .into_iter()
         .map(|ticket| ticket.id)
-        .filter(|id| !planned.contains(id.as_str()))
+        .filter(|id| !placed.contains(id.as_str()))
         .collect();
-    if !unplanned.is_empty() {
+    if !no_stream.is_empty() {
         warnings.push(format!(
-            "warning: {} todo ticket{} in no stream (unplanned): {}",
-            unplanned.len(),
-            if unplanned.len() == 1 { " is" } else { "s are" },
-            unplanned.join(", ")
+            "warning: {} todo ticket{} in no stream: {}",
+            no_stream.len(),
+            if no_stream.len() == 1 { " is" } else { "s are" },
+            no_stream.join(", ")
         ));
     }
     Ok(Checked {
@@ -919,27 +917,27 @@ fn find_cycle(streams: &[ParsedStream]) -> Option<Vec<String>> {
     None
 }
 
-/// Replace the plan from `input` (validation → one transaction). Claims
+/// Replace the streams from `input` (validation → one transaction). Claims
 /// of streams whose names survive are kept. Prints a summary line and the
-/// new plan; warnings (closed tickets, contradicted dependencies,
-/// unplanned todo tickets) ride stderr / `data.warnings` without changing
+/// new streams; warnings (closed tickets, contradicted dependencies,
+/// todo tickets in no stream) ride stderr / `data.warnings` without changing
 /// the exit code.
-pub fn plan_set_with(resolved: &ResolvedProject, input: &str) -> Result<Output, TicketError> {
-    let streams = parse_plan(input)?;
+pub fn stream_set_with(resolved: &ResolvedProject, input: &str) -> Result<Output, TicketError> {
+    let streams = parse_streams(input)?;
     let checked = validate(resolved, &streams)?;
-    let dropped_claims = resolved.store.plan_replace(&checked.specs)?;
-    events::emit(resolved, events::Change::plan());
+    let dropped_claims = resolved.store.streams_replace(&checked.specs)?;
+    events::emit(resolved, events::Change::stream());
     let mut notes = checked.notes;
     for claim in &dropped_claims {
         notes.push(format!(
-            "dropped the claim of {} on stream {}: the stream is no longer in the plan",
+            "dropped the claim of {} on stream {}: the stream is gone",
             claim.claimed_by, claim.stream
         ));
     }
-    let view = plan_view(resolved)?;
+    let view = streams_view(resolved)?;
     let tickets: usize = checked.specs.iter().map(|s| s.tickets.len()).sum();
     let summary = format!(
-        "plan set · {} stream{} · {} ticket{}",
+        "stream set · {} stream{} · {} ticket{}",
         checked.specs.len(),
         if checked.specs.len() == 1 { "" } else { "s" },
         tickets,
@@ -961,15 +959,15 @@ pub fn plan_set_with(resolved: &ResolvedProject, input: &str) -> Result<Output, 
     Ok(out)
 }
 
-/// `ticket plan ready` (env wrapper).
-pub fn cmd_plan_ready(ctx: &CliContext) -> Result<Output, TicketError> {
+/// `ticket stream ready` (env wrapper).
+pub fn cmd_stream_ready(ctx: &CliContext) -> Result<Output, TicketError> {
     let resolved = resolve(ctx)?;
-    plan_ready_with(&resolved)
+    stream_ready_with(&resolved)
 }
 
-/// The streams in `ready` state (unclaimed first, then plan order).
-pub fn plan_ready_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
-    let view = plan_view(resolved)?;
+/// The streams in `ready` state (unclaimed first, then in their order).
+pub fn stream_ready_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
+    let view = streams_view(resolved)?;
     let mut ready: Vec<&StreamView> = view
         .streams
         .iter()
@@ -979,12 +977,12 @@ pub fn plan_ready_with(resolved: &ResolvedProject) -> Result<Output, TicketError
     let data = json!({ "ready": ready.iter().map(|s| s.json()).collect::<Vec<_>>() });
     if ready.is_empty() {
         let line = if view.streams.is_empty() {
-            "plan ready: none — there is no plan (`ticket plan set`)".to_string()
+            "stream ready: none — there are no streams (`ticket stream set`)".to_string()
         } else {
             let count =
                 |state: StreamState| view.streams.iter().filter(|s| s.state == state).count();
             format!(
-                "plan ready: none — {} active · {} waiting · {} done",
+                "stream ready: none — {} active · {} waiting · {} done",
                 count(StreamState::Active),
                 count(StreamState::Waiting),
                 count(StreamState::Done)
@@ -1012,45 +1010,48 @@ pub fn plan_ready_with(resolved: &ResolvedProject) -> Result<Output, TicketError
     Ok(Output::new(out.trim_end().to_string(), data))
 }
 
-/// `ticket plan claim <stream>` (env wrapper).
-pub fn cmd_plan_claim(stream: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+/// `ticket stream claim <stream>` (env wrapper).
+pub fn cmd_stream_claim(stream: &str, ctx: &CliContext) -> Result<Output, TicketError> {
     let resolved = resolve(ctx)?;
-    plan_claim_with(&resolved, stream)
+    stream_claim_with(&resolved, stream)
 }
 
 /// Claim a stream for the current actor (strict: a claimed stream —
 /// by anyone, you included — is a Conflict, exit 1).
-pub fn plan_claim_with(resolved: &ResolvedProject, stream: &str) -> Result<Output, TicketError> {
+pub fn stream_claim_with(resolved: &ResolvedProject, stream: &str) -> Result<Output, TicketError> {
     let actor = crate::actor::require(resolved)?;
     resolved
         .store
-        .plan_claim_stream(stream, &actor, &crate::clock::now_utc())?;
-    events::emit(resolved, events::Change::plan());
+        .stream_claim(stream, &actor, &crate::clock::now_utc())?;
+    events::emit(resolved, events::Change::stream());
     stream_output(
         resolved,
         stream,
-        format!("plan claim · stream {stream} · claimed by {actor}"),
+        format!("stream claim · {stream} · claimed by {actor}"),
     )
 }
 
-/// `ticket plan release <stream>` (env wrapper).
-pub fn cmd_plan_release(stream: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+/// `ticket stream release <stream>` (env wrapper).
+pub fn cmd_stream_release(stream: &str, ctx: &CliContext) -> Result<Output, TicketError> {
     let resolved = resolve(ctx)?;
-    plan_release_with(&resolved, stream)
+    stream_release_with(&resolved, stream)
 }
 
 /// Release your claim on a stream (compare-and-set on the claimant; an
 /// unclaimed stream is a no-op, someone else's claim a Conflict).
-pub fn plan_release_with(resolved: &ResolvedProject, stream: &str) -> Result<Output, TicketError> {
+pub fn stream_release_with(
+    resolved: &ResolvedProject,
+    stream: &str,
+) -> Result<Output, TicketError> {
     let actor = crate::actor::require(resolved)?;
-    let released = resolved.store.plan_release_stream(stream, &actor)?;
+    let released = resolved.store.stream_release(stream, &actor)?;
     if released {
-        events::emit(resolved, events::Change::plan());
+        events::emit(resolved, events::Change::stream());
     }
     let line = if released {
-        format!("plan release · stream {stream} · released")
+        format!("stream release · {stream} · released")
     } else {
-        format!("plan release · stream {stream} · not claimed (nothing to release)")
+        format!("stream release · {stream} · not claimed (nothing to release)")
     };
     let mut out = stream_output(resolved, stream, line)?;
     if let Value::Object(map) = &mut out.data {
@@ -1066,7 +1067,7 @@ fn stream_output(
     stream: &str,
     line: String,
 ) -> Result<Output, TicketError> {
-    let view = plan_view(resolved)?;
+    let view = streams_view(resolved)?;
     let Some(found) = view.stream(stream) else {
         return Err(unknown_stream(stream));
     };
@@ -1082,28 +1083,28 @@ fn stream_output(
 fn unknown_stream(stream: &str) -> TicketError {
     TicketError::new(
         ErrorKind::NotFound,
-        format!("no stream {stream:?} in the plan — `ticket plan` lists the streams"),
+        format!("no stream {stream:?} — `ticket stream` lists them"),
     )
     .with_details(json!({ "stream": stream }))
 }
 
-/// `ticket plan clear` (env wrapper).
-pub fn cmd_plan_clear(ctx: &CliContext) -> Result<Output, TicketError> {
+/// `ticket stream clear` (env wrapper).
+pub fn cmd_stream_clear(ctx: &CliContext) -> Result<Output, TicketError> {
     let resolved = resolve(ctx)?;
-    plan_clear_with(&resolved)
+    stream_clear_with(&resolved)
 }
 
-/// Delete the plan (claims included).
-pub fn plan_clear_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
-    let removed = resolved.store.plan_clear()?;
+/// Delete the streams (claims included).
+pub fn stream_clear_with(resolved: &ResolvedProject) -> Result<Output, TicketError> {
+    let removed = resolved.store.streams_clear()?;
     if removed > 0 {
-        events::emit(resolved, events::Change::plan());
+        events::emit(resolved, events::Change::stream());
     }
     let line = if removed == 0 {
-        "plan clear · there was no plan".to_string()
+        "stream clear · there were no streams".to_string()
     } else {
         format!(
-            "plan clear · {removed} stream{} removed",
+            "stream clear · {removed} stream{} removed",
             if removed == 1 { "" } else { "s" }
         )
     };
@@ -1145,7 +1146,7 @@ fn next_stream_pick(
     } else {
         crate::actor::resolve(resolved)?
     };
-    let view = plan_view(resolved)?;
+    let view = streams_view(resolved)?;
     let Some(found) = view.stream(stream) else {
         return Err(unknown_stream(stream));
     };
@@ -1261,8 +1262,8 @@ mod tests {
 
     #[test]
     fn headings_after_lists_and_annotated_items_parse() {
-        let input = "# Plan · 3 streams\n\n## A\nstate: ready · 0/2\n- TCK-k3v9 · todo · Title one\n- tck-M7QA trailing words\n\n## B after A\n* TCK-p8dw\n\n## D after B, C\n1. TCK-x4hn\n- ~~TCK-2fxe~~ · deleted · gone\n\n# Unplanned todo\n- TCK-zzzz · not planned\n";
-        let streams = parse_plan(input).unwrap();
+        let input = "# Streams · 3\n\n## A\nstate: ready · 0/2\n- TCK-k3v9 · todo · Title one\n- tck-M7QA trailing words\n\n## B after A\n* TCK-p8dw\n\n## D after B, C\n1. TCK-x4hn\n- ~~TCK-2fxe~~ · deleted · gone\n\n# Todo in no stream\n- TCK-zzzz · loose\n";
+        let streams = parse_streams(input).unwrap();
         assert_eq!(streams.len(), 3);
         assert_eq!(streams[0].name, "A");
         assert!(streams[0].after.is_empty());
@@ -1272,21 +1273,26 @@ mod tests {
         assert_eq!(streams[1].items[0].id, "TCK-p8dw");
         assert_eq!(streams[2].after, ["B", "C"]);
         let ids: Vec<&str> = streams[2].items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["TCK-x4hn", "TCK-2fxe"], "unplanned items are ignored");
+        assert_eq!(
+            ids,
+            ["TCK-x4hn", "TCK-2fxe"],
+            "items in no stream are ignored"
+        );
         assert_eq!(streams[2].line, 11);
     }
 
     #[test]
     fn after_accepts_commas_spaces_and_dedupes() {
-        let streams = parse_plan("## D after B,C  B\n").unwrap();
+        let streams = parse_streams("## D after B,C  B\n").unwrap();
         assert_eq!(streams[0].after, ["B", "C"]);
-        let streams = parse_plan("## D AFTER B\n").unwrap();
+        let streams = parse_streams("## D AFTER B\n").unwrap();
         assert_eq!(streams[0].after, ["B"]);
     }
 
     #[test]
     fn items_outside_streams_and_other_text_are_ignored() {
-        let streams = parse_plan("intro text\n- TCK-k3v9\n### notes\n## A\nsome text\n").unwrap();
+        let streams =
+            parse_streams("intro text\n- TCK-k3v9\n### notes\n## A\nsome text\n").unwrap();
         assert_eq!(streams.len(), 1);
         assert!(streams[0].items.is_empty());
     }
@@ -1302,7 +1308,7 @@ mod tests {
             ("## A\n- not-an-id\n", "line 2"),
             ("## A\n-\n", "line 2"),
         ] {
-            let err = parse_plan(input).unwrap_err();
+            let err = parse_streams(input).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Invalid, "{input:?}");
             assert!(err.message.contains(needle), "{input:?}: {}", err.message);
         }
@@ -1310,13 +1316,13 @@ mod tests {
 
     #[test]
     fn cycles_are_found() {
-        let streams = parse_plan("## A after C\n## B after A\n## C after B\n## E\n").unwrap();
+        let streams = parse_streams("## A after C\n## B after A\n## C after B\n## E\n").unwrap();
         let cycle = find_cycle(&streams).unwrap();
         assert_eq!(cycle.first(), cycle.last());
         assert_eq!(cycle.len(), 4);
-        let streams = parse_plan("## A after A\n").unwrap();
+        let streams = parse_streams("## A after A\n").unwrap();
         assert_eq!(find_cycle(&streams).unwrap(), ["A", "A"]);
-        let streams = parse_plan("## A\n## B after A\n## C after A\n## D after B, C\n").unwrap();
+        let streams = parse_streams("## A\n## B after A\n## C after A\n## D after B, C\n").unwrap();
         assert!(find_cycle(&streams).is_none());
     }
 

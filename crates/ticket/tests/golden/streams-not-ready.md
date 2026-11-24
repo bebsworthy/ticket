@@ -1,4 +1,4 @@
-# Plan · 1 stream: 0 done · 0 active · 1 ready · 0 waiting
+# Streams · 1: 0 done · 0 active · 1 ready · 0 waiting
 
 ## core
 state: ready · 0/3 · current TCK-y35y

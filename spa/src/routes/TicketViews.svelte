@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The ticket views' host (TCK-jg75): Board, List, Timeline and Plan, one
+  // The ticket views' host (TCK-jg75): Board, List, Timeline and Streams, one
   // filter row above them. It stays mounted while the view changes (the
   // shell keys it on the project), so the row keeps its focus and text,
   // and Board ↔ List — one component — refetches nothing. The state and
@@ -20,7 +20,7 @@
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
   import Board from "./Board.svelte";
   import History from "./History.svelte";
-  import Plan from "./Plan.svelte";
+  import Streams from "./Streams.svelte";
 
   let { code, view, feed }: { code: string; view: TicketView; feed: ProjectFeed } = $props();
   // Captured ONCE: the shell remounts the host per project.
@@ -87,11 +87,11 @@
   {/if}
 {/snippet}
 
-<div class="views" class:fill={view !== "plan"} data-testid="ticket-views" data-view={view}>
+<div class="views" class:fill={view !== "streams"} data-testid="ticket-views" data-view={view}>
   <h1 class="sr">{code} {view}</h1>
   <FilterBar
     themes={Array.isArray(themes.data) ? themes.data : []}
-    options={view === "plan" ? undefined : options}
+    options={view === "streams" ? undefined : options}
     end={changesToggle}
   />
   {#if changesOpen && changed !== null && shown !== null}
@@ -102,7 +102,7 @@
   {:else if view === "timeline"}
     <History {code} {feed} />
   {:else}
-    <Plan {code} {feed} />
+    <Streams {code} {feed} />
   {/if}
 </div>
 

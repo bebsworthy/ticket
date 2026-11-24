@@ -115,7 +115,7 @@ describe("palette command registry (TCK-0055)", () => {
     const byId = new Map(buildPaletteCommands("TCK", {}).map((c) => [c.id, c]));
     byId.get("cmd-board")!.run();
     expect(location.pathname).toBe("/TCK/board");
-    for (const view of ["list", "timeline", "plan"]) {
+    for (const view of ["list", "timeline", "streams"]) {
       byId.get(`cmd-${view}`)!.run();
       expect(location.pathname).toBe(`/TCK/${view}`);
     }
@@ -151,7 +151,7 @@ describe("palette command registry (TCK-0055)", () => {
     navigate("/TCK/timeline");
     labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
     expect(labels).toContain("Clear filters");
-    navigate("/TCK/plan");
+    navigate("/TCK/streams");
     labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
     expect(labels).not.toContain("Clear filters");
 
@@ -245,7 +245,7 @@ describe("CommandPalette over the registry (jsdom)", () => {
       "Go to board",
       "Go to list",
       "Go to timeline",
-      "Go to plan",
+      "Go to streams",
       "Go to themes",
       "Go to questions",
     ]);

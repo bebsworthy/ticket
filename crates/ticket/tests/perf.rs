@@ -597,7 +597,7 @@ fn assert_ceiling(what: &str, measured: Duration, ceiling: Duration) {
 
 /// Every cross-process write shape the old `sse.rs` budgeted: a create, a
 /// move, a comment and a question mutation (the child fingerprints), a
-/// theme rename, a link add and a plan claim — each timed from the CLI
+/// theme rename, a link add and a stream claim — each timed from the CLI
 /// spawn to its frame on the feed.
 #[test]
 #[ignore]
@@ -637,7 +637,7 @@ fn perf_sse_cli_write_latency() {
         &["task", "TCK-0001", "question", "add"],
         r#"{"question":"ship it?"}"#,
     );
-    cli(&["plan", "set"], "## A\n- TCK-0002\n");
+    cli(&["stream", "set"], "## A\n- TCK-0002\n");
 
     let mut client = SseClient::connect(server.port, &[]);
     client.next_frame(EXPECT).expect("hello");
@@ -696,7 +696,12 @@ fn perf_sse_cli_write_latency() {
             "link",
             "changed",
         ),
-        ("sse plan claim", &["plan", "claim", "A"], "plan", "changed"),
+        (
+            "sse stream claim",
+            &["stream", "claim", "A"],
+            "stream",
+            "changed",
+        ),
     ];
     for (what, args, event, kind) in probes {
         let started = Instant::now();

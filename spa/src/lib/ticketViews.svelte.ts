@@ -1,5 +1,5 @@
 // The ticket views' shared state (TCK-jg75). Board, List, Timeline and
-// Plan look at the same tickets, so they share one set of filters; each
+// Streams look at the same tickets, so they share one set of filters; each
 // also keeps its own options (the grouping lens; the timeline's range,
 // zoom, …). Two rules:
 //

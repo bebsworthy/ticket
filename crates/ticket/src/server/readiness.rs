@@ -1,5 +1,5 @@
 //! What the web UI shows of readiness (TCK-p3gf, SPEC §4.4): the reasons on
-//! ticket rows and on one ticket, and the `ready` flag on the plan's rows.
+//! ticket rows and on one ticket, and the `ready` flag on the streams' rows.
 //! Added to the answer of the shared core, so the CLI's `--json` of the same
 //! core keeps its shape.
 
@@ -58,15 +58,15 @@ pub(super) fn annotate_ticket(
     Ok(())
 }
 
-/// Put `ready` on the plan's rows, planned and unplanned.
-pub(super) fn annotate_plan(
+/// Put `ready` on the rows of the streams and of `no_stream`.
+pub(super) fn annotate_streams(
     resolved: &ResolvedProject,
     data: &mut Value,
 ) -> Result<(), TicketError> {
     let not_ready = resolved.store.not_ready()?;
     let mark = |rows: &mut Value| {
         for row in rows.as_array_mut().into_iter().flatten() {
-            // Unplanned rows are live todo tickets and carry neither flag.
+            // `no_stream` rows are live todo tickets and carry neither flag.
             let gone = row["closed"] == json!(true) || row["deleted"] == json!(true);
             let held = row["id"]
                 .as_str()
@@ -77,6 +77,6 @@ pub(super) fn annotate_plan(
     for stream in data["streams"].as_array_mut().into_iter().flatten() {
         mark(&mut stream["tickets"]);
     }
-    mark(&mut data["unplanned"]);
+    mark(&mut data["no_stream"]);
     Ok(())
 }

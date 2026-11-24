@@ -278,12 +278,12 @@ discover a new gotcha, add it here under its area.
    descriptor until its exec (close-on-exec). A test that kills a holder
    waits for it to be parked first (`spawn_parked_holder`).
 
-## Plan
+## Streams
 
-- The `plan_*` tables are never mirrored: plan writes take no mirror lock,
-  run no import pass and regenerate nothing. Never derive a `blocks` link or
-  a rank from a stream's `after`.
-- States are computed on read (`plan::plan_view`); never store one.
+- The `plan_*` tables (they keep the old name) are never mirrored: stream
+  writes take no mirror lock, run no import pass and regenerate nothing. Never
+  derive a `blocks` link or a rank from a stream's `after`.
+- States are computed on read (`streams::streams_view`); never store one.
 - Any code that re-keys ticket ids must re-key `plan_items.ticket_id` too.
 
 ## Claim leases

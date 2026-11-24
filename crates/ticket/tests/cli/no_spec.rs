@@ -1,6 +1,6 @@
 //! TCK-ma7j: new tickets start in `backlog`, and a ticket that enters `todo`
 //! without a spec warns (stderr / a `{kind, message, data}` entry of
-//! `data.warnings`) with exit 0; `next`, `ready` and `plan` still return it,
+//! `data.warnings`) with exit 0; `next`, `ready` and `stream` still return it,
 //! flagged.
 
 use crate::common;
@@ -236,19 +236,19 @@ fn the_queue_returns_it_flagged() {
     assert!(!out.contains("no spec"), "{out}");
 
     s.run(
-        &["plan", "set"],
+        &["stream", "set"],
         &format!("## A\n- {bare}\n- {backlog}\n\n## B\n- {full}\n"),
     );
-    let (out, _) = s.run(&["plan"], "");
+    let (out, _) = s.run(&["stream"], "");
     assert!(
         out.contains(&format!("- {bare} · todo · current · no spec · Probe\n")),
         "{out}"
     );
     assert_eq!(out.matches("no spec").count(), 1, "{out}");
-    let items = s.json(&["plan"], "")["streams"][0]["tickets"].clone();
+    let items = s.json(&["stream"], "")["streams"][0]["tickets"].clone();
     assert_eq!(items[0]["no_spec"], true);
     assert_eq!(items[1]["no_spec"], false);
-    let (out, _) = s.run(&["plan", "ready"], "");
+    let (out, _) = s.run(&["stream", "ready"], "");
     assert!(
         out.contains(&format!("- A · 0/2 · current {bare} · no spec · Probe\n")),
         "{out}"
@@ -272,17 +272,17 @@ fn the_queue_returns_it_flagged() {
 }
 
 #[test]
-fn unplanned_todo_tickets_are_flagged() {
+fn todo_tickets_in_no_stream_are_flagged() {
     let s = Setup::new();
     let bare = s.ticket("todo");
     let full = s.ticket("todo");
     s.spec(&full, "# Plan\n");
-    let (out, _) = s.run(&["plan"], "");
+    let (out, _) = s.run(&["stream"], "");
     assert!(
         out.ends_with(&format!("- {bare} · no spec · Probe\n- {full} · Probe\n")),
         "{out}"
     );
-    let unplanned = s.json(&["plan"], "")["unplanned"].clone();
-    assert_eq!(unplanned[0]["no_spec"], true);
-    assert_eq!(unplanned[1]["no_spec"], false);
+    let no_stream = s.json(&["stream"], "")["no_stream"].clone();
+    assert_eq!(no_stream[0]["no_spec"], true);
+    assert_eq!(no_stream[1]["no_spec"], false);
 }

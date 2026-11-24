@@ -12,7 +12,8 @@
 //   /:code/board|list     -> the kanban / its list form
 //   /:code/timeline       -> status history timeline (TCK-0119); the old
 //                            /:code/history is replaced with it
-//   /:code/plan           -> the parallel work plan, read-only (TCK-0138)
+//   /:code/streams        -> the work streams, read-only (TCK-0138); the
+//                            old /:code/plan is replaced with it
 //   /:code/t/:id          -> ticket detail
 //   /:code/themes         -> themes
 //   /:code/q              -> open-questions inbox
@@ -95,6 +96,7 @@ export function parseRoute(pathname: string): Route {
   if (second === "themes" && parts.length === 2) return { name: "themes", code };
   if (second === "q" && parts.length === 2) return { name: "questions", code };
   if (second === "history" && parts.length === 2) return { name: "timeline", code };
+  if (second === "plan" && parts.length === 2) return { name: "streams", code };
   if (isTicketView(second) && parts.length === 2) return { name: second, code };
   if (second === "q" && parts.length === 3) {
     return { name: "question", code, qid: safeDecode(parts[2] as string) };
@@ -111,7 +113,8 @@ export function parseRoute(pathname: string): Route {
 
 /** The canonical pathname for a URL that stands for another — an id alias
  * (TCK-0100: `/:code/:id` -> `/:code/t/:id`), the project's bare URL (its
- * last ticket view) or the timeline's old one (TCK-jg75) — or null when
+ * last ticket view), the timeline's old one (TCK-jg75) or the streams' old
+ * one (TCK-01fd) — or null when
  * `pathname` is canonical. The router replaces the URL with it, so the
  * address bar, copy-link, and history all carry the one canonical form. */
 export function canonicalPath(pathname: string): string | null {
@@ -122,6 +125,7 @@ export function canonicalPath(pathname: string): string | null {
   if (parts.length === 1) return `/${parts[0]}/${lastView(code)}`;
   const second = safeDecode(parts[1] as string);
   if (second === "history") return `/${parts[0]}/timeline`;
+  if (second === "plan") return `/${parts[0]}/streams`;
   const id = aliasId(code, second);
   return id === null ? null : `/${parts[0]}/t/${encodeURIComponent(id)}`;
 }

@@ -4,7 +4,7 @@
 //
 // Covers: which cards Ready keeps (blocked, blocked through the parent,
 // waiting on a question, claimed and closed ones go), the badge texts, the
-// filter carried over Board, List, Timeline and Plan, live changes, the
+// filter carried over Board, List, Timeline and Streams, live changes, the
 // detail page's strip, a new ticket under the filter, a phone's width. Set
 // TICKET_E2E_SHOTS=<dir> to also save review screenshots.
 
@@ -45,7 +45,7 @@ test.describe("ready filter (spawned server, hermetic project)", () => {
     ask("RDY-0007", { question: "A better name?" });
     qid = questions("RDY-0005")[0]!;
     cli(["task", r("RDY-0001"), "claim"], { env: { TICKET_ACTOR: "agent-a" } });
-    cli(["plan", "set"], { input: "## A\n- RDY-0001\n- RDY-0002\n## B\n- RDY-0006\n" });
+    cli(["stream", "set"], { input: "## A\n- RDY-0001\n- RDY-0002\n## B\n- RDY-0006\n" });
   });
   const { cli, r } = p;
 
@@ -107,15 +107,15 @@ test.describe("ready filter (spawned server, hermetic project)", () => {
     await expect(page.getByTestId("history-row")).toHaveCount(1); // an idea has no bar by default
     expect(await ids(page, "history-row")).toEqual(real("RDY-0006"));
 
-    await page.getByTestId("nav-plan").click();
-    await expect(page).toHaveURL(`${p.base}/RDY/plan?ready=1`);
-    await expect(page.getByTestId("plan-card")).toHaveCount(1);
-    expect(await ids(page, "plan-card")).toEqual(real("RDY-0006"));
-    await expect(page.getByTestId("plan-unplanned-item")).toHaveCount(0);
-    await shot(page, "plan-ready-light");
+    await page.getByTestId("nav-streams").click();
+    await expect(page).toHaveURL(`${p.base}/RDY/streams?ready=1`);
+    await expect(page.getByTestId("streams-card")).toHaveCount(1);
+    expect(await ids(page, "streams-card")).toEqual(real("RDY-0006"));
+    await expect(page.getByTestId("streams-none-item")).toHaveCount(0);
+    await shot(page, "streams-ready-light");
 
     await page.getByTestId("filter-clear").click();
-    await expect(page.getByTestId("plan-card")).toHaveCount(3);
+    await expect(page.getByTestId("streams-card")).toHaveCount(3);
     await expect(page.getByTestId("filter-ready")).toHaveAttribute("aria-pressed", "false");
   });
 

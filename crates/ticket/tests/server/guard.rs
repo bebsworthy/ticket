@@ -275,7 +275,7 @@ fn writes(id: &str, asset: &str) -> Vec<(&'static str, String, &'static str, &'s
         ("POST", "/api/projects/TCK/sync".to_string(), text, b""),
         (
             "PUT",
-            "/api/projects/TCK/plan".to_string(),
+            "/api/projects/TCK/streams".to_string(),
             text,
             b"## A\n\nnothing yet\n",
         ),

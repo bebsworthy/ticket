@@ -108,9 +108,9 @@ complete):
   `git config user.name`) records who did what, and an agent's writes read
   `agent:<name> for <you>`; `update` takes an
   `expect_revision` precondition.
-- **Work plan:** `ticket plan set` (markdown streams on stdin), `plan`,
-  `plan claim <stream>`, `next --stream <S>` — sequencing for several
-  parallel implementers, advisory and database-only.
+- **Streams** (work streams): `ticket stream set` (markdown on stdin),
+  `stream`, `stream claim <S>`, `next --stream <S>` — ordered lists of
+  tickets for several parallel implementers, advisory and database-only.
 - **Comments** anchored to a span of the description, spec or report, and
   **assets** (files attached to a ticket; replace or rename one and its
   references keep working).
@@ -177,7 +177,7 @@ the registered projects.
 Board (drag or keyboard between and within columns), ticket detail with
 markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents (per project, and `/q` over all of them), themes,
-a status-history timeline, the work plan, and a ⌘K command palette that also
+a status-history timeline, the streams, and a ⌘K command palette that also
 opens any ticket or question of any project by a pasted or partial id. Every
 view updates live over SSE, including after CLI writes and `git pull`. The
 same server exposes a JSON API with the CLI's envelope: project routes live

@@ -11,8 +11,8 @@
 //! comment reopen → edit → remove, a field update, link remove, asset
 //! remove, theme add → delete, delete → restore, and board order
 //! (`order <status> set` ↔ PATCH `position`). Purge stays in
-//! `api/tasks.rs` (its confirmation body has no CLI twin); the plan
-//! routes have their own parity in `plan_api.rs`.
+//! `api/tasks.rs` (its confirmation body has no CLI twin); the work
+//! stream routes have their own parity in `streams.rs`.
 //!
 //! A second test runs the shared invalid-input matrix (including a stale
 //! `expect_revision` 409) through both surfaces and asserts the error

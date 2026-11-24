@@ -90,7 +90,7 @@ fn early_answers() -> Vec<(&'static str, &'static str, &'static str, u16)> {
         ("POST", "/api/health", OWN, 405),
         ("GET", "/api/health", OWN, 200),
         // Waits for its project after the body is gone.
-        ("GET", "/api/projects/TCK/plan", OWN, 200),
+        ("GET", "/api/projects/TCK/streams", OWN, 200),
         ("POST", "/", OWN, 200),
     ]
 }

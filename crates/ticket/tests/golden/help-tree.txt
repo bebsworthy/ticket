@@ -1193,7 +1193,7 @@ Show the next ticket to work on: the first ready ticket of the todo column (boar
 
 Ready means: no open ticket blocks it or one of its ancestors, it has no open blocking question, and nobody is assigned to it (an expired lease is nobody). Skipped tickets are reported on stderr with the reasons, and so are the tickets in doing whose lease expired: they are not picked, `task <ID> reclaim` takes one. Exits 0 with an empty result when no ticket in the column is ready or the column is empty. With --claim the pick is claimed for you (assignee + doing, atomically; needs TICKET_ACTOR or git user.name): a ticket someone else claims first is skipped for the next ready one, and only when every one is lost does it exit 1.
 
-With --stream S the pick is the current ticket of plan stream S (`ticket plan`): its first ticket that is not closed — never a later one. Exits 0 with an empty result and one explanatory line when the stream is done, waits on other streams, or its current ticket is blocked, waiting on a blocking question or assigned to someone else. With --claim a lost claim exits 1 (no other ticket is tried).
+With --stream S the pick is the current ticket of work stream S (`ticket stream`): its first ticket that is not closed — never a later one. Exits 0 with an empty result and one explanatory line when the stream is done, waits on other streams, or its current ticket is blocked, waiting on a blocking question or assigned to someone else. With --claim a lost claim exits 1 (no other ticket is tried).
 
 Usage: ticket next [OPTIONS]
 
@@ -1221,7 +1221,7 @@ Options:
           How long the claim holds without a heartbeat (30m, 4h, 2d)
 
       --stream <S>
-          Pick the current ticket of this plan stream instead of a column
+          Pick the current ticket of this stream instead of a column
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1293,19 +1293,19 @@ Options:
   -V, --version
           Print version
 
-===== ticket plan --help =====
-The parallel work plan: streams of tickets for several implementers
+===== ticket stream --help =====
+Work streams: tickets for several implementers to work in parallel
 
-One plan per project, kept in the database only (not mirrored, not in git): advisory sequencing that never changes a ticket, a link or the board order, and can be rewritten at any time. A stream is a name and an ordered list of tickets (the work sequence); `after` orders streams (never a `blocks` link) — streams with no `after` path between them run in parallel. Bare `plan` prints the plan with each stream's state (done|active|ready|waiting), progress, current ticket and claimant, then the unplanned todo tickets — in the format `plan set` reads, so the output round-trips after edits.
+One set of streams per project, kept in the database only (not mirrored, not in git): advisory sequencing that never changes a ticket, a link or the board order, and can be rewritten at any time. A stream is a name and an ordered list of tickets (the work sequence); `after` orders streams (never a `blocks` link) — streams with no `after` path between them run in parallel. Bare `stream` prints them with each one's state (done|active|ready|waiting), progress, current ticket and claimant, then the todo tickets in no stream — in the format `stream set` reads, so the output round-trips after edits.
 
-Usage: ticket plan [OPTIONS] [COMMAND]
+Usage: ticket stream [OPTIONS] [COMMAND]
 
 Commands:
-  set      Replace the whole plan from stdin (markdown)
+  set      Replace all the streams from stdin (markdown)
   ready    List the streams ready to start: every stream they come after is done and nobody works on them yet
   claim    Claim a stream: record you (TICKET_ACTOR, else git config user.name) as its owner
   release  Release your claim on a stream (no-op when unclaimed; exit 1 when someone else holds it)
-  clear    Delete the plan (claims included)
+  clear    Delete the streams (claims included)
 
 Options:
       --json
@@ -1322,12 +1322,12 @@ Options:
   -V, --version
           Print version
 
-===== ticket plan set --help =====
-Replace the whole plan from stdin (markdown)
+===== ticket stream set --help =====
+Replace all the streams from stdin (markdown)
 
-One `## <name>` heading per stream (`[A-Za-z0-9_-]+`), optionally `## <name> after <name>[, <name>…]`, then its tickets in work order, one `- <ID>` per line (anything after the ID is ignored). Other lines are ignored; a `# ` heading ends a stream. Refused (exit 1, plan unchanged): an unknown or deleted ticket, an idea ticket, a ticket in two streams, an unknown `after` stream, a cycle, a duplicate name, no stream at all (use `plan clear`). Warned, saved: a closed ticket (counts as done), a ticket blocked by one in a later or parallel stream, todo tickets left unplanned. Claims of streams whose names survive are kept.
+One `## <name>` heading per stream (`[A-Za-z0-9_-]+`), optionally `## <name> after <name>[, <name>…]`, then its tickets in work order, one `- <ID>` per line (anything after the ID is ignored). Other lines are ignored; a `# ` heading ends a stream. Refused (exit 1, nothing changed): an unknown or deleted ticket, an idea ticket, a ticket in two streams, an unknown `after` stream, a cycle, a duplicate name, no stream at all (use `stream clear`). Warned, saved: a closed ticket (counts as done), a ticket blocked by one in a later or parallel stream, todo tickets in no stream. Claims of streams whose names survive are kept.
 
-Usage: ticket plan set [OPTIONS]
+Usage: ticket stream set [OPTIONS]
 
 Options:
       --json
@@ -1344,10 +1344,10 @@ Options:
   -V, --version
           Print version
 
-===== ticket plan ready --help =====
+===== ticket stream ready --help =====
 List the streams ready to start: every stream they come after is done and nobody works on them yet
 
-Usage: ticket plan ready [OPTIONS]
+Usage: ticket stream ready [OPTIONS]
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -1355,12 +1355,12 @@ Options:
   -h, --help            Print help
   -V, --version         Print version
 
-===== ticket plan claim --help =====
+===== ticket stream claim --help =====
 Claim a stream: record you (TICKET_ACTOR, else git config user.name) as its owner
 
 Strict: a stream someone holds — you included — exits 1 (conflict) naming the holder. Independent of ticket claims: `next --stream S --claim` claims each ticket.
 
-Usage: ticket plan claim [OPTIONS] <STREAM>
+Usage: ticket stream claim [OPTIONS] <STREAM>
 
 Arguments:
   <STREAM>
@@ -1381,10 +1381,10 @@ Options:
   -V, --version
           Print version
 
-===== ticket plan release --help =====
+===== ticket stream release --help =====
 Release your claim on a stream (no-op when unclaimed; exit 1 when someone else holds it)
 
-Usage: ticket plan release [OPTIONS] <STREAM>
+Usage: ticket stream release [OPTIONS] <STREAM>
 
 Arguments:
   <STREAM>  Stream name
@@ -1395,10 +1395,10 @@ Options:
   -h, --help            Print help
   -V, --version         Print version
 
-===== ticket plan clear --help =====
-Delete the plan (claims included)
+===== ticket stream clear --help =====
+Delete the streams (claims included)
 
-Usage: ticket plan clear [OPTIONS]
+Usage: ticket stream clear [OPTIONS]
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown

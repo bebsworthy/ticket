@@ -28,7 +28,7 @@
 /// recorded git state and the earlier generations of each mirror file);
 /// `16` since TCK-0137 (`tickets.assignee`, `comments.actor`, the question
 /// actor columns); `17` since TCK-0138 (`plan_streams`,
-/// `plan_stream_after`, `plan_items` — the parallel work plan); `18` since
+/// `plan_stream_after`, `plan_items` — the work streams); `18` since
 /// TCK-stcf (`fts_rows`, the FTS rowid → ticket map that makes a reindex a
 /// rowid delete instead of an index scan); `19` since TCK-97av (the rich
 /// question columns: `questions.context`, `recommended_option`,

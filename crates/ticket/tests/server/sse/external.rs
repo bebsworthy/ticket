@@ -2,7 +2,7 @@
 //! the watcher: ticket writes, comment/question mutations, per-ticket
 //! ordering across both sources, theme/link/parent registry writes
 //! (TCK-0031/0116, one table), sync imports (TCK-0132), assets
-//! (TCK-0087), replayed discussion logs (TCK-0131) and the plan
+//! (TCK-0087), replayed discussion logs (TCK-0131) and the streams
 //! (TCK-0138).
 
 use super::*;
@@ -643,36 +643,36 @@ fn replayed_discussion_events_announce_and_an_idempotent_replay_is_silent() {
     assert_quiet(&mut client, &server, &sentinel);
 }
 
-/// An API `PUT /api/projects/TCK/plan` announces one id-less `plan` event (the
+/// An API `PUT /api/projects/TCK/streams` announces one id-less `stream` event (the
 /// in-process emit; the watcher's fingerprint twin is deduped), and a
-/// CLI-subprocess `plan claim` / `plan clear` surfaces through the
-/// watcher's plan fingerprint as the same shape.
+/// CLI-subprocess `stream claim` / `stream clear` surfaces through the
+/// watcher's streams fingerprint as the same shape.
 #[test]
-fn plan_writes_announce_plan_events() {
+fn stream_writes_announce_stream_events() {
     let server = Server::spawn(ServeOpts::new("TCK"));
-    cli(&server, &["task", "new", "Planned"], None);
+    cli(&server, &["task", "new", "In a stream"], None);
     let sentinel = server.sentinel();
     let mut client = SseClient::connect(server.port, &[]);
     let _ = client.next_frame(EXPECT); // hello
 
-    // In-process: PUT /api/projects/TCK/plan (the body is the plan text).
+    // In-process: PUT /api/projects/TCK/streams (the body is the text).
     let reply = request(
         server.port,
         "PUT",
-        "/api/projects/TCK/plan",
+        "/api/projects/TCK/streams",
         &[],
         Some("## A\n- TCK-0001\n"),
     );
     assert_eq!(reply.status, 200, "{}", reply.body_str());
     let frame = client
-        .next_named("plan", EXPECT)
-        .expect("plan event for PUT /api/projects/TCK/plan");
+        .next_named("stream", EXPECT)
+        .expect("stream event for PUT /api/projects/TCK/streams");
     assert_eq!(
         frame.data_json(),
-        json!({"type": "plan", "kind": "changed"})
+        json!({"type": "stream", "kind": "changed"})
     );
     // No duplicate synthetic twin for the same write: one write = one
-    // plan event.
+    // stream event.
     assert_quiet(&mut client, &server, &sentinel);
 
     // Cross-process: a CLI claim, then a CLI clear.
@@ -680,20 +680,20 @@ fn plan_writes_announce_plan_events() {
         .world
         .cli(&server.root)
         .actor("agent-sse")
-        .run(["plan", "claim", "A"])
+        .run(["stream", "claim", "A"])
         .ok();
     let frame = client
-        .next_named("plan", EXPECT)
-        .expect("synthetic plan event for a CLI claim");
+        .next_named("stream", EXPECT)
+        .expect("synthetic stream event for a CLI claim");
     assert_eq!(
         frame.data_json(),
-        json!({"type": "plan", "kind": "changed"})
+        json!({"type": "stream", "kind": "changed"})
     );
-    cli(&server, &["plan", "clear"], None);
+    cli(&server, &["stream", "clear"], None);
     let frame = client
-        .next_named("plan", EXPECT)
-        .expect("synthetic plan event for a CLI clear");
-    assert_eq!(frame.data_json()["type"], "plan");
+        .next_named("stream", EXPECT)
+        .expect("synthetic stream event for a CLI clear");
+    assert_eq!(frame.data_json()["type"], "stream");
 }
 
 /// TCK-sscm: a mark set by another process is a `changes` event, not a gap.

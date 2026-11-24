@@ -65,10 +65,10 @@ describe("router.leave", () => {
     router.setLeaveGuard(() => "leave?");
     const first = vi.fn();
     router.leave(first);
-    router.go("/TCK/plan");
+    router.go("/TCK/streams");
     router.answer(true);
     expect(first).not.toHaveBeenCalled();
-    expect(location.pathname).toBe("/TCK/plan");
+    expect(location.pathname).toBe("/TCK/streams");
     router.answer(true); // answered already
     expect(first).not.toHaveBeenCalled();
   });

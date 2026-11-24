@@ -1,4 +1,4 @@
-//! `GET /api/events` (TCK-st5d): the cross-project change feed. One stream
+//! `GET /api/events` (TCK-st5d): the cross-project change feed. One event stream
 //! that says WHICH project changed, so a client following every project
 //! (the questions inbox, the menubar) never opens one feed per project.
 //!
@@ -126,7 +126,7 @@ struct Subscribers {
 #[derive(Debug)]
 struct Watching {
     /// Weak: when the watcher ends on its own (shutdown) the channel closes
-    /// and its subscribers' streams end with it.
+    /// and its subscribers' event streams end with it.
     changes: broadcast::WeakSender<Change>,
     ready: watch::Receiver<bool>,
     _stop: oneshot::Sender<()>,
@@ -175,7 +175,7 @@ impl GlobalFeed {
     }
 }
 
-/// Held by a live subscription; dropped with its stream (client gone,
+/// Held by a live subscription; dropped with its event stream (client gone,
 /// server shutdown).
 #[derive(Debug)]
 struct Seat(GlobalFeed);
@@ -200,7 +200,7 @@ struct Subscription {
 }
 
 impl Subscription {
-    /// The next frame; `None` ends the stream.
+    /// The next frame; `None` ends the event stream.
     async fn next(&mut self) -> Option<SseEvent> {
         if !self.greeted {
             self.ready.wait_for(|ready| *ready).await.ok()?;
@@ -548,7 +548,7 @@ mod tests {
         assert!(next(&mut third).await.expect("frame").contains("projects"));
     }
 
-    /// A watcher that ends by itself (shutdown, a panic) ends its streams;
+    /// A watcher that ends by itself (shutdown, a panic) ends its event streams;
     /// the next subscriber starts another.
     #[tokio::test]
     async fn a_dead_watcher_ends_its_streams_and_is_replaced() {

@@ -996,7 +996,9 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
       expect(parseRoute(`/TCK/${name}`)).toEqual({ name, code: "TCK" });
       expect(parseRoute(`/TCK/${name}/x`)).toMatchObject({ name: "notfound" });
     }
-    expect(parseRoute("/TCK/plan")).toEqual({ name: "plan", code: "TCK" });
+    expect(parseRoute("/TCK/streams")).toEqual({ name: "streams", code: "TCK" });
+    expect(parseRoute("/TCK/plan")).toEqual({ name: "streams", code: "TCK" });
+    expect(parseRoute("/TCK/plan/x")).toMatchObject({ name: "notfound" });
     expect(parseRoute("/TCK/t/TCK-0091")).toEqual({ name: "detail", code: "TCK", id: "TCK-0091" });
     // TCK-7v8m: one question, full page (the qid decoded).
     expect(parseRoute("/TCK/q/q-k3v9xz2")).toEqual({ name: "question", code: "TCK", qid: "q-k3v9xz2" });
@@ -1047,7 +1049,7 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(navSection({ name: "questions", code: "TCK" })).toBe("questions");
     expect(navSection({ name: "question", code: "TCK", qid: "q-1" })).toBe("questions");
     expect(navSection({ name: "timeline", code: "TCK" })).toBe("timeline");
-    expect(navSection({ name: "plan", code: "TCK" })).toBe("plan");
+    expect(navSection({ name: "streams", code: "TCK" })).toBe("streams");
     expect(navSection({ name: "root" })).toBeNull();
     expect(navSection({ name: "notfound", path: "/x/y", code: "x" })).toBeNull();
   });

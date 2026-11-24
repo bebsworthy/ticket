@@ -1,21 +1,21 @@
-// The Plan view (TCK-0138; layout TCK-6bqf): the pure helpers and the
+// The Streams view (TCK-0138; layout TCK-6bqf): the pure helpers and the
 // read-only route — steps of unfinished work ("Ready now" first), full
 // cards with "Next" only on startable streams, compact rows on waiting
-// ones, finished tickets and done streams folded away (TCK-svpd), the unplanned side list, empty states.
+// ones, finished tickets and done streams folded away (TCK-svpd), the side list of todo tickets in no stream, empty states.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Plan from "../src/routes/Plan.svelte";
+import Streams from "../src/routes/Streams.svelte";
 import {
   afterDeps,
-  filterPlan,
+  filterStreams,
   finishedLabel,
   foldTickets,
   hiddenLabel,
   ownerLabel,
-  planLayout,
-  planOrder,
-  planReleases,
-  planTitle,
+  streamsLayout,
+  streamsOrder,
+  streamsReleases,
+  streamsTitle,
   progressLabel,
   progressRatio,
   shownAssignee,
@@ -24,15 +24,15 @@ import {
   stateLabel,
   stateTitle,
   unblocks,
-} from "../src/lib/plan.ts";
+} from "../src/lib/streams.ts";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { noSharedFilters, type SharedFilters } from "../src/lib/sharedFilters.ts";
 import { views } from "../src/lib/ticketViews.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import type { PlanData, PlanFacets, PlanStream, PlanTicket } from "../src/api/types.ts";
+import type { StreamsData, TicketFacets, WorkStream, StreamTicket } from "../src/api/types.ts";
 import { mountInto, navigate, ok, settled } from "./helpers.ts";
 
-function ticket(id: string, status: string, extra: Partial<PlanTicket> = {}): PlanTicket {
+function ticket(id: string, status: string, extra: Partial<StreamTicket> = {}): StreamTicket {
   return {
     id,
     title: `Title ${id}`,
@@ -49,11 +49,11 @@ function ticket(id: string, status: string, extra: Partial<PlanTicket> = {}): Pl
   };
 }
 
-function left(id: string, title: string, extra: Partial<PlanFacets> = {}): PlanFacets {
+function left(id: string, title: string, extra: Partial<TicketFacets> = {}): TicketFacets {
   return { id, title, theme: null, release: null, parent: null, was: null, ...extra };
 }
 
-function stream(name: string, extra: Partial<PlanStream> = {}): PlanStream {
+function stream(name: string, extra: Partial<WorkStream> = {}): WorkStream {
   return {
     name,
     after: [],
@@ -69,7 +69,7 @@ function stream(name: string, extra: Partial<PlanStream> = {}): PlanStream {
   };
 }
 
-const sample: PlanData = {
+const sample: StreamsData = {
   streams: [
     stream("A", {
       state: "active",
@@ -94,16 +94,16 @@ const sample: PlanData = {
     stream("C", { after: ["A"], state: "waiting", waiting_on: ["A"], wave: 1 }),
   ],
   waves: [["A"], ["B", "C"]],
-  unplanned: [left("PLN-f6f6", "Left out")],
+  no_stream: [left("PLN-f6f6", "Left out")],
 };
 
 const filtered = (over: Partial<SharedFilters>): SharedFilters => ({ ...noSharedFilters(), ...over });
-const apply = (data: PlanData, over: Partial<SharedFilters>) => filterPlan(data, planLayout(data), filtered(over));
-const shownIds = (streams: { tickets: PlanTicket[] }[]) => streams.map((s) => s.tickets.map((t) => t.id));
+const apply = (data: StreamsData, over: Partial<SharedFilters>) => filterStreams(data, streamsLayout(data), filtered(over));
+const shownIds = (streams: { tickets: StreamTicket[] }[]) => streams.map((s) => s.tickets.map((t) => t.id));
 
-describe("plan filters (TCK-rxzg)", () => {
+describe("streams filters (TCK-rxzg)", () => {
   // Up is ready; Low and Other wait on it; Old is done.
-  const data: PlanData = {
+  const data: StreamsData = {
     streams: [
       stream("Old", { state: "done", progress: { done: 2, total: 2 }, tickets: [ticket("PLN-o1", "done", { theme: "ui" }), ticket("PLN-o2", "done")] }),
       stream("Up", {
@@ -119,11 +119,11 @@ describe("plan filters (TCK-rxzg)", () => {
       stream("Other", { after: ["Up"], state: "waiting", waiting_on: ["Up"], current: "PLN-x1", tickets: [ticket("PLN-x1", "todo", { theme: "cli" }), ticket("PLN-x2", "todo", { release: 2 })] }),
     ],
     waves: [],
-    unplanned: [left("PLN-f1", "Left out", { theme: "ui", release: 4 }), left("PLN-f2", "Other")],
+    no_stream: [left("PLN-f1", "Left out", { theme: "ui", release: 4 }), left("PLN-f2", "Other")],
   };
 
   it("shows everything without filters, empty streams included", () => {
-    const shown = filterPlan(sample, planLayout(sample), noSharedFilters());
+    const shown = filterStreams(sample, streamsLayout(sample), noSharedFilters());
     expect(shown.steps.map((s) => s.streams.map((x) => x.stream.name))).toEqual([["A"], ["B", "C"]]);
     expect(shown.steps[0]!.streams.map(hiddenLabel)).toEqual([null]);
     expect(shown.nothing).toBe(false);
@@ -140,7 +140,7 @@ describe("plan filters (TCK-rxzg)", () => {
     expect(up.stream.progress).toEqual({ done: 0, total: 3 });
     expect(shownIds(shown.done)).toEqual([["PLN-o1"]]);
     expect(hiddenLabel(shown.done[0]!)).toBe("1 hidden by filters");
-    expect(shown.unplanned.map((t) => t.id)).toEqual(["PLN-f1"]);
+    expect(shown.noStream.map((t) => t.id)).toEqual(["PLN-f1"]);
     expect(hiddenLabel(apply(data, { release: 1 }).steps[0]!.streams[0]!)).toBe("2 hidden by filters");
   });
 
@@ -154,7 +154,7 @@ describe("plan filters (TCK-rxzg)", () => {
   });
 
   it("Ready keeps the rows the server calls ready (TCK-p3gf)", () => {
-    const some: PlanData = {
+    const some: StreamsData = {
       streams: [
         stream("Up", {
           current: "PLN-u1",
@@ -162,12 +162,12 @@ describe("plan filters (TCK-rxzg)", () => {
         }),
       ],
       waves: [],
-      unplanned: [left("PLN-f1", "One", { ready: true }), left("PLN-f2", "Two", { ready: false })],
+      no_stream: [left("PLN-f1", "One", { ready: true }), left("PLN-f2", "Two", { ready: false })],
     };
     const shown = apply(some, { ready: true });
     expect(shown.steps.flatMap((s) => shownIds(s.streams))).toEqual([["PLN-u2"]]);
     expect(hiddenLabel(shown.steps[0]!.streams[0]!)).toBe("1 hidden by filters, including Next");
-    expect(shown.unplanned.map((t) => t.id)).toEqual(["PLN-f1"]);
+    expect(shown.noStream.map((t) => t.id)).toEqual(["PLN-f1"]);
   });
 
   it("matches the parent, an id fragment, and the old id at any length", () => {
@@ -182,17 +182,17 @@ describe("plan filters (TCK-rxzg)", () => {
     expect(apply(data, { release: 4 })).toMatchObject({ steps: [], done: [], nothing: false });
   });
 
-  it("offers the whole plan's releases and titles", () => {
-    expect(planReleases(data)).toEqual([1, 2, 4]);
-    expect(planTitle(data, "PLN-l1")).toBe("Title PLN-l1");
-    expect(planTitle(data, "PLN-f1")).toBe("Left out");
-    expect(planTitle(data, "PLN-none")).toBeNull();
+  it("offers every stream's releases and titles", () => {
+    expect(streamsReleases(data)).toEqual([1, 2, 4]);
+    expect(streamsTitle(data, "PLN-l1")).toBe("Title PLN-l1");
+    expect(streamsTitle(data, "PLN-f1")).toBe("Left out");
+    expect(streamsTitle(data, "PLN-none")).toBeNull();
   });
 });
 
-const names = (streams: PlanStream[]) => streams.map((s) => s.name);
+const names = (streams: WorkStream[]) => streams.map((s) => s.name);
 
-describe("plan helpers", () => {
+describe("streams helpers", () => {
   it("words states and progress", () => {
     expect(stateLabel(sample.streams[1]!)).toBe("Waiting");
     expect(stateTitle(sample.streams[1]!)).toBe("Waiting on A");
@@ -208,7 +208,7 @@ describe("plan helpers", () => {
   it("lays steps out over unfinished work, ready now first, done apart", () => {
     // Old done chain D1 → D2 (waves 0, 1); R1 ready after D2 (wave 2) sits
     // in "Ready now" beside R0 (wave 0); W waits on R1, X on W and R0.
-    const data: PlanData = {
+    const data: StreamsData = {
       streams: [
         stream("D1", { state: "done", progress: { done: 1, total: 1 } }),
         stream("D2", { after: ["D1"], state: "done", wave: 1, progress: { done: 2, total: 2 } }),
@@ -219,9 +219,9 @@ describe("plan helpers", () => {
         stream("Act", { state: "active", progress: { done: 0, total: 1 } }),
       ],
       waves: [],
-      unplanned: [],
+      no_stream: [],
     };
-    const layout = planLayout(data);
+    const layout = streamsLayout(data);
     // Active first, then ready by open tickets (R1: 3, R0: 1).
     expect(layout.steps.map(names)).toEqual([["Act", "R1", "R0"], ["W"], ["X"]]);
     expect(names(layout.done)).toEqual(["D1", "D2"]);
@@ -232,12 +232,12 @@ describe("plan helpers", () => {
     ]);
     expect(unblocks(data, data.streams[3]!)).toEqual(["W"]);
     expect(unblocks(data, data.streams[0]!)).toEqual([]); // D2 is done
-    // An all-done plan has no steps.
-    expect(planLayout({ ...data, streams: data.streams.slice(0, 2) }).steps).toEqual([]);
+    // All-done streams have no steps.
+    expect(streamsLayout({ ...data, streams: data.streams.slice(0, 2) }).steps).toEqual([]);
   });
 
-  it("shows a blocker only when the plan order does not imply it, or it matters now (TCK-ecm6)", () => {
-    const data: PlanData = {
+  it("shows a blocker only when the stream order does not imply it, or it matters now (TCK-ecm6)", () => {
+    const data: StreamsData = {
       streams: [
         stream("Up", { state: "active", current: "PLN-u1", tickets: [ticket("PLN-u1", "doing")] }),
         stream("Mid", { after: ["Up"], state: "waiting", waiting_on: ["Up"], tickets: [ticket("PLN-m1", "todo")] }),
@@ -268,9 +268,9 @@ describe("plan helpers", () => {
         }),
       ],
       waves: [],
-      unplanned: [],
+      no_stream: [],
     };
-    const order = planOrder(data);
+    const order = streamsOrder(data);
     const shown = (name: string, index: number) => {
       const of = data.streams.find((s) => s.name === name)!;
       return shownBlockers(order, of, of.tickets[index]!);
@@ -329,18 +329,18 @@ describe("plan helpers", () => {
   });
 });
 
-describe("the Plan route", () => {
-  let data: PlanData = sample;
+describe("the Streams route", () => {
+  let data: StreamsData = sample;
 
   beforeEach(() => {
     resetQueries();
-    navigate("/PLN/plan");
+    navigate("/PLN/streams");
     data = sample;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input.toString();
-        if (url.startsWith("/api/projects/PLN/plan")) return ok(data);
+        if (url.startsWith("/api/projects/PLN/streams")) return ok(data);
         throw new Error(`unexpected fetch ${url}`);
       }),
     );
@@ -352,55 +352,55 @@ describe("the Plan route", () => {
   });
 
   it("renders steps of streams with state, progress, and ordered cards", async () => {
-    const { target, destroy } = mountInto(Plan, { code: "PLN", feed: new ProjectFeed() });
+    const { target, destroy } = mountInto(Streams, { code: "PLN", feed: new ProjectFeed() });
     await settled(() => {
-      expect(target.querySelectorAll('[data-testid="plan-stream"]').length).toBe(3);
+      expect(target.querySelectorAll('[data-testid="stream"]').length).toBe(3);
     });
-    const steps = target.querySelectorAll('[data-testid="plan-step"]');
+    const steps = target.querySelectorAll('[data-testid="streams-step"]');
     expect(steps.length).toBe(2);
     expect(steps[0]!.textContent).toContain("Ready now");
     expect(steps[1]!.textContent).toContain("Then");
-    expect(steps[1]!.querySelectorAll('[data-testid="plan-stream"]').length).toBe(2);
+    expect(steps[1]!.querySelectorAll('[data-testid="stream"]').length).toBe(2);
     const a = target.querySelector('[data-stream="A"]')!;
-    expect(a.querySelector('[data-testid="plan-stream-state"]')?.textContent?.trim()).toBe("Active");
-    expect(a.querySelector('[data-testid="plan-stream-progress"]')?.textContent).toBe("1/3 done");
-    expect(a.querySelector('[data-testid="plan-stream-claim"]')?.textContent).toContain("agent-a");
-    expect(a.querySelector('[data-testid="plan-stream-unblocks"]')?.textContent).toMatch(/unblocks\s*B\s*C/);
+    expect(a.querySelector('[data-testid="stream-state"]')?.textContent?.trim()).toBe("Active");
+    expect(a.querySelector('[data-testid="stream-progress"]')?.textContent).toBe("1/3 done");
+    expect(a.querySelector('[data-testid="stream-claim"]')?.textContent).toContain("agent-a");
+    expect(a.querySelector('[data-testid="stream-unblocks"]')?.textContent).toMatch(/unblocks\s*B\s*C/);
     // Open tickets first, as full cards; the finished one folds to a row.
-    const cards = [...a.querySelectorAll('[data-testid="plan-card"]')];
+    const cards = [...a.querySelectorAll('[data-testid="streams-card"]')];
     expect(cards.map((card) => card.getAttribute("data-id"))).toEqual(["PLN-b2b2", "PLN-c3c3", "PLN-a1a1"]);
-    const fold = a.querySelector<HTMLDetailsElement>('[data-testid="plan-finished"]')!;
+    const fold = a.querySelector<HTMLDetailsElement>('[data-testid="streams-finished"]')!;
     expect(fold.open).toBe(false);
     expect(fold.querySelector("summary")?.textContent).toBe("1 done");
     expect(fold.contains(cards[2]!)).toBe(true);
     expect(cards[2]!.classList.contains("compact")).toBe(true);
     expect(cards[2]!.classList.contains("closed")).toBe(true);
     expect(cards[0]!.getAttribute("aria-current")).toBe("step");
-    expect(cards[0]!.querySelector('[data-testid="plan-card-next"]')).not.toBeNull();
+    expect(cards[0]!.querySelector('[data-testid="streams-card-next"]')).not.toBeNull();
     // The claim already says who.
-    expect(cards[0]!.querySelector('[data-testid="plan-card-assignee"]')).toBeNull();
-    expect(cards[1]!.querySelector('[data-testid="plan-card-out-of-order"]')?.textContent?.trim()).toBe(
-      "blocked by PLN-zzzz (no stream) · not in plan order",
+    expect(cards[0]!.querySelector('[data-testid="streams-card-assignee"]')).toBeNull();
+    expect(cards[1]!.querySelector('[data-testid="streams-card-out-of-order"]')?.textContent?.trim()).toBe(
+      "blocked by PLN-zzzz (no stream) · not in stream order",
     );
     expect(cards[0]!.getAttribute("href")).toBe("/PLN/t/PLN-b2b2");
     // A waiting stream: plain "Waiting" (the deps in its after list, the
     // transitive set in the tooltip), compact rows, no "Next".
     const b = target.querySelector('[data-stream="B"]')!;
-    const state = b.querySelector('[data-testid="plan-stream-state"]')!;
+    const state = b.querySelector('[data-testid="stream-state"]')!;
     expect(state.textContent?.trim()).toBe("Waiting");
     expect(state.getAttribute("title")).toBe("Waiting on A");
-    expect(b.querySelector('[data-testid="plan-stream-after"] [data-met="false"]')?.textContent).toBe("A");
-    const rows = [...b.querySelectorAll('[data-testid="plan-card"]')];
+    expect(b.querySelector('[data-testid="stream-after"] [data-met="false"]')?.textContent).toBe("A");
+    const rows = [...b.querySelectorAll('[data-testid="streams-card"]')];
     expect(rows.every((row) => row.classList.contains("compact"))).toBe(true);
     expect(rows.map((row) => row.getAttribute("data-id"))).toEqual(["PLN-e5e5", "PLN-d4d4"]);
     expect(rows[1]!.classList.contains("deleted")).toBe(true);
-    expect(b.querySelector('[data-testid="plan-finished"] summary')?.textContent).toBe("1 deleted");
+    expect(b.querySelector('[data-testid="streams-finished"] summary')?.textContent).toBe("1 deleted");
     expect(b.querySelector('[aria-current="step"]')).toBeNull();
-    expect(b.querySelector('[data-testid="plan-card-next"]')).toBeNull();
-    expect(target.querySelector('[data-testid="plan-done"]')).toBeNull();
-    expect(target.querySelector('[data-testid="plan-summary"]')?.textContent).toContain("3 streams");
-    const side = target.querySelector('[data-testid="plan-unplanned"]')!;
-    expect(side.querySelectorAll('[data-testid="plan-unplanned-item"]').length).toBe(1);
+    expect(b.querySelector('[data-testid="streams-card-next"]')).toBeNull();
+    expect(target.querySelector('[data-testid="streams-done"]')).toBeNull();
+    expect(target.querySelector('[data-testid="streams-summary"]')?.textContent).toContain("3 streams");
+    const side = target.querySelector('[data-testid="streams-none"]')!;
+    expect(side.querySelectorAll('[data-testid="streams-none-item"]').length).toBe(1);
     expect(side.textContent).toContain("Left out");
     // Read-only: no buttons, no forms.
     expect(target.querySelectorAll("button, form, input").length).toBe(0);
@@ -424,111 +424,111 @@ describe("the Plan route", () => {
         stream("new", { after: ["old"], wave: 1, progress: { done: 0, total: 1 }, current: "PLN-n1n1", tickets: [ticket("PLN-n1n1", "todo")] }),
       ],
       waves: [["old"], ["new"]],
-      unplanned: [],
+      no_stream: [],
     };
-    const { target, destroy } = mountInto(Plan, { code: "PLN", feed: new ProjectFeed() });
+    const { target, destroy } = mountInto(Streams, { code: "PLN", feed: new ProjectFeed() });
     await settled(() => {
-      expect(target.querySelector('[data-testid="plan-done"]')).not.toBeNull();
+      expect(target.querySelector('[data-testid="streams-done"]')).not.toBeNull();
     });
-    const done = target.querySelector<HTMLDetailsElement>('[data-testid="plan-done"]')!;
+    const done = target.querySelector<HTMLDetailsElement>('[data-testid="streams-done"]')!;
     expect(done.open).toBe(false);
     expect(done.querySelector("summary")?.textContent).toMatch(/Done\s*2 streams · 3 tickets/);
     // One closed line per stream; an assignee named like it goes unsaid.
     const old = done.querySelector<HTMLDetailsElement>('[data-stream="old"]')!;
     expect(old.open).toBe(false);
     expect(old.querySelector("summary")?.textContent?.replace(/\s+/g, " ").trim()).toBe("old 2/2");
-    expect(old.querySelectorAll('[data-testid="plan-card"]').length).toBe(2);
-    expect(old.querySelector('[data-id="PLN-o2o2"] [data-testid="plan-card-closed"]')?.textContent).toBe("canceled");
-    expect(old.querySelector('[data-testid="plan-card-assignee"]')).toBeNull();
+    expect(old.querySelectorAll('[data-testid="streams-card"]').length).toBe(2);
+    expect(old.querySelector('[data-id="PLN-o2o2"] [data-testid="streams-card-closed"]')?.textContent).toBe("canceled");
+    expect(old.querySelector('[data-testid="streams-card-assignee"]')).toBeNull();
     const other = done.querySelector('[data-stream="other"] summary')!;
-    expect(other.querySelector('[data-testid="plan-stream-owner"]')?.textContent).toBe("assignee: cy");
+    expect(other.querySelector('[data-testid="stream-owner"]')?.textContent).toBe("assignee: cy");
     expect(other.querySelector('[data-met="true"]')?.textContent).toContain("old");
-    const steps = target.querySelectorAll('[data-testid="plan-step"]');
+    const steps = target.querySelectorAll('[data-testid="streams-step"]');
     expect(steps.length).toBe(1);
     const fresh = steps[0]!.querySelector('[data-stream="new"]')!;
-    expect(fresh.querySelector('[data-testid="plan-stream-after"] [data-met="true"]')?.textContent).toContain("old");
+    expect(fresh.querySelector('[data-testid="stream-after"] [data-met="true"]')?.textContent).toContain("old");
     expect(fresh.querySelector('[aria-current="step"]')?.getAttribute("data-id")).toBe("PLN-n1n1");
     destroy();
   });
 
   it("hides what the shared filters do not match (TCK-rxzg)", async () => {
-    views.enter("PLN", "plan");
+    views.enter("PLN", "streams");
     views.setShared("q", "c3c3");
-    const { target, destroy } = mountInto(Plan, { code: "PLN", feed: new ProjectFeed() });
+    const { target, destroy } = mountInto(Streams, { code: "PLN", feed: new ProjectFeed() });
     await settled(() => {
-      expect(target.querySelectorAll('[data-testid="plan-stream"]').length).toBe(1);
+      expect(target.querySelectorAll('[data-testid="stream"]').length).toBe(1);
     });
     const a = target.querySelector('[data-stream="A"]')!;
-    expect(a.querySelectorAll('[data-testid="plan-card"]').length).toBe(1);
-    // The whole plan still speaks: progress, state, chips.
-    expect(a.querySelector('[data-testid="plan-stream-progress"]')?.textContent).toBe("1/3 done");
-    expect(a.querySelector('[data-testid="plan-stream-hidden"]')?.textContent).toBe("2 hidden by filters, including Next");
-    expect(target.querySelector('[data-testid="plan-summary"]')?.textContent).toContain("3 streams");
-    expect(target.querySelector('[data-testid="plan-unplanned"]')?.textContent).toContain("1 hidden by filters");
+    expect(a.querySelectorAll('[data-testid="streams-card"]').length).toBe(1);
+    // The whole of it still speaks: progress, state, chips.
+    expect(a.querySelector('[data-testid="stream-progress"]')?.textContent).toBe("1/3 done");
+    expect(a.querySelector('[data-testid="stream-hidden"]')?.textContent).toBe("2 hidden by filters, including Next");
+    expect(target.querySelector('[data-testid="streams-summary"]')?.textContent).toContain("3 streams");
+    expect(target.querySelector('[data-testid="streams-none"]')?.textContent).toContain("1 hidden by filters");
 
     // Typed text opens the folds that hold what it found, and only then.
     views.setShared("q", "a1a1");
     await settled(() => {
-      expect(target.querySelector<HTMLDetailsElement>('[data-stream="A"] [data-testid="plan-finished"]')?.open).toBe(true);
+      expect(target.querySelector<HTMLDetailsElement>('[data-stream="A"] [data-testid="streams-finished"]')?.open).toBe(true);
     });
     views.setShared("q", "");
     await settled(() => {
-      expect(target.querySelector<HTMLDetailsElement>('[data-stream="A"] [data-testid="plan-finished"]')?.open).toBe(false);
+      expect(target.querySelector<HTMLDetailsElement>('[data-stream="A"] [data-testid="streams-finished"]')?.open).toBe(false);
     });
 
     // The first step drops: the second keeps its heading.
     views.setShared("q", "e5e5");
     await settled(() => {
-      expect(target.querySelector('[data-testid="plan-step"]')?.textContent).toContain("Then");
+      expect(target.querySelector('[data-testid="streams-step"]')?.textContent).toContain("Then");
     });
-    expect(target.querySelector('[data-testid="plan-steps"]')?.textContent).not.toContain("Ready now");
+    expect(target.querySelector('[data-testid="streams-steps"]')?.textContent).not.toContain("Ready now");
 
     views.setShared("q", "f6f6");
     await settled(() => {
-      expect(target.querySelector('[data-testid="plan-steps-hidden"]')).not.toBeNull();
+      expect(target.querySelector('[data-testid="streams-steps-hidden"]')).not.toBeNull();
     });
-    expect(target.querySelectorAll('[data-testid="plan-unplanned-item"]').length).toBe(1);
+    expect(target.querySelectorAll('[data-testid="streams-none-item"]').length).toBe(1);
 
     views.setShared("q", "nothing like it");
     await settled(() => {
-      expect(target.querySelector('[data-testid="plan-nothing"]')).not.toBeNull();
+      expect(target.querySelector('[data-testid="streams-nothing"]')).not.toBeNull();
     });
-    target.querySelector<HTMLButtonElement>('[data-testid="plan-clear"]')!.click();
+    target.querySelector<HTMLButtonElement>('[data-testid="streams-clear"]')!.click();
     await settled(() => {
-      expect(target.querySelectorAll('[data-testid="plan-stream"]').length).toBe(3);
+      expect(target.querySelectorAll('[data-testid="stream"]').length).toBe(3);
     });
     destroy();
   });
 
   it("the empty state wins over filters that match nothing", async () => {
-    data = { streams: [], waves: [], unplanned: [left("PLN-f6f6", "Left out")] };
-    views.enter("PLN", "plan");
+    data = { streams: [], waves: [], no_stream: [left("PLN-f6f6", "Left out")] };
+    views.enter("PLN", "streams");
     views.setShared("theme", "none");
-    const { target, destroy } = mountInto(Plan, { code: "PLN", feed: new ProjectFeed() });
+    const { target, destroy } = mountInto(Streams, { code: "PLN", feed: new ProjectFeed() });
     await settled(() => {
-      expect(target.querySelector('[data-testid="plan-empty"]')).not.toBeNull();
+      expect(target.querySelector('[data-testid="streams-empty"]')).not.toBeNull();
     });
-    expect(target.querySelector('[data-testid="plan-nothing"]')).toBeNull();
+    expect(target.querySelector('[data-testid="streams-nothing"]')).toBeNull();
     destroy();
   });
 
   it("says so when every stream is done", async () => {
-    data = { streams: [stream("old", { state: "done" })], waves: [["old"]], unplanned: [] };
-    const { target, destroy } = mountInto(Plan, { code: "PLN", feed: new ProjectFeed() });
+    data = { streams: [stream("old", { state: "done" })], waves: [["old"]], no_stream: [] };
+    const { target, destroy } = mountInto(Streams, { code: "PLN", feed: new ProjectFeed() });
     await settled(() => {
-      expect(target.querySelector('[data-testid="plan-all-done"]')).not.toBeNull();
+      expect(target.querySelector('[data-testid="streams-all-done"]')).not.toBeNull();
     });
-    expect(target.querySelector('[data-testid="plan-empty"]')).toBeNull();
+    expect(target.querySelector('[data-testid="streams-empty"]')).toBeNull();
     destroy();
   });
 
-  it("shows the empty state when there is no plan", async () => {
-    data = { streams: [], waves: [], unplanned: [] };
-    const { target, destroy } = mountInto(Plan, { code: "PLN", feed: new ProjectFeed() });
+  it("shows the empty state when there are no streams", async () => {
+    data = { streams: [], waves: [], no_stream: [] };
+    const { target, destroy } = mountInto(Streams, { code: "PLN", feed: new ProjectFeed() });
     await settled(() => {
-      expect(target.querySelector('[data-testid="plan-empty"]')).not.toBeNull();
+      expect(target.querySelector('[data-testid="streams-empty"]')).not.toBeNull();
     });
-    expect(target.querySelector('[data-testid="plan-unplanned"]')?.textContent).toContain(
+    expect(target.querySelector('[data-testid="streams-none"]')?.textContent).toContain(
       "Every todo ticket is in a stream.",
     );
     destroy();

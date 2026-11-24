@@ -128,11 +128,11 @@ test.describe("ticket views (spawned server, hermetic temp projects)", () => {
     await at(page, "/TVW/timeline");
   });
 
-  test("New ticket from Plan opens the composer on the last of Board and List", async ({ page }) => {
+  test("New ticket from Streams opens the composer on the last of Board and List", async ({ page }) => {
     await page.goto(`${p.base}/TVW/list`);
     await expect(page.getByTestId("board-list")).toBeVisible();
-    await page.getByTestId("nav-plan").click();
-    await at(page, "/TVW/plan");
+    await page.getByTestId("nav-streams").click();
+    await at(page, "/TVW/streams");
     await page.getByTestId("nav-new-ticket").click();
     await at(page, "/TVW/list");
     await expect(page.getByTestId("ticket-composer")).toBeVisible();
@@ -152,7 +152,7 @@ test.describe("ticket views (spawned server, hermetic temp projects)", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("history-display")).toHaveClass(/active/);
     await expect(page.getByTestId("filter-count")).toHaveText("1 filter");
-    await page.getByTestId("nav-plan").click();
+    await page.getByTestId("nav-streams").click();
     await page.getByTestId("nav-timeline").click();
     await at(page, "/TVW/timeline?mode=closed&group=parent");
     await page.getByTestId("filter-clear").click();

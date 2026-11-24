@@ -54,7 +54,7 @@
 //!   `data_version` proved a commit. The watcher cannot reconstruct
 //!   intermediate revisions (no history), so such a bump announces
 //!   [`Change::unattributed_external_change`] — a `gap` frame with the
-//!   stream-level gap shape — whose client remedy is refetch-everything.
+//!   event-stream-level gap shape — whose client remedy is refetch-everything.
 //!   The same tail covers every other future "the diff cannot name it"
 //!   commit (mirror-only writes, net-zero fingerprint aggregates) instead
 //!   of leaving them to the paused-only fallback poll. It must not fire
@@ -76,7 +76,7 @@
 //!   the lock, so its twins are always in the ring by the time the
 //!   watcher can scan; [`EventHub::announce`]'s 25 ms grace stays the
 //!   safety net for the commit↦emit race of writers outside the lock
-//!   (DB-only plan and claim writes).
+//!   (DB-only stream and claim writes).
 //! - **Event ids** are monotonic `counters` rows (`event`, INSERT OR
 //!   IGNORE at first use — no schema migration; ids persist across
 //!   restarts so `Last-Event-ID` resume stays meaningful). The SSE writer
@@ -85,7 +85,7 @@
 //! ## Wire contract
 //!
 //! `text/event-stream` + `Cache-Control: no-cache`; named events
-//! (`event: task|comment|question|theme|link|asset|plan|changes|sync|hello|gap`) each carry
+//! (`event: task|comment|question|theme|link|asset|stream|changes|sync|hello|gap`) each carry
 //! an `id:` (the monotonic seq) and a JSON `data:` payload of identity,
 //! never content — clients refetch the resource via normal GETs, which
 //! makes gap-recovery trivial:
@@ -97,7 +97,7 @@
 //! {"type":"theme","id":"feature","kind":"created"}
 //! {"type":"link","kind":"changed","ticket":"TCK-0042"}
 //! {"type":"asset","id":"a-7k2m9xq","ticket":"TCK-0042","kind":"replaced","rev":"<sha256>"}
-//! {"type":"plan","kind":"changed"}            // TCK-0138, id-less
+//! {"type":"stream","kind":"changed"}          // TCK-0138, id-less
 //! {"type":"changes","kind":"seen"}            // TCK-sscm, id-less
 //! {"type":"sync","summary":{"conflicts":1,"missing":0,"extra":0}}
 //! ```
@@ -108,7 +108,7 @@
 //! reconnects get the ring replay (older-than-ring gaps are honest
 //! `event: gap`s) and a forced reconciliation sweep. A heartbeat comment
 //! (default 15 s, `$TICKET_SSE_HEARTBEAT_MS` test hook) keeps proxies
-//! alive; idle watchers emit nothing. Shutdown ends every stream cleanly
+//! alive; idle watchers emit nothing. Shutdown ends every event stream cleanly
 //! (the [`AppState`](super::AppState) watch channel) so the drain never
 //! waits on a live SSE connection.
 //!
@@ -195,7 +195,7 @@ const UNATTRIBUTED_GAP_REASON: &str =
 /// The `reason` line on the board-order gap frame (TCK-0080): the
 /// whole-board order fingerprint moved — canonically a rank-only drag (a
 /// same-column reorder or an imported `rank:` line, TCK-0133), which never
-/// moves a ticket revision. The client remedy is the stream-gap one:
+/// moves a ticket revision. The client remedy is the event-stream gap one:
 /// refetch everything visible (the board re-sorts).
 const BOARD_ORDER_GAP_REASON: &str = "external commit moved the board order";
 
@@ -230,9 +230,9 @@ pub(crate) enum ChangeType {
     /// cannot name WHICH asset moved on the synthetic path; clients
     /// refetch the ticket family.
     Asset,
-    /// TCK-0138: the parallel work plan moved (set, clear, a stream claim
-    /// or release). Id-less: the client refetches `/api/plan`.
-    Plan,
+    /// TCK-0138: the work streams moved (set, clear, a stream claim
+    /// or release). Id-less: the client refetches `/streams`.
+    Stream,
     /// TCK-sscm: a reader of the change list marked it as seen. Id-less:
     /// the client refetches `/api/changes`.
     Changes,
@@ -242,7 +242,7 @@ pub(crate) enum ChangeType {
     /// trip landing back on the baselined revision inside one watcher
     /// window nets to zero revision delta — e.g. a rename followed by a
     /// CLI rename back within ~250 ms). Rendered like the
-    /// stream-level `gap` frames: the client refetches everything.
+    /// event-stream-level `gap` frames: the client refetches everything.
     Gap,
 }
 
@@ -256,7 +256,7 @@ impl ChangeType {
             ChangeType::Theme => "theme",
             ChangeType::Link => "link",
             ChangeType::Asset => "asset",
-            ChangeType::Plan => "plan",
+            ChangeType::Stream => "stream",
             ChangeType::Changes => "changes",
             ChangeType::Sync => "sync",
             ChangeType::Gap => "gap",
@@ -384,12 +384,12 @@ impl Change {
         }
     }
 
-    /// A plan event (TCK-0138): `{"type":"plan","kind":"changed"}` — the
-    /// in-process cores and the watcher's plan fingerprint emit the same
+    /// A work-stream event (TCK-0138): `{"type":"stream","kind":"changed"}` — the
+    /// in-process cores and the watcher's streams fingerprint emit the same
     /// shape, so the ring dedupe matches them.
-    pub fn plan() -> Self {
+    pub fn stream() -> Self {
         Change {
-            ty: ChangeType::Plan,
+            ty: ChangeType::Stream,
             kind: "changed",
             id: String::new(),
             ticket: None,
@@ -445,7 +445,7 @@ impl Change {
     /// a round trip (a rename, a CLI rename back) completing inside one
     /// watcher window, which returns the row to its byte-identical
     /// baselined revision. The payload rides the
-    /// stream-level gap shape (`{"type":"gap","reason":…}`) — the
+    /// event-stream-level gap shape (`{"type":"gap","reason":…}`) — the
     /// client's remedy is the same: refetch everything visible.
     fn unattributed_external_change() -> Self {
         Change {
@@ -491,7 +491,7 @@ impl Change {
         let mut map = Map::new();
         map.insert("type".into(), json!(self.ty.as_str()));
         if self.ty == ChangeType::Gap {
-            // The gap wire shape matches the stream-level gap frames
+            // The gap wire shape matches the event-stream-level gap frames
             // (`{"type":"gap","reason":…}` — see `gap_frame`): no
             // kind/id/rev fields, one honest cause line.
             map.insert("reason".into(), json!(self.kind));
@@ -709,10 +709,10 @@ struct HubInner {
     /// so the ticket diff cannot see it — this aggregate is what lets the
     /// reconcile announce a board-order gap to connected boards.
     board_print: BoardPrint,
-    /// The plan fingerprint (TCK-0138): a hash over the three plan tables
-    /// in order — plan writes touch no ticket row, so this is what lets
-    /// the reconcile announce an external `plan set`/`claim` as `plan`.
-    plan_print: u64,
+    /// The work streams' fingerprint (TCK-0138): a hash over their three
+    /// tables in order — their writes touch no ticket row, so this is what lets
+    /// the reconcile announce an external `stream set`/`claim` as `stream`.
+    streams_print: u64,
     /// The change marks' fingerprint (TCK-sscm): a mark moves nothing else,
     /// and must not read as an unattributed commit.
     marks_print: i64,
@@ -778,7 +778,7 @@ impl EventHub {
         let link_prints = scan_link_prints(&conn);
         let asset_prints = scan_asset_prints(&conn);
         let board_print = scan_board_print(&conn);
-        let plan_print = scan_plan_print(&conn);
+        let streams_print = scan_streams_print(&conn);
         let marks_print = scan_marks_print(&conn);
         let index_print = scan_index_print(&conn);
         let data_version = conn
@@ -803,7 +803,7 @@ impl EventHub {
                 link_prints,
                 asset_prints,
                 board_print,
-                plan_print,
+                streams_print,
                 marks_print,
                 index_print,
                 reconciled_seq: 0,
@@ -1096,7 +1096,7 @@ impl EventHub {
     /// nameable delta at all — `false` means the observed write(s)
     /// carried nothing the diff can see (all candidates empty), which
     /// the caller may surface as an unattributed gap. The grace stays the
-    /// safety net for writers outside the mirror lock (DB-only plan and
+    /// safety net for writers outside the mirror lock (DB-only stream and
     /// claim writes); mirror-batch writers have emitted before the
     /// watcher can take the lock.
     fn announce(&self, candidates: Vec<Candidate>) -> bool {
@@ -1388,17 +1388,17 @@ impl EventHub {
         }
         inner.asset_prints = assets;
 
-        // 5c. The plan (TCK-0138): one whole-plan fingerprint; a move
-        //     announces the id-less `plan` event the in-process plan cores
+        // 5c. The work streams (TCK-0138): one fingerprint over them all; a
+        //     move announces the id-less `stream` event the in-process cores
         //     emit (deduped against them by the same floors).
-        let plan = scan_plan_print(&inner.conn);
-        if plan != inner.plan_print {
+        let streams = scan_streams_print(&inner.conn);
+        if streams != inner.streams_print {
             candidates.push(Candidate {
-                change: Change::plan(),
+                change: Change::stream(),
                 since: floor,
             });
         }
-        inner.plan_print = plan;
+        inner.streams_print = streams;
 
         // 5d. The change marks (TCK-sscm).
         let marks = scan_marks_print(&inner.conn);
@@ -1417,7 +1417,7 @@ impl EventHub {
         //    fingerprint — a rank-only drag (same-column reorder, or an
         //    imported ticket.md `rank:` line, TCK-0133) moves no ticket
         //    revision, so the
-        //    diff above cannot see it. Announced as the stream-level gap
+        //    diff above cannot see it. Announced as the event-stream-level gap
         //    frame with a dedicated reason (id-less by nature — the
         //    aggregate names an ordering, not a row), and ONLY when the
         //    scan found nothing else: a move whose revision changed (or
@@ -1914,11 +1914,11 @@ fn scan_board_print(conn: &Connection) -> BoardPrint {
     print
 }
 
-/// The whole-plan fingerprint (TCK-0138): FNV-1a 64 over every row of the
-/// three plan tables in a fixed order (streams by position, edges, items
+/// The work streams' fingerprint (TCK-0138): FNV-1a 64 over every row of
+/// their three tables in a fixed order (streams by position, edges, items
 /// by stream and position) — any set, clear, claim or release moves it.
-/// A missing table (never on a migrated database) reads as the empty plan.
-fn scan_plan_print(conn: &Connection) -> u64 {
+/// A missing table (never on a migrated database) reads as no streams.
+fn scan_streams_print(conn: &Connection) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |field: &str| {
         for byte in field.as_bytes().iter().copied().chain([0x1f]) {
@@ -2352,7 +2352,7 @@ fn ring_covers_change(
         | ChangeType::Question
         | ChangeType::Theme
         | ChangeType::Link
-        | ChangeType::Plan
+        | ChangeType::Stream
         | ChangeType::Changes => {
             if change.id.is_empty() {
                 ring.iter().any(|event| {
@@ -2461,7 +2461,7 @@ pub(super) async fn events_endpoint(
     };
 
     // Subscribe FIRST, snapshot the ring SECOND: events landing between
-    // the two exist in both, and the stream's seq floor (`last_sent`)
+    // the two exist in both, and the event stream's seq floor (`last_sent`)
     // suppresses the duplicate copy. One `latest_seq` read serves both
     // the hello id and the fresh-client floor (an event landing between
     // two reads could otherwise strand itself above the resume point).
@@ -2477,7 +2477,7 @@ pub(super) async fn events_endpoint(
         // other sync store touch.
         Some(resume) => {
             // A future id (a crafted value, or a database restored with
-            // a higher counter) would floor-silence the stream forever:
+            // a higher counter) would floor-silence the event stream forever:
             // clamp it to the newest allocated seq and say so.
             let newest = hub.newest_seq();
             let (resume, ahead) = if resume > newest {
@@ -2537,7 +2537,7 @@ pub(super) async fn events_endpoint(
             }
             loop {
                 tokio::select! {
-                    // Shutdown ends the stream cleanly: the body
+                    // Shutdown ends the event stream cleanly: the body
                     // completes, the connection closes, the drain never
                     // waits on a live SSE client.
                     changed = stream_state.shutdown.changed() => {
@@ -2591,7 +2591,7 @@ struct StreamState {
 }
 
 /// What the live loop does with one broadcast recv result (the pure half
-/// of the stream's select arm — unit-tested because forcing a real
+/// of the event stream's select arm — unit-tested because forcing a real
 /// receiver lag over loopback would need more events than kernel socket
 /// buffers can absorb).
 #[derive(Debug)]
@@ -2600,7 +2600,7 @@ enum LiveFrame {
     Frame(SseEvent),
     /// Suppress (the replayed twin of an already-sent seq).
     Skip,
-    /// End the stream.
+    /// End the event stream.
     End,
 }
 
@@ -2706,7 +2706,7 @@ pub(super) enum GapReason {
     /// The replay ring does not reach back to `Last-Event-ID` (the
     /// retained tail still replays after the gap).
     Underflow,
-    /// `Last-Event-ID` is ahead of the newest allocated seq — the stream
+    /// `Last-Event-ID` is ahead of the newest allocated seq — the event stream
     /// resumes from newest instead (a crafted id or a database restored
     /// with a higher counter must not silence it forever).
     Ahead,
@@ -4289,7 +4289,7 @@ mod tests {
     }
 
     /// The live loop's recv mapping: new seqs frame, replayed twins skip,
-    /// lag becomes the gap nudge, a closed channel ends the stream.
+    /// lag becomes the gap nudge, a closed channel ends the event stream.
     #[test]
     fn live_frame_maps_recv_results() {
         let event = SequencedChange {

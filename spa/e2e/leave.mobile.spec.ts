@@ -59,15 +59,15 @@ test.describe("leaving with unsaved edits, phone", () => {
     await expect(source(page)).toHaveValue("unsaved on purpose\n");
 
     await page.getByTestId("nav-menu").tap();
-    await page.getByTestId("nav-plan").tap();
+    await page.getByTestId("nav-streams").tap();
     await expect(page.getByTestId("leave-dialog")).toBeVisible();
     await shot(page, "dialog-phone-panel");
     await answer(page, "stay");
     await expect(page).toHaveURL(r(`${p.base}/LVP/t/LVP-0001`));
-    await expect(page.getByTestId("nav-plan")).toBeVisible(); // the panel is still there
-    await page.getByTestId("nav-plan").tap();
+    await expect(page.getByTestId("nav-streams")).toBeVisible(); // the panel is still there
+    await page.getByTestId("nav-streams").tap();
     await answer(page, "leave");
-    await expect(page).toHaveURL(`${p.base}/LVP/plan`);
+    await expect(page).toHaveURL(`${p.base}/LVP/streams`);
     await expect(page.getByTestId("nav-panel")).toHaveCount(0);
     // The page takes taps again.
     await page.getByTestId("nav-menu").tap();

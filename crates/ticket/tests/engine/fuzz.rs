@@ -15,7 +15,7 @@
 //!
 //! Inputs are built three ways: token-soup assembly from a
 //! frontmatter-shaped dictionary, structured GENERATION of valid values
-//! (rendered tickets, history logs, patches, plans, anchors), and
+//! (rendered tickets, history logs, patches, streams, anchors), and
 //! byte-level mutations of both. The properties:
 //!
 //! - no panic and no hang on any input (inputs are bounded; the parsers
@@ -26,7 +26,7 @@
 //!   `Conflict`, never `Io`/`Storage`;
 //! - what a renderer writes, its parser reads back: `ticket.md`
 //!   ([`md_projection`]), `history.log`, the two event logs, theme files,
-//!   patches and plans round-trip; accepted inputs are fixed points.
+//!   patches and streams round-trip; accepted inputs are fixed points.
 //!
 //! The private parsers (`questions::parse_batch`, `search::title_query`,
 //! `git_state::parse_packed_refs`) carry in-crate `fuzz_props` modules
@@ -38,8 +38,8 @@ use ticket::hashes::canonicalize_document;
 use ticket::mirror::import::{parse_ticket_md, ParsedTicketMd};
 use ticket::mirror::{render_history_log, render_ticket_md, render_ticket_md_with_parent};
 use ticket::model::{StatusEntry, Ticket, TicketStatus};
-use ticket::plan::ParsedStream;
 use ticket::store::{BoardPosition, TicketPatch};
+use ticket::streams::ParsedStream;
 
 /// Iterations per property: `TICKET_FUZZ_ITERS`, default 100 000.
 fn iterations() -> u64 {
@@ -1285,16 +1285,16 @@ fn patch_json() {
     }
 }
 
-// --- plan::parse_plan --------------------------------------------------------------
+// --- streams::parse_streams --------------------------------------------------------------
 
-const PLAN_TOKENS: &[&str] = &[
+const STREAM_TOKENS: &[&str] = &[
     "## ", "##", "###", "# ", "#", "- ", "* ", "1. ", "~~", " after ", " AFTER ", ",", ";", "\n",
     "\r\n", "TCK-k3v9", "tck-K3V9", "TCK-0042", "TCK-42", "core", "a b", "na/me", "\u{e9}",
 ];
 
-/// Render streams in the plain `plan set` form (the `parse_plan`
+/// Render streams in the plain `stream set` form (the `parse_streams`
 /// cargo-fuzz target carries a copy).
-fn render_plan(streams: &[ParsedStream]) -> String {
+fn render_streams(streams: &[ParsedStream]) -> String {
     let mut out = String::new();
     for stream in streams {
         out.push_str(&format!("## {}", stream.name));
@@ -1310,9 +1310,9 @@ fn render_plan(streams: &[ParsedStream]) -> String {
 }
 
 /// A stream set's content, line numbers aside.
-type PlanShape = Vec<(String, Vec<String>, Vec<String>)>;
+type StreamShape = Vec<(String, Vec<String>, Vec<String>)>;
 
-fn plan_shape(streams: &[ParsedStream]) -> PlanShape {
+fn stream_shape(streams: &[ParsedStream]) -> StreamShape {
     streams
         .iter()
         .map(|stream| {
@@ -1348,17 +1348,17 @@ fn scramble_case(rng: &mut Rng, text: &str) -> String {
         .collect()
 }
 
-/// A noisy `plan set` input and exactly the streams (lines included) it
+/// A noisy `stream set` input and exactly the streams (lines included) it
 /// must parse to: prose, blank lines, level-1 sections (items there are
 /// ignored), every bullet form, strike-through, trailing text.
-fn gen_plan(rng: &mut Rng) -> (String, Vec<ParsedStream>) {
+fn gen_streams(rng: &mut Rng) -> (String, Vec<ParsedStream>) {
     let mut lines: Vec<String> = Vec::new();
     let mut streams: Vec<ParsedStream> = Vec::new();
     let noise = |rng: &mut Rng, lines: &mut Vec<String>, items_ok: bool| {
         for _ in 0..rng.below(3) {
             let line = match rng.below(5) {
                 0 => String::new(),
-                1 => "Some prose about the plan.".to_string(),
+                1 => "Some prose about the streams.".to_string(),
                 2 => "> a quote".to_string(),
                 3 if items_ok => format!("- {}", gen_id(rng)),
                 _ => "   ".to_string(),
@@ -1367,7 +1367,7 @@ fn gen_plan(rng: &mut Rng) -> (String, Vec<ParsedStream>) {
         }
     };
     if rng.chance(2) {
-        lines.push("# Plan".to_string());
+        lines.push("# Streams".to_string());
     }
     noise(rng, &mut lines, true); // items before any stream: ignored
     for _ in 0..rng.below(5) {
@@ -1410,14 +1410,14 @@ fn gen_plan(rng: &mut Rng) -> (String, Vec<ParsedStream>) {
             };
             let tail = rng.pick(&["", ",", ";", " — the note", "  "]);
             lines.push(format!("{bullet} {written}{tail}"));
-            stream.items.push(ticket::plan::ParsedItem {
+            stream.items.push(ticket::streams::ParsedItem {
                 id,
                 line: lines.len(),
             });
         }
         streams.push(stream);
         if rng.chance(4) {
-            lines.push("# Unplanned todo".to_string());
+            lines.push("# Todo in no stream".to_string());
             noise(rng, &mut lines, true);
         }
     }
@@ -1429,26 +1429,26 @@ fn gen_plan(rng: &mut Rng) -> (String, Vec<ParsedStream>) {
     (text, streams)
 }
 
-/// `parse_plan`: a generated stream set parses back exactly (names,
+/// `parse_streams`: a generated stream set parses back exactly (names,
 /// `after` lists, canonical ids, line numbers); a mutation never panics
 /// and is rejected only with a line-numbered `Invalid`.
 #[test]
-fn plan_round_trip() {
+fn streams_round_trip() {
     let mut rng = Rng::new(0x0047_2026_1115_0001);
     for index in 0..iterations() {
-        let (text, streams) = gen_plan(&mut rng);
-        match ticket::plan::parse_plan(&text) {
-            Ok(parsed) => assert_eq!(parsed, streams, "iteration {index}: plan on:\n{text}"),
-            Err(err) => panic!("iteration {index}: a generated plan parses: {err:?}\n{text}"),
+        let (text, streams) = gen_streams(&mut rng);
+        match ticket::streams::parse_streams(&text) {
+            Ok(parsed) => assert_eq!(parsed, streams, "iteration {index}: streams on:\n{text}"),
+            Err(err) => panic!("iteration {index}: a generated input parses: {err:?}\n{text}"),
         }
-        let mutated = mutate_text(&mut rng, &text, PLAN_TOKENS);
-        fuzz_target_property("parse_plan", mutated.as_bytes());
-        if let Err(err) = ticket::plan::parse_plan(&mutated) {
+        let mutated = mutate_text(&mut rng, &text, STREAM_TOKENS);
+        fuzz_target_property("parse_streams", mutated.as_bytes());
+        if let Err(err) = ticket::streams::parse_streams(&mutated) {
             let line = err.details["line"].as_u64().unwrap_or(0) as usize;
             assert!(
                 (1..=mutated.lines().count()).contains(&line)
                     && err.message.starts_with(&format!("line {line}: ")),
-                "iteration {index}: plan error without its line: {err:?}"
+                "iteration {index}: streams error without its line: {err:?}"
             );
         }
     }
@@ -1654,15 +1654,15 @@ fn fuzz_target_property(target: &str, data: &[u8]) {
                 Err(err) => assert_eq!(err.kind, ErrorKind::Invalid, "{err:?}"),
             }
         }
-        "parse_plan" => {
+        "parse_streams" => {
             let text = String::from_utf8_lossy(data);
-            match ticket::plan::parse_plan(&text) {
+            match ticket::streams::parse_streams(&text) {
                 Ok(streams) => {
-                    let again = ticket::plan::parse_plan(&render_plan(&streams));
+                    let again = ticket::streams::parse_streams(&render_streams(&streams));
                     assert_eq!(
-                        again.ok().map(|again| plan_shape(&again)),
-                        Some(plan_shape(&streams)),
-                        "an accepted plan round-trips"
+                        again.ok().map(|again| stream_shape(&again)),
+                        Some(stream_shape(&streams)),
+                        "an accepted input round-trips"
                     );
                 }
                 Err(err) => assert!(

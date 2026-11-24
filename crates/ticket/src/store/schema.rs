@@ -396,8 +396,8 @@ pub(crate) fn migrations() -> &'static [Migration] {
             post_fn: None,
         },
         Migration {
-            // TCK-0138: the parallel work plan — one per project, database
-            // only (never mirrored). `plan_streams` (name, plan order, the
+            // TCK-0138: the work streams — one set per project, database
+            // only (never mirrored). `plan_streams` (name, order, the
             // stream claim), `plan_stream_after` (stream-to-stream
             // ordering — never a `blocks` link), `plan_items` (each
             // stream's ordered tickets; a ticket sits in at most one
@@ -788,7 +788,7 @@ mod tests {
     /// Raw rows valid at schema `n`, each column set the way that level's
     /// write path set it: an open, a closed and a soft-deleted ticket; a
     /// legacy comment and a question with one suggestion below v13; an
-    /// asset from v6; a parent edge from v9; a plan stream from v17; and,
+    /// asset from v6; a parent edge from v9; a work stream from v17; and,
     /// from v2, the index rows those writes maintained.
     fn seed(conn: &Connection, n: usize) {
         if n == 0 {
@@ -940,7 +940,7 @@ mod tests {
                 "INSERT INTO plan_items (stream, position, ticket_id) VALUES ('A', 0, ?1)",
                 params![open],
             )
-            .expect("plan item");
+            .expect("stream item");
         }
         if n >= 2 {
             seed_fts(conn, n);

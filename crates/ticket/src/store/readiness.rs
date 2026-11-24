@@ -1,5 +1,5 @@
 //! Readiness (TCK-sc5p, SPEC §4.4): the ONE rule for "can this ticket start
-//! now?", shared by `next`, `next --stream`, `plan`, `ready` and the web
+//! now?", shared by `next`, `next --stream`, `stream`, `ready` and the web
 //! UI's Ready filter and marks (and the advice on a ticket that starts
 //! blocked).
 //!

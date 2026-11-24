@@ -66,8 +66,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "parse_plan"
-path = "fuzz_targets/parse_plan.rs"
+name = "parse_streams"
+path = "fuzz_targets/parse_streams.rs"
 test = false
 doc = false
 bench = false

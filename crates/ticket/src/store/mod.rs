@@ -22,12 +22,12 @@ mod lookup;
 mod mirror_lines;
 mod mirror_state;
 mod parents;
-mod plan;
 pub mod rank;
 mod reader;
 mod schema;
 mod seeds;
 mod status_notes;
+mod streams;
 #[doc(hidden)]
 pub mod testing;
 mod themes;
@@ -73,7 +73,6 @@ pub use lookup::IdHit;
 pub use mirror_lines::GeneratedLines;
 pub use mirror_state::{GenerationRecord, PriorGeneration};
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
-pub use plan::{DroppedClaim, PlanStreamRow, PlanStreamSpec};
 pub use questions::{
     EditedQuestion, InboxCounts, NewAssetFile, NewQuestion, ProjectQuestion, QuestionFilter,
     QuestionView,
@@ -81,6 +80,7 @@ pub use questions::{
 pub use reader::{ChangeProbe, FileId};
 pub use readiness::{NotReady, NotReadyReasons, ReasonLabels};
 pub(crate) use seeds::DEFAULT_THEMES;
+pub use streams::{DroppedClaim, StreamRow, StreamSpec};
 pub use themes::{
     derive_theme_slug, validate_new_theme, validate_theme_patch, NewTheme, ThemePatch, ThemeUsage,
     ValidTheme,

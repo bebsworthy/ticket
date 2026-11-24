@@ -11,7 +11,7 @@
 # ticket.md → any CLI op auto-imports → both-sides conflict →
 # sync --keep-file → clean → assets → final tree vs golden. Then, in a
 # second project: comments (close/reopen/drift), two-actor claims, board
-# order + next + plan streams, search, delete/restore/purge. The git legs:
+# order + next + streams, search, delete/restore/purge. The git legs:
 # checkout pause, merge-driver union, and two real clones of a bare origin
 # (separate HOME/registry each) converging through push/pull + sync. Exit
 # codes and the `changed:`/`imported:`/conflict markers are asserted at
@@ -323,7 +323,7 @@ DLOG=$(cat "$DIR/discussion.jsonl")
 [ "$(printf '%s\n' "$DLOG" | wc -l | tr -d ' ')" = "6" ] || die "expected 6 events: $DLOG"
 assert_in "$DLOG" '"op":"question.resolve"'
 
-# --- TCK-ztck: comments, actors, board + plan, search, delete/purge -------------------
+# --- TCK-ztck: comments, actors, board + streams, search, delete/purge -------------------
 # A second project, so the golden tree above stays exactly as pinned.
 LPROJ="$WORK/proj2"
 mkdir -p "$LPROJ"
@@ -387,15 +387,15 @@ assert_in "$out" "| 2 | $LA |"
 out=$(t 0 "$BIN" next)
 assert_in "$(printf '%s\n' "$out" | head -1)" "# $LC ·"
 
-step "plan: two streams, s2 after s1"
-out=$(printf '## s1\n- %s\n- %s\n\n## s2 after s1\n- %s\n' "$LC" "$LA" "$LB" | t 0 "$BIN" plan set)
-assert_in "$out" "plan set · 2 streams · 3 tickets"
-out=$(t 0 "$BIN" plan ready)
+step "streams: two streams, s2 after s1"
+out=$(printf '## s1\n- %s\n- %s\n\n## s2 after s1\n- %s\n' "$LC" "$LA" "$LB" | t 0 "$BIN" stream set)
+assert_in "$out" "stream set · 2 streams · 3 tickets"
+out=$(t 0 "$BIN" stream ready)
 assert_in "$out" "- s1 ·"
 case "$out" in *"s2"*) die "s2 must wait on s1: $out" ;; esac
-out=$(t 0 run_as alice "$BIN" plan claim s1)
+out=$(t 0 run_as alice "$BIN" stream claim s1)
 assert_in "$out" "claimed by alice"
-out=$(t 1 run_as bob "$BIN" plan claim s1)
+out=$(t 1 run_as bob "$BIN" stream claim s1)
 assert_in "$out" "already claimed by alice"
 out=$(t 0 run_as bob "$BIN" next --stream s1 --claim)
 assert_in "$(printf '%s\n' "$out" | head -1)" "# $LC ·"
