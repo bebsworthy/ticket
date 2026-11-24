@@ -401,7 +401,7 @@
 
   {#if peekId !== null}
     <!-- The board's peek drawer (TCK-0111), floating over the timeline. -->
-    <PeekDrawer code={projectCode} id={peekId} feed={projectFeed} onclose={peek.close} testid="history-peek" />
+    <PeekDrawer code={projectCode} id={peekId} feed={projectFeed} onclose={peek.close} onopenticket={showPeek} testid="history-peek" />
   {/if}
 </section>
 

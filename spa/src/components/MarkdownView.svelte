@@ -22,17 +22,14 @@
   // (lib/markdown/embeds.ts): chips in the line, cards and diagrams in
   // block hosts, whose click goes to `onOpenAsset`.
   //
-  // TCK-paa6: opt-in `linkifyIds` turns the current project's ticket ids
-  // in the text (outside code and links) into links; a plain click calls
-  // `onopen` (default: the router). The comment-anchored renderer
-  // (CommentableDoc) never sets it.
+  // TCK-ag4w: with `refs` the project's ticket ids in the text become chips
+  // (lib/ticketRefs.svelte.ts). Never inside a button (the inbox rows).
   import { renderDocument } from "../lib/markdown/render.ts";
   import { hydrateDiagrams } from "../lib/markdown/mermaid.ts";
   import { hydrateAssetEmbeds } from "../lib/markdown/embeds.ts";
   import { theme } from "../lib/theme.svelte.ts";
   import { lightboxTarget, type LightboxImage } from "../lib/markdown/lightbox.ts";
-  import { linkifyTicketIds } from "../lib/markdown/linkify.ts";
-  import { router } from "../lib/router.svelte.ts";
+  import { useTicketRefs, type TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import type { AssetRow } from "../api/types.ts";
   import Lightbox from "./Lightbox.svelte";
 
@@ -42,7 +39,7 @@
     assets,
     onOpenAsset,
     inline = false,
-    linkifyIds,
+    refs,
   }: {
     source?: string;
     /** TCK-0099: phrasing-content mode (see the header note). */
@@ -53,13 +50,18 @@
      * calls `onOpenAsset`. */
     assets?: Map<string, AssetRow>;
     onOpenAsset?: (aid: string) => void;
-    /** TCK-paa6: link this project's ticket ids (see the header note). */
-    linkifyIds?: { code: string; onopen?: (id: string) => void };
+    /** TCK-ag4w: show ticket references (see the header note). */
+    refs?: TicketRefs;
   } = $props();
 
   let host: HTMLElement | undefined = $state();
   let warnings: string[] = $state([]);
   let lightbox = $state<LightboxImage | null>(null);
+
+  const ticketRefs = useTicketRefs(
+    () => refs,
+    () => source,
+  );
 
   $effect(() => {
     const target = host;
@@ -74,10 +76,8 @@
       span.append(...Array.from(lone.childNodes));
       rendered = span;
     }
-    if (linkifyIds) {
-      const { code, onopen } = linkifyIds;
-      linkifyTicketIds(rendered, code, onopen ?? ((id) => router.go(`/${code}/t/${encodeURIComponent(id)}`)));
-    }
+    void ticketRefs.key;
+    ticketRefs.wrap(result.leaves, target);
     target.replaceChildren(rendered);
     warnings = result.warnings;
     const pass = new AbortController();
@@ -101,6 +101,11 @@
       pass.abort();
       target.replaceChildren();
     };
+  });
+
+  // After the render effect: a status or title change repaints in place.
+  $effect(() => {
+    if (host) ticketRefs.paint(host);
   });
 
   function onClick(event: MouseEvent): void {
@@ -194,16 +199,6 @@
   .md-view :global(.md-render .unsafe-link) {
     color: var(--tk-danger);
     text-decoration: line-through;
-  }
-  .md-view :global(a.tid) {
-    color: var(--tk-accent);
-    font-family: var(--tk-font-mono);
-    font-size: 0.92em;
-    text-decoration: none;
-    white-space: nowrap;
-  }
-  .md-view :global(a.tid:hover) {
-    text-decoration: underline;
   }
   .md-warnings {
     color: var(--tk-danger);

@@ -50,7 +50,7 @@
   // TCK-c04z: `readonly` (a soft-deleted ticket) keeps every chip and its
   // navigation but offers no write: no + Add, picker, remove, Change,
   // + New child or mismatch fix.
-  import { linkAdd, linkRemove, type LinkKindName, type LinkChangeData } from "../api/links.ts";
+  import { cycleText, linkAdd, linkRemove, type LinkKindName } from "../api/links.ts";
   import { taskShow, tasksList } from "../api/tasks.ts";
   import type { LinkIds, NotReadyReason, Ticket } from "../api/types.ts";
   import type { FamilyRef } from "../api/types.ts";
@@ -235,15 +235,6 @@
   let notice = $state<string | null>(null); // the verbatim cycle warning
   let error = $state<string | null>(null);
 
-  function renderCycle(change: LinkChangeData): void {
-    // The server's `warning` is the CLI line verbatim (one source for the
-    // exact bytes); the `cycle` join is the TCK-0025 fallback for older
-    // payloads — identical output by construction.
-    notice =
-      change.warning ??
-      (change.cycle ? `⚠ blocks cycle detected: ${change.cycle.join(" → ")}` : null);
-  }
-
   async function addLink(kind: LinkKindName, other: string): Promise<void> {
     if (busy || readonly) return;
     busy = true;
@@ -251,7 +242,7 @@
     notice = null;
     try {
       const change = await linkAdd(id, kind, other);
-      renderCycle(change);
+      notice = cycleText(change);
       closePicker(); // the one close path that clears the debounce + stales flights
       onChanged?.();
       if (hintsOf(change).length > 0) onHints?.(change);

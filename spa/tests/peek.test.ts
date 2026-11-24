@@ -173,6 +173,7 @@ describe("PeekDrawer", () => {
       id: "TCK-0001",
       feed: new ProjectFeed(),
       onclose,
+      onopenticket: () => {},
       testid: "history-peek",
     });
     teardown = harness.destroy;
@@ -192,6 +193,7 @@ describe("PeekDrawer", () => {
       id: "TCK-0001",
       feed: new ProjectFeed(),
       onclose: () => {},
+      onopenticket: () => {},
       from: "q-abc",
     });
     teardown = harness.destroy;

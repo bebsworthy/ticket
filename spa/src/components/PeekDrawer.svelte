@@ -17,6 +17,7 @@
     id,
     feed,
     onclose,
+    onopenticket,
     from,
     testid = "peek",
     label,
@@ -26,6 +27,8 @@
     id: string;
     feed: ProjectFeed;
     onclose: () => void;
+    /** A ticket reference in the drawer was opened (TCK-ag4w): show it. */
+    onopenticket: (id: string) => void;
     /** The question (qid) the drawer was opened from. */
     from?: string;
     /** The drawer's testid; the bar's buttons are `<testid>-full` / `-close`. */
@@ -68,7 +71,7 @@
     >✕</button>
   </div>
   {#key id}
-    <Detail {code} {id} {feed} embedded fromQuestion={from} />
+    <Detail {code} {id} {feed} embedded {onopenticket} fromQuestion={from} />
   {/key}
 </aside>
 

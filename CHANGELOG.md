@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-ag4w — Ticket ids in text are links, and can be linked.** An id in a
+  description, spec, comment, question or answer shows the ticket's status and,
+  on hover, its title; a click opens it. The small menu beside it relates the
+  ticket you are reading to it, or makes it a blocker, blocked or the parent.
+  Copying and commenting across an id work as before.
 - **TCK-p3gf — Ready filter and what holds a card back.** A `Ready` toggle in
   the filter row of Board, List, Timeline and Plan (`?ready=1`) keeps the
   tickets that can start now, by the rule `ticket ready` uses. The `blocked`

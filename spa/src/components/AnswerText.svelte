@@ -8,6 +8,7 @@
   // `inline` is the one-line rows' form (QuestionOutcome, the inbox list):
   // chips instead of cards, and small images.
   import type { AssetRow } from "../api/types.ts";
+  import type { TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import MarkdownView from "./MarkdownView.svelte";
 
   let {
@@ -17,6 +18,7 @@
     assetUrls,
     assets,
     onOpenAsset,
+    refs,
     testid,
   }: {
     source: string;
@@ -26,12 +28,13 @@
     assetUrls?: Map<string, string>;
     assets?: Map<string, AssetRow>;
     onOpenAsset?: (aid: string) => void;
+    refs?: TicketRefs;
     testid?: string;
   } = $props();
 </script>
 
 <div class="text" class:inline class:quoted data-testid={testid}>
-  <MarkdownView {source} {inline} {assetUrls} {assets} {onOpenAsset} />
+  <MarkdownView {source} {inline} {assetUrls} {assets} {onOpenAsset} {refs} />
 </div>
 
 <style>
@@ -51,10 +54,10 @@
   .text :global(.md-render > p + p)::before {
     content: "\A\A";
   }
-  .quoted :global(.md-render:not(:has(img, button, ul, ol, pre, table, blockquote, hr, h1, h2, h3, h4, h5, h6)))::before {
+  .quoted :global(.md-render:not(:has(img, button:not(.tref-more), ul, ol, pre, table, blockquote, hr, h1, h2, h3, h4, h5, h6)))::before {
     content: "“";
   }
-  .quoted :global(.md-render:not(:has(img, button, ul, ol, pre, table, blockquote, hr, h1, h2, h3, h4, h5, h6)))::after {
+  .quoted :global(.md-render:not(:has(img, button:not(.tref-more), ul, ol, pre, table, blockquote, hr, h1, h2, h3, h4, h5, h6)))::after {
     content: "”";
   }
 

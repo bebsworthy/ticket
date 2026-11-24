@@ -45,9 +45,10 @@
   import ActorLabel from "./ActorLabel.svelte";
   import AnswerText from "./AnswerText.svelte";
   import AssetPicker from "./AssetPicker.svelte";
+  import type { TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import MarkdownView from "./MarkdownView.svelte";
 
-  type PanelView = QuestionView & { ticket: string; ticket_title?: string };
+  type PanelView = QuestionView & { ticket: string; ticket_title?: string; ticket_deleted?: boolean };
 
   let {
     view,
@@ -56,6 +57,7 @@
     assetUrls,
     assets,
     onOpenAsset,
+    refs: given,
     nav,
     ticketLine = true,
     onopenticket,
@@ -75,11 +77,13 @@
     /** The ticket's assets, for the embeds; a click on one asks the host. */
     assets?: Map<string, AssetRow>;
     onOpenAsset?: (aid: string) => void;
+    /** TCK-ag4w: the host's ticket references (default: `onopenticket`). */
+    refs?: TicketRefs;
     /** Top-row prev/next and "N of M"; absent hides them. */
     nav?: { pos: string | null; prev?: () => void; next?: () => void };
     /** The small id + title line above the title. */
     ticketLine?: boolean;
-    /** "Open ticket", the ticket-line id and linkified ids. */
+    /** "Open ticket", the ticket-line id and ticket references. */
     onopenticket?: (ticket: string, from: string) => void;
     /** A top-row "Close esc". */
     onclose?: () => void;
@@ -171,10 +175,14 @@
   const label = $derived(decideLabel(display, selection, multiple));
   const decided = $derived(snapshotOf(current));
   const decidedAt = $derived(decisionDate(current));
-  const linkify = $derived({
-    code,
-    onopen: onopenticket ? (id: string) => onopenticket(id, current.id) : undefined,
-  });
+  const refs = $derived<TicketRefs>(
+    given ?? {
+      code,
+      self: current.ticket,
+      onopen: onopenticket ? (id: string) => onopenticket(id, current.id) : undefined,
+      readonly: view.ticket_deleted === true,
+    },
+  );
 
   function draft(which: DecisionBox): string {
     return questionDrafts[draftKey(code, current.id, which)] ?? "";
@@ -553,7 +561,7 @@
   {/if}
 
   <svelte:element this={hTag} class="qtitle" data-testid="q-question">
-    <MarkdownView source={display.title} inline {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} />
+    <MarkdownView source={display.title} inline {assetUrls} {assets} {onOpenAsset} {refs} />
   </svelte:element>
 
   <p class="asked" data-testid="q-asked">
@@ -598,7 +606,7 @@
       {/if}
       {#if decided.answer !== null}
         <div class="note" data-testid="q-decided-note">
-          <AnswerText source={decided.answer} {assetUrls} {assets} {onOpenAsset} />
+          <AnswerText source={decided.answer} {assetUrls} {assets} {onOpenAsset} {refs} />
         </div>
       {/if}
     </div>
@@ -622,7 +630,7 @@
       {/if}
       {#if current.clarify.note}
         <div class="note" data-testid="q-clarify-note">
-          <AnswerText source={current.clarify.note} {assetUrls} {assets} {onOpenAsset} />
+          <AnswerText source={current.clarify.note} {assetUrls} {assets} {onOpenAsset} {refs} />
         </div>
       {/if}
     </div>
@@ -631,7 +639,7 @@
   {#if display.context !== null}
     <div class="ctx" data-testid="q-context">
       <svelte:element this={subTag} class="tk-section-label ctx-label">Context</svelte:element>
-      <MarkdownView source={display.context} {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} />
+      <MarkdownView source={display.context} {assetUrls} {assets} {onOpenAsset} {refs} />
       {#if display.contextNote === "split"}
         <p class="splitnote" data-testid="q-split-note">{SPLIT_NOTE}</p>
       {/if}
@@ -692,14 +700,14 @@
             <span class="body">
               <span class="h">
                 <span class="otitle" data-testid="q-option-title"
-                  ><MarkdownView source={option.title} inline {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} /></span
+                  ><MarkdownView source={option.title} inline {assetUrls} {assets} {onOpenAsset} {refs} /></span
                 >
                 {#if option.recommended}<span class="recb" data-testid="q-badge-recommended">Recommended</span>{/if}
                 {#if current.default === n}<span class="defb" data-testid="q-badge-default">Default if unanswered</span>{/if}
               </span>
               {#if option.detail}
                 <span class="d" data-testid="q-option-detail"
-                  ><MarkdownView source={option.detail} {assetUrls} {assets} {onOpenAsset} linkifyIds={linkify} /></span
+                  ><MarkdownView source={option.detail} {assetUrls} {assets} {onOpenAsset} {refs} /></span
                 >
               {/if}
             </span>

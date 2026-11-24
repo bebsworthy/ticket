@@ -3,9 +3,9 @@ id: TCK-ag4w
 
 title: Ticket references in text become link actions
 
-status: backlog
-closed:
-status_changed: 2026-11-24T04:24:16Z
+status: done
+closed: 2026-11-24T12:37:42Z
+status_changed: 2026-11-24T12:37:42Z
 
 theme: web-ui
 
@@ -15,11 +15,11 @@ created: 2026-11-14T21:45:52Z
 
 blocks: []
 
-related: []
+related: [TCK-9hkw, TCK-kzns]
 
 parent:
 
-rank: 5898240
+rank:
 ---
 
 # Description

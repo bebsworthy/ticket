@@ -14,6 +14,7 @@
   import { absoluteStamp, ageAgo, ageOf, decisionDate, localDate, outcomeOf } from "../lib/questions.ts";
   import ActorLabel from "./ActorLabel.svelte";
   import AnswerText from "./AnswerText.svelte";
+  import type { TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import MarkdownView from "./MarkdownView.svelte";
 
   let {
@@ -21,6 +22,7 @@
     assetUrls,
     assets,
     onOpenAsset,
+    refs,
     compact = false,
     waiting = false,
   }: {
@@ -28,6 +30,7 @@
     assetUrls?: Map<string, string>;
     assets?: Map<string, AssetRow>;
     onOpenAsset?: (aid: string) => void;
+    refs?: TicketRefs;
     /** The dense form (the ticket tab's collapsed card). */
     compact?: boolean;
     /** The Waiting on agent form of the meta line. */
@@ -47,13 +50,13 @@
           {#if index > 0}<span class="sep" aria-hidden="true"> + </span>{/if}
           <span class="option" data-testid="q-outcome-option" data-n={option.n}>
             <span class="tick" aria-hidden="true">✓</span>
-            Option {option.n} · <MarkdownView source={option.text} inline {assetUrls} {assets} {onOpenAsset} />
+            Option {option.n} · <MarkdownView source={option.text} inline {assetUrls} {assets} {onOpenAsset} {refs} />
           </span>
         {/each}
       </p>
       {#if outcome.answer !== null}
         <div class="note" data-testid="q-outcome-note">
-          <span class="label">note:</span> <AnswerText source={outcome.answer} inline {assetUrls} {assets} {onOpenAsset} />
+          <span class="label">note:</span> <AnswerText source={outcome.answer} inline {assetUrls} {assets} {onOpenAsset} {refs} />
         </div>
       {/if}
     {:else if outcome.answer !== null}
@@ -65,6 +68,7 @@
           {assetUrls}
           {assets}
           {onOpenAsset}
+          {refs}
           testid="q-outcome-answer"
         />
         <span class="label">free-text answer</span>

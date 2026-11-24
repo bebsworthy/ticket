@@ -98,6 +98,12 @@ export function peekQuery<T>(key: string): T | undefined {
   return cache.get(key)?.data as T | undefined;
 }
 
+/** Fetch `key` again: what its fetcher asks for has changed (TCK-ag4w). */
+export function refetch(key: string): Promise<void> {
+  const q = cache.get(key);
+  return q ? load(q) : Promise.resolve();
+}
+
 /** Mark a mounted entry: register on mount, unregister on destroy. */
 export function trackMounted<T>(q: QueryEntry<T>, isMounted: boolean): void {
   q.mounted = isMounted;

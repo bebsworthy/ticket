@@ -71,6 +71,7 @@
   import { invalidateTaskLists, type ProjectFeed, type SseEvent } from "../events/feed.svelte.ts";
   import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import type { TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
@@ -154,6 +155,7 @@
     feed,
     embedded = false,
     fromQuestion,
+    onopenticket,
   }: {
     code: string;
     id: string;
@@ -164,6 +166,9 @@
     /** TCK-srfk: embedded in a question's ticket drawer — the qid being
      * decided, named in the header in place of the decide banner. */
     fromQuestion?: string;
+    /** TCK-ag4w: the drawer's host shows another ticket in it. Without it a
+     * ticket reference goes to that ticket's page. */
+    onopenticket?: (id: string) => void;
   } = $props();
 
   // Query keys capture the id and project ONCE (the shell remounts this
@@ -178,6 +183,13 @@
   const show = useQuery<TaskShowData>(key(`/api/tasks/${ticketId}`), () => taskShow(ticketId));
   // TCK-c04z: the ONE read-only switch (see the header note).
   const isDeleted = $derived(show.data?.deleted === true);
+  /** TCK-ag4w: the references in this ticket's texts. */
+  const refs = $derived<TicketRefs>({
+    code: projectCode,
+    self: show.data?.ticket.id ?? ticketId,
+    onopen: onopenticket,
+    readonly: isDeleted,
+  });
   // TCK-0128: reached by a legacy alias (`/TCK/t/TCK-0042`) or a
   // non-canonical spelling — swap the URL for the canonical id the server
   // answered with (the route remounts on the canonical id, so every key,
@@ -1531,7 +1543,7 @@
               >
               ·
               <span data-testid="decide-banner-title"
-                ><MarkdownView source={displayQuestion(first).title} inline {assetUrls} assets={assetRows} onOpenAsset={openAsset} /></span
+                ><MarkdownView source={displayQuestion(first).title} inline {assetUrls} assets={assetRows} onOpenAsset={openAsset} {refs} /></span
               >
             </span>
             <button
@@ -1741,6 +1753,7 @@
                     {assetUrls}
                     assets={assetRows}
                     onOpenAsset={openAsset}
+                    {refs}
                     onToast={toast}
                     onRemoved={noteRemoved}
                   />
@@ -1779,6 +1792,7 @@
                     {assetUrls}
                     assets={assetRows}
                     onOpenAsset={openAsset}
+                    {refs}
                     onToast={toast}
                     onRemoved={noteRemoved}
                   />
@@ -1841,7 +1855,7 @@
                       onclick={() => void jumpToComment(row)}
                     >{excerpt(row.src_text)}</button>
                     <div class="thread-body" data-testid="comment-row-text">
-                      <MarkdownView source={row.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} />
+                      <MarkdownView source={row.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} {refs} />
                     </div>
                   </li>
                 {/each}
@@ -1900,7 +1914,7 @@
 
               {#if !isOpen && view.status !== "open"}
                 <!-- TCK-y72z: the outcome on the collapsed card. -->
-                <QuestionOutcome {view} {assetUrls} assets={assetRows} onOpenAsset={openAsset} compact />
+                <QuestionOutcome {view} {assetUrls} assets={assetRows} onOpenAsset={openAsset} {refs} compact />
               {/if}
 
               {#if isOpen}
@@ -1913,6 +1927,7 @@
                   {assetUrls}
                   assets={assetRows}
                   onOpenAsset={openAsset}
+                  {refs}
                   actions={isDeleted ? undefined : questionActions(view)}
                   ticketLine={false}
                   headingLevel={3}
@@ -1922,7 +1937,7 @@
                 {#if view.answer}
                   <blockquote class="answer" data-testid="question-answer">
                     <strong>Answer</strong> (<span title={absoluteStamp(view.answer.date)}>{ageOf(view.answer.date)}</span>):
-                    <AnswerText source={view.answer.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} />
+                    <AnswerText source={view.answer.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} {refs} />
                     {#if view.status !== "resolved" && !isDeleted}
                       <!-- TCK-6cbv: clear the free answer. -->
                       <button
@@ -2208,6 +2223,7 @@
           {assetUrls}
           assets={assetRows}
           onOpenAsset={openAsset}
+          {refs}
           actions={questionActions(decidePanelView)}
           ticketLine={false}
           onclose={closeDecide}

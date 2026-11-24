@@ -29,6 +29,7 @@
 // first `hello` instead, since there is no id to resume from.
 //
 // Invalidation map (journal): task -> the ticket family + the board list
+// + the ticket references (TCK-ag4w)
 // + the registry counts (TCK-0053, TCK-590a: the switcher's /api/projects rows
 // carry open-ticket counts, which a status move changes); comment -> the
 // ticket family; question -> the ticket family + the board lists + the
@@ -394,6 +395,8 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         invalidate("/api/tasks");
         // TCK-0119: the history timeline (every status move lands there).
         invalidate("/api/history");
+        // TCK-ag4w: a ticket reference shows the ticket's title and status.
+        invalidate("/api/refs");
         // TCK-0138: stream states derive from ticket status.
         invalidate("/api/plan");
         // TCK-7v8m: inbox rows and the question page carry the ticket's

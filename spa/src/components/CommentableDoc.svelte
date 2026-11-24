@@ -38,6 +38,7 @@
   import Lightbox from "./Lightbox.svelte";
   import { RenderContext } from "../lib/markdown/anchor.ts";
   import { absoluteStamp, ageAgo } from "../lib/questions.ts";
+  import { useTicketRefs, type TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import {
     applyOverlays,
     buildCommentBody,
@@ -63,6 +64,7 @@
     assetUrls,
     assets,
     onOpenAsset,
+    refs,
     onToast = (_text: string) => {},
     onRemoved = (_comment: CommentView) => {},
   }: {
@@ -91,6 +93,8 @@
      * calls `onOpenAsset`. */
     assets?: Map<string, AssetRow>;
     onOpenAsset?: (aid: string) => void;
+    /** TCK-ag4w: show ticket references, here and in the threads. */
+    refs?: TicketRefs;
     onToast?: (text: string) => void;
     onRemoved?: (comment: CommentView) => void;
   } = $props();
@@ -101,6 +105,14 @@
   let warnings = $state<string[]>([]);
   // The live RenderContext for selection mapping — null while locked.
   let ctx: RenderContext | null = null;
+
+  // A dirty pane is the editor preview: an id still being typed is not asked
+  // for.
+  const ticketRefs = useTicketRefs(
+    () => refs,
+    () => content,
+    () => (locked ? 300 : 0),
+  );
 
   $effect(() => {
     const hostEl = host;
@@ -115,7 +127,10 @@
         );
     const scheme = theme.applied;
     const result = renderDocument(content, document, { assetUrls });
-    const context = new RenderContext(result.doc, result.leaves);
+    // TCK-ag4w: the chips BEFORE the overlays, so a comment across an id
+    // marks the pieces the chip left.
+    void ticketRefs.key;
+    const context = new RenderContext(result.doc, ticketRefs.wrap(result.leaves, hostEl));
     hostEl.replaceChildren(result.root);
     warnings = result.warnings;
     // Overlays split text nodes, so selection mapping MUST use the
@@ -149,6 +164,11 @@
     };
   });
 
+  // After the render effect: a status or title change repaints in place.
+  $effect(() => {
+    if (host) ticketRefs.paint(host);
+  });
+
   // Open-thread emphasis (TCK-0061): while a thread's popover is open, its
   // band block lifts to `cmt-band-active` and its own marks/marker lift to
   // `cmt-active` — explicit class toggling (no :has(): jsdom doesn't know
@@ -165,6 +185,7 @@
     void showRemoved;
     void showResolved;
     void locked;
+    void ticketRefs.key;
     if (!hostEl) return;
     for (const el of hostEl.querySelectorAll(".cmt-band-active")) el.classList.remove("cmt-band-active");
     for (const el of hostEl.querySelectorAll(".cmt-active")) el.classList.remove("cmt-active");
@@ -682,7 +703,7 @@
         </div>
       {:else}
         <div class="cdoc-thread-text" data-testid="thread-text">
-          <MarkdownView source={threadRow.text} {assetUrls} {assets} {onOpenAsset} />
+          <MarkdownView source={threadRow.text} {assetUrls} {assets} {onOpenAsset} {refs} />
         </div>
         {#if !threadRow.deleted_at && !readonly}
           <div class="cdoc-row">

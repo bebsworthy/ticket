@@ -13,6 +13,15 @@ use crate::error::{ErrorKind, TicketError};
 
 use super::Store;
 
+/// What a written ticket id names, for showing a mention (TCK-ag4w).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketRef {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub deleted: bool,
+}
+
 /// Record `old → new` inside the caller's transaction. Idempotent for the
 /// same pair; a Conflict when `old` is already aliased to a different id,
 /// or `new` already carries a different alias.
@@ -71,6 +80,30 @@ impl Store {
             )
             .optional()?;
         Ok(found.unwrap_or(id))
+    }
+
+    /// The ticket each of `raw` names (as [`Store::resolve_ticket_id`]
+    /// reads it, deleted tickets included), in order; `None` names nothing.
+    pub fn ticket_refs(&self, raw: &[String]) -> Result<Vec<Option<TicketRef>>, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, status, deleted_at IS NOT NULL AS deleted FROM tickets \
+              WHERE id = COALESCE((SELECT id FROM tickets WHERE id = ?1), \
+                                  (SELECT new_id FROM ticket_aliases WHERE old_id = ?1))",
+        )?;
+        raw.iter()
+            .map(|raw| {
+                stmt.query_row(params![crate::ids::canonical(raw)], |row| {
+                    Ok(TicketRef {
+                        id: row.get("id")?,
+                        title: row.get("title")?,
+                        status: row.get("status")?,
+                        deleted: row.get("deleted")?,
+                    })
+                })
+                .optional()
+                .map_err(TicketError::from)
+            })
+            .collect()
     }
 
     /// The alias target of a legacy id, if one was recorded.

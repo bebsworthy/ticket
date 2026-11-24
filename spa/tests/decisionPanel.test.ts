@@ -352,6 +352,7 @@ describe("DecisionPanel: layout, links and keys", () => {
   });
 
   it("ticket ids of this project become links; a plain click opens, a modifier click is the browser's", async () => {
+    fakeApi({ tasks: [{ id: "TCK-k3v9", title: "Cache spike", status: "done", deleted_at: null } as never] });
     const onopenticket = vi.fn();
     const target = mount({ actions: fakeActions(), onopenticket });
     await settled(() => expect($(target, "q-context")?.querySelector("a.tid")).not.toBeNull());

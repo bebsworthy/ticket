@@ -12,6 +12,7 @@
   import { GlobalFeed, ProjectFeed } from "./events/feed.svelte.ts";
   import CommandPalette from "./components/CommandPalette.svelte";
   import ShortcutHelp from "./components/ShortcutHelp.svelte";
+  import TicketRefMenu from "./components/TicketRefMenu.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import { isTicketView } from "./lib/lastView.ts";
   import { layout } from "./lib/layout.svelte.ts";
@@ -176,6 +177,7 @@
       <CommandPalette {code} />
     {/key}
     <ShortcutHelp />
+    <TicketRefMenu />
   {/if}
 </div>
 

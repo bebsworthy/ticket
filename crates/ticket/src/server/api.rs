@@ -196,6 +196,7 @@ fn project_router() -> axum::Router<AppState> {
         .route("/tasks/{id}/chain", axum::routing::get(task_chain))
         .route("/tasks/{id}/brief", axum::routing::get(task_brief))
         .route("/tasks/{id}/similar", axum::routing::get(task_similar))
+        .route("/refs", axum::routing::get(ticket_refs))
         .route("/themes", axum::routing::get(themes_list).post(theme_add))
         .route(
             "/themes/{slug}",
@@ -1963,6 +1964,40 @@ async fn task_brief(
     axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
     respond_with(project, move |resolved| brief::brief_with(resolved, &id)).await
+}
+
+/// `GET /api/projects/{code}/refs?id=&id=…` (TCK-ag4w) — what the ids
+/// written in a text name: `data = {rows: [{ref, id, title, status,
+/// deleted}]}`, `ref` as asked; an id that names no ticket has no row.
+async fn ticket_refs(ProjectPath(project): ProjectPath, request: Request) -> Response {
+    let parsed = match parse_query(request.uri()) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = parsed.known(&["id"]) {
+        return error_response(err);
+    }
+    let ids = parsed.many("id");
+    respond_with(project, move |resolved| {
+        let found = resolved.store.ticket_refs(&ids)?;
+        let rows: Vec<Value> = ids
+            .iter()
+            .zip(found)
+            .filter_map(|(raw, row)| {
+                row.map(|row| {
+                    json!({
+                        "ref": raw,
+                        "id": row.id,
+                        "title": row.title,
+                        "status": row.status,
+                        "deleted": row.deleted,
+                    })
+                })
+            })
+            .collect();
+        Ok(Output::new("", json!({ "rows": rows })))
+    })
+    .await
 }
 
 // --- similar (TCK-0030 core, TCK-0060 fallback + panel feed) --------------------------

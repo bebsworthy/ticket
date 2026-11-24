@@ -24,8 +24,16 @@ export interface LinkChangeData extends HintedData {
   replaced?: string;
 }
 
-export function linkAdd(id: string, kind: LinkKindName, other: string): Promise<LinkChangeData> {
-  return request("POST", `/api/tasks/${encodeURIComponent(id)}/links`, { kind, other });
+/** `code`: the ticket's project, when it is not the active route's. */
+export function linkAdd(id: string, kind: LinkKindName, other: string, code?: string): Promise<LinkChangeData> {
+  return request("POST", `/api/tasks/${encodeURIComponent(id)}/links`, { kind, other }, code);
+}
+
+/** The cycle a link add closed, as the server words it (null: none).
+ * `warning` is the CLI line verbatim; the `cycle` join is TCK-0025's
+ * fallback for older payloads, identical by construction. */
+export function cycleText(change: LinkChangeData): string | null {
+  return change.warning ?? (change.cycle ? `⚠ blocks cycle detected: ${change.cycle.join(" → ")}` : null);
 }
 
 export function linkRemove(id: string, kind: LinkKindName, other: string): Promise<LinkChangeData> {

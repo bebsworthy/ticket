@@ -1825,7 +1825,7 @@
   {#if peekId !== null}
     <!-- TCK-0111: the peek drawer — floating over the board (no backdrop:
          the board stays live under it, the cursor keeps driving it). -->
-    <PeekDrawer code={projectCode} id={peekId} {feed} onclose={closePeek} />
+    <PeekDrawer code={projectCode} id={peekId} {feed} onclose={closePeek} onopenticket={showPeek} />
   {/if}
 </section>
 

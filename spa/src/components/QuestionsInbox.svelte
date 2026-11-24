@@ -76,6 +76,7 @@
   import { palette } from "../lib/palette.svelte.ts";
   import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import type { TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import { assetIndex, assetUrlMap, mentionsAssets, useTicketAssets } from "../lib/assetUrls.ts";
   import { projectKey, type QueryEntry } from "../state/queries.svelte.ts";
   import type { AssetRow, GlobalInboxRow, InboxProject } from "../api/types.ts";
@@ -348,6 +349,16 @@
     }
     if (peek.id === null) peekFrom = from;
     peek.show(ticket, openerFor());
+  }
+
+  /** TCK-ag4w: the ticket references of a row's texts. */
+  function rowRefs(row: GlobalInboxRow): TicketRefs {
+    return {
+      code: row.project,
+      self: row.ticket,
+      onopen: (id) => openTicket(row.project, id, row.id),
+      readonly: row.ticket_deleted,
+    };
   }
 
   function groupLink(event: MouseEvent, path: string): void {
@@ -717,10 +728,10 @@
                 {#if tab === "waiting"}
                   <div class="extra">
                     {#if row.status === "answered"}
-                      <QuestionOutcome view={row} {...embeds(row)} compact waiting />
+                      <QuestionOutcome view={row} {...embeds(row)} refs={rowRefs(row)} compact waiting />
                     {:else if row.clarify?.note}
                       <div class="clar" data-testid="inbox-clarify-note">
-                        <AnswerText source={row.clarify.note} inline {...embeds(row)} />
+                        <AnswerText source={row.clarify.note} inline {...embeds(row)} refs={rowRefs(row)} />
                       </div>
                     {/if}
                     {#if row.status === "answered" && !row.ticket_deleted}
@@ -811,6 +822,7 @@
       id={peek.id}
       {feed}
       onclose={peek.close}
+      onopenticket={(id) => peek.show(id)}
       from={peekFrom ?? selected?.id}
       docked
     />

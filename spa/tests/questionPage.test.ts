@@ -473,16 +473,18 @@ describe("the question page (/:code/q/:qid)", () => {
 
   it("Open ticket and a linkified id open the drawer; another id swaps it in place", async () => {
     rows[0]!.context = "Depends on TCK-0002 first.";
+    api.tasks.push({ id: "TCK-0002", title: "Blocking host", status: "doing", deleted_at: null } as never);
     await open("/TCK/q/q-one");
     await settled(() => expect(doc()).not.toBeNull());
     click('[data-testid="q-open-ticket"]');
     expect(new URLSearchParams(location.search).get("peek")).toBe("TCK-0001");
     const pushed = history.length;
-    const link = [...document.querySelectorAll<HTMLAnchorElement>('[data-testid="q-context"] a')].find(
-      (a) => a.textContent === "TCK-0002",
-    );
-    expect(link).toBeDefined();
-    link!.click();
+    const link = (): HTMLAnchorElement | undefined =>
+      [...document.querySelectorAll<HTMLAnchorElement>('[data-testid="q-context"] a')].find(
+        (a) => a.textContent === "TCK-0002",
+      );
+    await settled(() => expect(link()).toBeDefined());
+    link()!.click();
     flushSync();
     expect(new URLSearchParams(location.search).get("peek")).toBe("TCK-0002");
     expect(history.length).toBe(pushed); // a swap replaces

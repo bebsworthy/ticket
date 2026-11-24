@@ -370,7 +370,7 @@
   {/if}
 
   {#if peek.id !== null}
-    <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} testid="plan-peek" />
+    <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} onopenticket={(id) => peek.show(id)} testid="plan-peek" />
   {/if}
 </section>
 

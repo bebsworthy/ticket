@@ -429,7 +429,15 @@
     </article>
   {/if}
   {#if peek.id !== null}
-    <PeekDrawer code={projectCode} id={peek.id} {feed} onclose={peek.close} from={row?.id ?? target} docked />
+    <PeekDrawer
+      code={projectCode}
+      id={peek.id}
+      {feed}
+      onclose={peek.close}
+      onopenticket={(ticket) => openTicket(ticket)}
+      from={row?.id ?? target}
+      docked
+    />
   {/if}
   <UndoToast onundone={restored} />
   {#if viewing !== null && row}

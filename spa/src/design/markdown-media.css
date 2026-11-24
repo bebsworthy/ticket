@@ -162,3 +162,69 @@
     width: 48px;
   }
 }
+
+/* TCK-ag4w: ticket references (markdown/ticketRefs.ts). The dot and the
+   chevron are drawn here; the text is the id as written. */
+.md-render .tref {
+  background: color-mix(in srgb, var(--tk-text) 6%, transparent);
+  border-radius: 4px;
+  padding: 0.05em 0.1em 0.05em 0.3em;
+  white-space: nowrap;
+}
+.md-render a.tid {
+  color: var(--tk-accent);
+  font-family: var(--tk-font-mono);
+  font-size: 0.92em;
+  text-decoration: none;
+}
+.md-render a.tid::before {
+  background: var(--st);
+  border-radius: 50%;
+  content: "";
+  display: inline-block;
+  height: 0.5em;
+  margin-right: 0.35em;
+  vertical-align: 0.1em;
+  width: 0.5em;
+}
+.md-render a.tid:hover {
+  text-decoration: underline;
+}
+.md-render .tref[data-deleted] a.tid {
+  color: var(--tk-text-muted);
+  text-decoration: line-through;
+}
+.md-render .tref-more {
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  color: var(--tk-text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8em;
+  line-height: 1;
+  margin: 0;
+  /* Not the touch default: it would push the lines apart. `::after` is the
+     target. */
+  min-height: 0;
+  padding: 0.15em 0.3em;
+  position: relative;
+  user-select: none;
+}
+.md-render .tref-more::before {
+  content: "▾";
+}
+.md-render .tref-more::after {
+  content: "";
+  inset: -4px -2px;
+  position: absolute;
+}
+.md-render .tref-more:hover {
+  background: color-mix(in srgb, var(--tk-accent) 14%, transparent);
+  color: var(--tk-text);
+}
+@media (max-width: 767.98px), (pointer: coarse) {
+  .md-render .tref-more::after {
+    inset: -7px -9px -7px -2px;
+  }
+}

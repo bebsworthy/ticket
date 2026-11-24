@@ -46,8 +46,9 @@ export function taskCreate(body: {
   return request("POST", "/api/tasks", body);
 }
 
-export function taskShow(id: string): Promise<TaskShowData> {
-  return request("GET", `/api/tasks/${encodeURIComponent(id)}`);
+/** `code`: the ticket's project, when it is not the active route's. */
+export function taskShow(id: string, code?: string): Promise<TaskShowData> {
+  return request("GET", `/api/tasks/${encodeURIComponent(id)}`, undefined, code);
 }
 
 /** The transitive blocked-by path (TCK-0028's chain line): direct blocker

@@ -1052,6 +1052,7 @@ describe("the inbox route", () => {
       const rows = inboxRows.map((one) => structuredClone(one));
       return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length }));
     }
+    if (path === "/api/refs") return Promise.resolve(ok({ rows: [] }));
     // TCK-srfk: the drawer's embedded ticket.
     const task = /^\/api\/tasks\/(TCK-\d+)(\/[a-z]+)?$/.exec(path);
     if (task && method === "GET") {

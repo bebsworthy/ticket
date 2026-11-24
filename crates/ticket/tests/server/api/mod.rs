@@ -1,11 +1,12 @@
 //! `server::api` — TCK-0020's route matrix (`tasks`, `discussion`,
-//! `relations`, `sync`, `routing`) and TCK-0pk8's route × error-status
+//! `refs`, `relations`, `sync`, `routing`) and TCK-0pk8's route × error-status
 //! table with the router coverage guard (`errors`).
 
 mod assets;
 mod discussion;
 mod errors;
 mod ready;
+mod refs;
 mod relations;
 mod routing;
 mod sync;

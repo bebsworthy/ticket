@@ -205,7 +205,7 @@ function bumpRevision(revision: string): string {
  * filtered: fixtures pair it freely with other filters — and the `limit` window, 0 = all),
  * `GET`/`PATCH /api/tasks/<id>` (PATCH merges into `tasks`, minus the
  * `expect_revision`/`position` verbs, and bumps `revision`) and
- * `/api/themes`. `overrides` runs first: return a Response for a per-test
+ * `/api/themes` and `/api/refs` (over `tasks`). `overrides` runs first: return a Response for a per-test
  * failure mode (422, 409, …) or null to fall through. Anything unrouted
  * is a 404 `not_found` envelope.
  */
@@ -254,6 +254,14 @@ export function fakeApi(seed: FakeApiSeed = {}, overrides?: FakeOverride): FakeA
           tickets: api.tasks.length,
         },
       ]);
+    }
+    // TCK-ag4w: the ticket references, `tasks` as the project.
+    if (path === "/api/refs") {
+      const rows = url.searchParams.getAll("id").flatMap((ref) => {
+        const ticket = api.tasks.find((row) => row.id === ref);
+        return ticket ? [{ ref, id: ticket.id, title: ticket.title, status: ticket.status, deleted: ticket.deleted_at !== null }] : [];
+      });
+      return ok({ rows });
     }
     if (path === "/api/themes" && method === "GET") return ok(api.themes);
     if (path === "/api/tasks" && method === "GET") {
