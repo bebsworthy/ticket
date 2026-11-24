@@ -148,6 +148,7 @@ Options:
       --theme <T>       Theme slug
       --release <N>     Target application release
       --parent <ID>     Parent ticket ID (the new ticket becomes its child)
+      --key <K>         Idempotency key: if a ticket was created with it, print that one instead
   -h, --help            Print help
   -V, --version         Print version
 

@@ -6,6 +6,7 @@ mod content;
 mod fts;
 mod hashes;
 mod ids;
+mod keys;
 mod links;
 mod open;
 mod questions;

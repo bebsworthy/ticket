@@ -12,6 +12,7 @@ mod aliases;
 mod assets;
 mod discussion;
 mod fts;
+mod keys;
 mod links;
 mod mirror_lines;
 mod mirror_state;
@@ -56,6 +57,7 @@ pub use fts::{
     chunk_body, FtsConsistency, FtsHit, FtsRow, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC,
     SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
 };
+pub(crate) use keys::validate_key;
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use mirror_lines::GeneratedLines;
 pub use mirror_state::{GenerationRecord, PriorGeneration};

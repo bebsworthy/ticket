@@ -42,8 +42,9 @@ use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::server::events;
 use crate::store::{
-    invalid_link_kind, invalid_status, BoardPosition, ContentTarget, DeletedFilter, LinkEntries,
-    LinkEntry, LinkKind, ListedTicket, NewTicket, TicketFilter, TicketOrder, TicketPatch,
+    self, invalid_link_kind, invalid_status, BoardPosition, ContentTarget, DeletedFilter,
+    LinkEntries, LinkEntry, LinkKind, ListedTicket, NewTicket, TicketFilter, TicketOrder,
+    TicketPatch,
 };
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
@@ -122,19 +123,20 @@ pub(crate) fn import_notes(reports: &[mirror::RegenReport]) -> Vec<String> {
         .collect()
 }
 
-/// `task new <title> [--status] [--theme] [--release] [--parent]` (env
-/// wrapper).
+/// `task new <title> [--status] [--theme] [--release] [--parent] [--key]`
+/// (env wrapper).
 pub fn cmd_new(
     title: &str,
     status: Option<&str>,
     theme: Option<&str>,
     release: Option<u32>,
     parent: Option<&str>,
+    key: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
     let status = status.map_or(Ok(NEW_STATUS), parse_status_arg)?;
     let mut resolved = resolve(ctx)?;
-    new_with_parent(&mut resolved, title, status, theme, release, parent)
+    new_keyed(&mut resolved, title, status, theme, release, parent, key)
 }
 
 /// Create a ticket and print `TCK-0043` alone on stdout line 1 (agents grep
@@ -162,6 +164,24 @@ pub fn new_with_parent(
     release: Option<u32>,
     parent: Option<&str>,
 ) -> Result<Output, TicketError> {
+    new_keyed(resolved, title, status, theme, release, parent, None)
+}
+
+/// [`new_with_parent`] plus TCK-218a's `--key` (idempotent create): a key
+/// that already names a ticket creates nothing and returns that ticket
+/// ([`key_hit`]).
+pub fn new_keyed(
+    resolved: &mut ResolvedProject,
+    title: &str,
+    status: TicketStatus,
+    theme: Option<&str>,
+    release: Option<u32>,
+    parent: Option<&str>,
+    key: Option<&str>,
+) -> Result<Output, TicketError> {
+    if let Some(key) = key {
+        store::validate_key(key)?;
+    }
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
@@ -170,6 +190,13 @@ pub fn new_with_parent(
     // TCK-0134: the mutation pre-flight (git moved the mirror? new
     // directories pulled?) — `task new` skips the per-ticket import pass.
     let pre = mirror::checkout::preflight(resolved)?;
+    // TCK-218a: a known key answers before the parent is looked at (the
+    // create transaction decides again, for a writer outside the lock).
+    if let Some(key) = key {
+        if let Some(id) = resolved.store.ticket_for_key(key)? {
+            return key_hit(resolved, &id, key, title, pre);
+        }
+    }
     // TCK-0128: `--parent` accepts a legacy id (resolved through its alias).
     let parent = match parent {
         Some(parent) => Some(resolved.store.resolve_ticket_id(parent)?),
@@ -196,15 +223,19 @@ pub fn new_with_parent(
     // TCK-0102/TCK-0128: a new ticket never adopts an existing directory —
     // a drawn id whose `<ID>-*` directory exists is rejected in-transaction
     // and redrawn (the random id needs no number floor).
-    let ticket = {
+    let (ticket, created) = {
         let project: &ResolvedProject = resolved;
-        project.store.create_ticket_with_parent(
+        project.store.create_ticket_keyed(
             &project.shortcode,
             input,
             &|id| mirror::ensure_no_owned_dir(project, id),
             parent,
+            key,
         )?
     };
+    if let (false, Some(key)) = (created, key) {
+        return key_hit(resolved, &ticket.id, key, title, pre);
+    }
     events::emit(resolved, events::Change::task("created", &ticket));
     let mut hints = Vec::new();
     if let Some(parent_id) = parent {
@@ -217,6 +248,11 @@ pub fn new_with_parent(
     report.merge(&mirror::regenerate_ticket(resolved, &ticket.id)?);
     let links = resolved.store.ticket_link_entries(&ticket.id)?;
     let counts = resolved.store.ticket_counts(&ticket.id)?;
+    let mut data = json!({ "id": ticket.id, "ticket": ticket });
+    if let Some(key) = key {
+        data["key"] = json!(key);
+        data["created"] = json!(true);
+    }
     // A brand-new ticket cannot have comments — no query needed (the render
     // signature takes them so every caller shares one contract).
     let out = Output::new(
@@ -225,12 +261,52 @@ pub fn new_with_parent(
             ticket.id,
             render::ticket_show(&ticket, &links, &counts, &[], &[])
         ),
-        json!({ "id": ticket.id, "ticket": ticket }),
+        data,
     )
     .with_warnings(drift_warnings(std::slice::from_ref(&report)))
     .with_notes(import_notes(&[report]))
     .with_advice(status_advice(resolved, None, &ticket)?);
     Ok(parent::attach(out, hints))
+}
+
+/// `task new --key` on a key that already names ticket `id` (TCK-218a):
+/// nothing is created and the call's other values are not applied. The
+/// mirror is regenerated (through the guard): the first run may have died
+/// between its commit and the mirror write.
+fn key_hit(
+    resolved: &ResolvedProject,
+    id: &str,
+    key: &str,
+    title: &str,
+    mut report: mirror::RegenReport,
+) -> Result<Output, TicketError> {
+    report.merge(&mirror::regenerate_ticket(resolved, id)?);
+    let ticket = require(resolved, id)?;
+    let links = resolved.store.ticket_link_entries(id)?;
+    let counts = resolved.store.ticket_counts(id)?;
+    let comments = resolved.store.ticket_comments_for_show(id)?;
+    let assets = resolved.store.list_assets(id, false)?;
+    let mut note = format!(
+        "nothing created: {id} already has key \"{key}\"; this call's title and options were \
+         not applied"
+    );
+    if ticket.title != title {
+        note.push_str(&format!(" (title given: \"{title}\")"));
+    }
+    if ticket.deleted_at.is_some() {
+        note.push_str(&format!(
+            " — it is deleted (restore: ticket task {id} restore)"
+        ));
+    }
+    Ok(Output::new(
+        format!(
+            "{id}\n\n{note}\n\n{}",
+            render::ticket_show(&ticket, &links, &counts, &comments, &assets)
+        ),
+        json!({ "id": ticket.id, "ticket": ticket, "key": key, "created": false }),
+    )
+    .with_warnings(drift_warnings(std::slice::from_ref(&report)))
+    .with_notes(import_notes(&[report])))
 }
 
 /// The advice on the status `new` just entered (`old` is `None` on a
@@ -382,6 +458,8 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
             "open_questions": counts.open_questions,
             "open_question_ids": counts.open_question_ids,
             "open_comment_ids": counts.open_comment_ids,
+            // TCK-218a: the key it was created with (`task new --key`).
+            "key": resolved.store.key_of_ticket(id)?,
             "comments": comments
                 .iter()
                 .map(|comment| crate::comments::comment_json(comment, &ticket))

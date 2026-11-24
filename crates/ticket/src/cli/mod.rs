@@ -513,6 +513,9 @@ pub enum TaskCommand {
         /// Parent ticket ID (the new ticket becomes its child)
         #[arg(long, value_name = "ID")]
         parent: Option<String>,
+        /// Idempotency key: if a ticket was created with it, print that one instead
+        #[arg(long, value_name = "K")]
+        key: Option<String>,
     },
 
     /// `ticket task <ID> …` — operate on an existing ticket

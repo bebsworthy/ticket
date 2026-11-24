@@ -416,20 +416,47 @@ impl Store {
         vacant: &dyn Fn(&str) -> Result<(), TicketError>,
         parent: Option<&str>,
     ) -> Result<Ticket, TicketError> {
+        self.create_ticket_keyed(shortcode, input, vacant, parent, None)
+            .map(|(ticket, _)| ticket)
+    }
+
+    /// [`Store::create_ticket_with_parent`] plus TCK-218a's `--key`: in the
+    /// SAME transaction, a key that already names a ticket returns that
+    /// ticket untouched (`false`: nothing was created) before the rest of
+    /// the input is looked at; a new key is recorded with the new ticket.
+    pub fn create_ticket_keyed(
+        &self,
+        shortcode: &str,
+        input: NewTicket,
+        vacant: &dyn Fn(&str) -> Result<(), TicketError>,
+        parent: Option<&str>,
+        key: Option<&str>,
+    ) -> Result<(Ticket, bool), TicketError> {
         validate_title(&input.title)?;
+        if let Some(key) = key {
+            super::keys::validate_key(key)?;
+        }
         let now = now_utc();
         let actor = self.actor();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = create_ticket_tx(conn, shortcode, input, &now, actor, vacant, &|| {
-            self.draw_id_bits()
-        })
-        .and_then(|ticket| {
+        let result = (|| {
+            if let Some(key) = key {
+                if let Some(id) = super::keys::ticket_of_key(conn, key)? {
+                    return Ok((require_ticket(conn, &id)?, false));
+                }
+            }
+            let ticket = create_ticket_tx(conn, shortcode, input, &now, actor, vacant, &|| {
+                self.draw_id_bits()
+            })?;
             if let Some(parent) = parent {
                 super::parents::parent_set_tx(conn, &ticket.id, parent)?;
             }
-            Ok(ticket)
-        });
+            if let Some(key) = key {
+                super::keys::record_key_tx(conn, key, &ticket.id)?;
+            }
+            Ok((ticket, true))
+        })();
         self.finish_tx(result)
     }
 
@@ -893,6 +920,8 @@ impl Store {
                 "DELETE FROM discussion_aliases WHERE ticket = ?1",
                 params![id],
             )?;
+            // TCK-218a: the key it was created with is free again.
+            conn.execute("DELETE FROM ticket_keys WHERE ticket = ?1", params![id])?;
             // TCK-0016: the index rows die with the ticket.
             super::fts::remove_ticket_rows_in_tx(conn, id)?;
             conn.execute("DELETE FROM tickets WHERE id = ?1", params![id])?;

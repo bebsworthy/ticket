@@ -524,6 +524,17 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ALTER TABLE assets ADD COLUMN created_n INTEGER NOT NULL DEFAULT 0;",
             post_fn: Some(super::assets::backfill_v22),
         },
+        Migration {
+            // TCK-218a: the idempotency keys of `task new --key`.
+            // Database-only: one key per ticket, gone with a purge. No
+            // backfill: no ticket was created with a key before this level.
+            version: 23,
+            sql: "CREATE TABLE IF NOT EXISTS ticket_keys (\n\
+                  \x20 key TEXT PRIMARY KEY,\n\
+                  \x20 ticket TEXT NOT NULL UNIQUE\n\
+                  );",
+            post_fn: None,
+        },
     ]
 }
 
@@ -1078,7 +1089,7 @@ mod tests {
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 22);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 23);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

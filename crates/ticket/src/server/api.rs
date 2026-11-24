@@ -895,13 +895,14 @@ async fn tasks_create(ProjectPath(project): ProjectPath, request: Request) -> Re
         Err(err) => return error_response(err),
     };
     respond_with(project, move |resolved| {
-        task::new_with_parent(
+        task::new_keyed(
             resolved,
             &init.title,
             init.status,
             init.theme.as_deref(),
             init.release,
             init.parent.as_deref(),
+            init.key.as_deref(),
         )
     })
     .await
@@ -916,14 +917,23 @@ struct NewTicketBody {
     release: Option<u32>,
     /// TCK-0116: the new ticket's parent (`task new --parent`).
     parent: Option<String>,
+    /// TCK-218a: the idempotency key (`task new --key`).
+    key: Option<String>,
+}
+
+/// The create-only body keys, lifted out before the shared patch parser.
+struct CreateOnly {
+    parent: Option<String>,
+    key: Option<String>,
 }
 
 /// Validate through the shared patch parser, then impose create rules.
-/// `parent` (TCK-0116) is create-only — the PATCH whitelist never gains it
-/// (parents change through the link endpoints) — so it is lifted out of
-/// the object before the shared parser sees the rest.
+/// `parent` (TCK-0116) and `key` (TCK-218a) are create-only — the PATCH
+/// whitelist never gains them (parents change through the link endpoints,
+/// a key never changes) — so they are lifted out of the object before the
+/// shared parser sees the rest.
 fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
-    let (text, parent) = take_create_parent(text)?;
+    let (text, create_only) = take_create_only(text)?;
     let patch = task::parse_patch(&text)?;
     let title = patch
         .title
@@ -954,16 +964,23 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
         status: patch.status.unwrap_or(task::NEW_STATUS),
         theme: patch.theme.flatten(),
         release,
-        parent,
+        parent: create_only.parent,
+        key: create_only.key,
     })
 }
 
-/// Split `parent` off a `POST /api/projects/{code}/tasks` body: `null`/absent → none, a
-/// non-empty string → the id, anything else Invalid. Bodies that are not a
-/// JSON object pass through untouched (the shared parser owns that error).
-fn take_create_parent(text: &str) -> Result<(String, Option<String>), TicketError> {
+/// Split `parent` and `key` off a `POST /api/projects/{code}/tasks` body:
+/// `null`/absent → none, a (for `parent` non-empty) string → the value,
+/// anything else Invalid; the core validates a key's text. Bodies that are
+/// not a JSON object pass through untouched (the shared parser owns that
+/// error).
+fn take_create_only(text: &str) -> Result<(String, CreateOnly), TicketError> {
     let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(text.trim()) else {
-        return Ok((text.to_string(), None));
+        let none = CreateOnly {
+            parent: None,
+            key: None,
+        };
+        return Ok((text.to_string(), none));
     };
     let parent = match map.remove("parent") {
         None | Some(Value::Null) => None,
@@ -975,7 +992,17 @@ fn take_create_parent(text: &str) -> Result<(String, Option<String>), TicketErro
             ))
         }
     };
-    Ok((Value::Object(map).to_string(), parent))
+    let key = match map.remove("key") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(key)) => Some(key),
+        Some(_) => {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                "key must be a string or null",
+            ))
+        }
+    };
+    Ok((Value::Object(map).to_string(), CreateOnly { parent, key }))
 }
 
 /// `GET /api/projects/{code}/tasks/{id}` — the full `task show` payload (meta, desc,

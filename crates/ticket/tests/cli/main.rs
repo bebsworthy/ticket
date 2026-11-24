@@ -22,6 +22,7 @@ mod embed;
 mod errors;
 mod exec;
 mod fresh_db;
+mod idempotent_create;
 mod import;
 #[cfg(not(feature = "embeddings"))]
 mod index;

@@ -37,10 +37,11 @@
 /// `21` since TCK-6cbv (`questions.clarify_at`, `clarify_note`,
 /// `clarify_by` — the clarify flag); `22` since TCK-5yyv (the
 /// `asset_events` log, `asset_aliases`, `asset_names`, the asset version and
-/// update columns + the legacy-id backfill);
+/// update columns + the legacy-id backfill); `23` since TCK-218a
+/// (`ticket_keys`, the `task new --key` idempotency keys);
 /// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 22;
+pub const STORAGE_SCHEMA_VERSION: u32 = 23;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

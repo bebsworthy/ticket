@@ -307,8 +307,8 @@ chunk cosine above a fixed floor.
 ```
 
 The schema and its history are `store/schema.rs`; the current version is
-`STORAGE_SCHEMA_VERSION` (`consts.rs`). The plan tables and `modified_at`
-are database-only; everything else that is shareable is in the mirror.
+`STORAGE_SCHEMA_VERSION` (`consts.rs`). The plan tables, the `task new`
+keys (`ticket_keys`) and `modified_at` are database-only; everything else that is shareable is in the mirror.
 The search index (`fts`, FTS5) is rebuildable cache; its side table
 `fts_rows` maps each index row to its ticket so a re-index deletes by
 rowid (`store/fts.rs` writes both — never write `fts` directly).

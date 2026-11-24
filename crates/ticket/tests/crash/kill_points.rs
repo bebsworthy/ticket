@@ -29,6 +29,7 @@
 //! | 8 | pre-flight imports ↔ fingerprint record (TCK-0134) | a pulled edit imported, the HEAD move not recorded → the next run re-checks, imports nothing new, sync exit 0 |
 //! | 9 | `asset replace`: file ↔ row (TCK-33rh) | old bytes in lost+found, the new file is importable drift → the next version, sync exit 0 |
 //! | 10 | `asset update --name`: file ↔ row (TCK-33rh) | row, record and log still the old name, the file under the new one with the recorded hash → sync finds the rename (TCK-8n07), exit 0 |
+//! | 11 | `task new --key`: DB commit ↔ mirror files, each file (TCK-218a) | the same command again finds the key, creates nothing and writes the mirror, sync exit 0 (after a file landed without its state row it is row 2's conflict) |
 //!
 //! Every crash row also asserts the TCK-0136 mirror lock is free afterwards
 //! (the kernel releases a dead holder's flock — never a stale lock).
@@ -292,6 +293,42 @@ fn row1_db_commit_vs_mirror_write_heals_clean() {
     let report = sync_clean(&w);
     assert!(!report.contains("stale:"), "converged: {report}");
     common::assert_fts_consistent_at(&w.root);
+}
+
+/// Row 11 — `task new --key` dies after its commit, before each of its
+/// mirror files lands: the retry is the heal — one ticket, its whole
+/// mirror, exit 0.
+#[test]
+fn row11_keyed_create_retry_heals_the_mirror_and_creates_nothing() {
+    for (code, file) in [("KQA", "ticket.md"), ("KQB", "spec.md")] {
+        let w = world(code);
+        let args = ["task", "new", "Keyed", "--key", "run-7"];
+        let out = run(&w, &[("TICKET_TEST_POISON_MIRROR", file)], &args);
+        assert_aborted(&out, "poisoned create must abort");
+        assert_lock_free(&w);
+        let id: String = db(&w)
+            .query_row("SELECT id FROM tickets", [], |row| row.get(0))
+            .expect("the create committed");
+
+        let out = run(&w, &[], &args);
+        assert_eq!(out.status.code(), Some(0), "{file}: {}", both(&out));
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            stdout.starts_with(&format!("{id}\n\nnothing created: ")),
+            "{stdout}"
+        );
+        let rows: i64 = db(&w)
+            .query_row("SELECT COUNT(*) FROM tickets", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(rows, 1, "{file}");
+        let md = first_ticket_md(&w);
+        for name in ["spec.md", "history.log"] {
+            assert!(md.with_file_name(name).is_file(), "{file}: no {name}");
+        }
+        let report = sync_clean(&w);
+        assert!(report.contains("clean: 1"), "{file}: {report}");
+        assert!(!report.contains("reformatted"), "{file}: {report}");
+    }
 }
 
 /// Row 2 — kill between the mirror file write (the atomic rename) and

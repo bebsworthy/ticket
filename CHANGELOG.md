@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-218a — A retried create makes one ticket.** `ticket task new --key K`
+  (and `key` on the create API) returns the ticket already created with that
+  key instead of a second one: same id on line 1, a `nothing created` line,
+  exit 0, `created: false` in `--json`. Keys are per project database, not in
+  the mirror; a soft-deleted ticket keeps its key, a purge frees it. Storage
+  schema 23.
 - **TCK-8aa8 — Starting a blocked ticket says so.** Moving a ticket to doing,
   or claiming it, while something open blocks it (or a parent of it) still
   works, and warns: `warning: PRJ-x has 2 open blockers: …` on the CLI, an

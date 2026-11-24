@@ -133,6 +133,8 @@ fn task_new_parses_with_all_flags() {
         "2",
         "--parent",
         "PRJ-0001",
+        "--key",
+        "run-7",
     ]);
     let Commands::Task {
         command:
@@ -142,6 +144,7 @@ fn task_new_parses_with_all_flags() {
                 theme,
                 release,
                 parent,
+                key,
             },
     } = &cli.command
     else {
@@ -152,6 +155,7 @@ fn task_new_parses_with_all_flags() {
     assert_eq!(theme.as_deref(), Some("ux"));
     assert_eq!(*release, Some(2));
     assert_eq!(parent.as_deref(), Some("PRJ-0001"));
+    assert_eq!(key.as_deref(), Some("run-7"));
 }
 
 #[test]

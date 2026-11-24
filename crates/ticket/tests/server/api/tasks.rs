@@ -9,6 +9,52 @@ use common::api::api_server;
 use common::learn::{create, error_code, fake, ok, r, request, run_cli, status};
 use serde_json::{json, Value};
 
+/// TCK-218a: `key` on the create body is `task new --key`.
+#[test]
+fn a_create_with_a_known_key_returns_that_ticket() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let url = "/api/projects/TCK/tasks";
+    let first = ok(
+        port,
+        "POST",
+        url,
+        Some(r#"{"title":"Once","key":"run-7","status":"todo"}"#),
+    );
+    assert_eq!(first["key"], json!("run-7"));
+    assert_eq!(first["created"], json!(true));
+    let id = first["id"].as_str().expect("an id").to_string();
+
+    // Nothing is applied, and nothing advised (todo without a spec).
+    let again = ok(
+        port,
+        "POST",
+        url,
+        Some(r#"{"title":"Twice","key":"run-7","status":"todo","parent":"TCK-zzzz"}"#),
+    );
+    assert_eq!(again["created"], json!(false));
+    assert_eq!(again["id"], first["id"]);
+    assert_eq!(again["ticket"], first["ticket"]);
+    assert!(again.get("warnings").is_none(), "{again}");
+    let shown = ok(port, "GET", &format!("{url}/{id}"), None);
+    assert_eq!(shown["key"], json!("run-7"));
+
+    let plain = ok(port, "POST", url, Some(r#"{"title":"No key","key":null}"#));
+    assert!(plain.get("key").is_none() && plain.get("created").is_none());
+
+    for (method, path, body) in [
+        ("POST", url.to_string(), r#"{"title":"Bad","key":7}"#),
+        ("POST", url.to_string(), r#"{"title":"Bad","key":""}"#),
+        ("PATCH", format!("{url}/{id}"), r#"{"key":"other"}"#),
+    ] {
+        let (code, reply) = status(port, method, &path, Some(body));
+        assert_eq!(code, 422, "{body}: {reply}");
+        assert_eq!(error_code(&reply), "invalid", "{body}");
+    }
+    let rows = ok(port, "GET", url, None);
+    assert_eq!(rows["rows"].as_array().expect("rows").len(), 2);
+}
+
 #[test]
 fn task_crud_and_content_routes() {
     let server = api_server("TCK");

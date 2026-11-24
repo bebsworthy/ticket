@@ -179,7 +179,9 @@ Exit codes:
    batch your questions for the human in one `ticket task <ID> question add`
    call (how to write them: **Asking the human** below). `move todo` once the
    spec is written. Entering `todo` without one prints a warning: write the
-   spec, or `move backlog`.
+   spec, or `move backlog`. A create you may have to retry takes
+   `--key <any-unique-text>`: the same key again prints the first ticket
+   instead of creating a second one.
 3. **Never poll.** Questions are answered asynchronously by the human. Do
    not spin on `question list`; continue other work or end your turn.
 4. **Read answers with `question list`.** `ticket task <ID>` only counts the

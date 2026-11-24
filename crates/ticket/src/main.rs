@@ -203,12 +203,14 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
             theme,
             release,
             parent,
+            key,
         } => ticket::task::cmd_new(
             title,
             status.as_deref(),
             theme.as_deref(),
             *release,
             parent.as_deref(),
+            key.as_deref(),
             ctx,
         ),
         TaskCommand::Other(tokens) => {

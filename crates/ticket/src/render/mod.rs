@@ -247,7 +247,9 @@ use crate::store::{
 /// TCK-hhx3 **corrects help text**: the `asset` help cites SPEC §4.6
 /// (help-tree.txt: the `task <ID>` page and its own). No render changes;
 /// MD_FMT_VERSION moves to `24` with the re-pinned golden.
-pub const MD_FMT_VERSION: u32 = 24;
+/// TCK-218a **adds `task new --key`** (help-tree.txt). No render changes;
+/// MD_FMT_VERSION moves to `25` with the re-pinned golden.
+pub const MD_FMT_VERSION: u32 = 25;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

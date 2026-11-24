@@ -3,9 +3,9 @@ id: TCK-218a
 
 title: 'Idempotent create — task new --key'
 
-status: backlog
-closed:
-status_changed: 2026-11-14T17:56:54Z
+status: done
+closed: 2026-11-24T10:09:37Z
+status_changed: 2026-11-24T10:09:37Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: [TCK-a22h]
 
 parent:
 
-rank: 5046272
+rank:
 ---
 
 # Description
