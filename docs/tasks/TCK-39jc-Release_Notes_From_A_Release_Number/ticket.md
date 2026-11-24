@@ -3,9 +3,9 @@ id: TCK-39jc
 
 title: Release notes from a release number
 
-status: idea
-closed:
-status_changed: 2026-11-14T21:45:52Z
+status: canceled
+closed: 2026-11-24T04:23:53Z
+status_changed: 2026-11-24T04:23:53Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 5734400
+rank:
 ---
 
 # Description
@@ -41,3 +41,6 @@ ppm-lite IDEA-088 Selection-Based Release Notes Builder (`~/wip/ppm-lite/ideas/I
 
 - **Human:** release notes and a "what's still open in this release" check for free.
 - **Agent:** a reliable source for writing CHANGELOG entries.
+
+## Closed in the backlog review, 2026-11-24
+The release field is unused: no ticket created after 2026-08-24 has one.

@@ -20,7 +20,7 @@ related: [TCK-1s8b, TCK-1znc, TCK-a1hx, TCK-sscm, TCK-tawn, TCK-y734]
 
 parent:
 
-rank: 3702784
+rank: 6311116
 ---
 
 # Description

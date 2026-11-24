@@ -19,7 +19,7 @@ related: [TCK-adk5, TCK-f0k4, TCK-p3gf, TCK-sc5p]
 
 parent:
 
-rank: 5341184
+rank: 6422528
 ---
 
 # Description

@@ -3,9 +3,9 @@ id: TCK-1ps3
 
 title: 'Board signals — WIP limit, aging thresholds, theme swimlanes (reopens decisions)'
 
-status: idea
-closed:
-status_changed: 2026-11-14T21:45:52Z
+status: canceled
+closed: 2026-11-24T04:23:53Z
+status_changed: 2026-11-24T04:23:53Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 6520832
+rank:
 ---
 
 # Description
@@ -42,3 +42,6 @@ ppm-lite kanban plugin `~/wip/ppm-lite/apps/web/src/features/reports/components/
 
 - **Human:** sees overload and stuck work at a glance.
 - **Agent:** `next` could respect the doing limit; a stuck-ticket list is a good session-start check.
+
+## Closed in the backlog review, 2026-11-24
+Conflicts with SPEC §7 (no WIP limits, swimlanes not built), and cards already show their time in the current status.

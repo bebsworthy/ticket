@@ -16,7 +16,7 @@ created: 2026-08-28T09:14:53Z
 
 blocks: []
 
-related: [TCK-3caf, TCK-6whs, TCK-f0k4, TCK-yj16]
+related: [TCK-3caf, TCK-6whs, TCK-f0k4, TCK-y6yk, TCK-yj16]
 
 parent:
 
@@ -35,3 +35,6 @@ No schema change; adds a verb without touching the frozen CLI tree (goldens stil
 - "All blockers done" (AND) semantics; unassigned or lease-expired (see the claim-lease ticket).
 - Test checklist from PlanDB's self-filed bugs (#16–18): blocks edges must gate readiness, readiness must be race-free under concurrent claims, children inherit ancestor blockers.
 - The web half (TCK-p3gf) rides the same function.
+
+## Merged from TCK-y6yk (backlog review 2026-11-24)
+Agents need a hard stop until a human decides. Instead of a new `blocked-by` flavor (`external`/`human`), the gate is an open question: the shared readiness function says whether it makes a ticket not ready, and the card shows it distinctly ("waiting on you"). Which questions count, and whether `next` follows, is the question on this ticket.

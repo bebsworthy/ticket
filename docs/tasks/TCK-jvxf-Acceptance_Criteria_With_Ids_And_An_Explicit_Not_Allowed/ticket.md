@@ -3,9 +3,9 @@ id: TCK-jvxf
 
 title: 'Acceptance criteria with ids and an explicit "not allowed" list'
 
-status: idea
-closed:
-status_changed: 2026-11-14T21:45:52Z
+status: canceled
+closed: 2026-11-24T04:23:53Z
+status_changed: 2026-11-24T04:23:53Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-6n4p]
 
 parent:
 
-rank: 6651904
+rank:
 ---
 
 # Description
@@ -42,3 +42,6 @@ ppm-lite phase workflow `~/wip/ppm-lite/skills/phase-execution-workflow/skills/r
 
 - **Agent:** clear, checkable definition of done; negative requirements stop scope creep.
 - **Human:** reviews against a list instead of re-reading the spec.
+
+## Closed in the backlog review, 2026-11-24
+Merged into TCK-6n4p: criterion ids and the "not allowed" list are there.

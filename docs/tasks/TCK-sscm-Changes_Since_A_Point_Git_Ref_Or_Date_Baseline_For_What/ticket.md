@@ -3,9 +3,9 @@ id: TCK-sscm
 
 title: 'Changes since a point — git-ref or date baseline for "what happened while I was away"'
 
-status: idea
+status: backlog
 closed:
-status_changed: 2026-11-14T21:45:52Z
+status_changed: 2026-11-24T04:24:16Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-2h35, TCK-9trw, TCK-tawn]
 
 parent:
 
-rank: 5603328
+rank: 5963776
 ---
 
 # Description

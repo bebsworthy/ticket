@@ -19,7 +19,7 @@ related: [TCK-hwx5, TCK-y4x8, TCK-yj16]
 
 parent:
 
-rank: 5996544
+rank: 6298009
 ---
 
 # Description

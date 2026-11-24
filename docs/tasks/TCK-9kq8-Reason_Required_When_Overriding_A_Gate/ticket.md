@@ -3,9 +3,9 @@ id: TCK-9kq8
 
 title: Reason required when overriding a gate
 
-status: idea
-closed:
-status_changed: 2026-11-14T21:45:52Z
+status: canceled
+closed: 2026-11-24T04:23:53Z
+status_changed: 2026-11-24T04:23:53Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-8aa8, TCK-ma7j, TCK-s19b]
 
 parent:
 
-rank: 6782976
+rank:
 ---
 
 # Description
@@ -42,3 +42,6 @@ ppm-lite IDEA-010 Ready-to-Start Quality Gate (override requires a logged reason
 
 - **Human:** sees why rules were bypassed, in the ticket's history.
 - **Agent:** the reason is there for the next agent instead of being rediscovered.
+
+## Closed in the backlog review, 2026-11-24
+Merged into TCK-s19b: the reason is a note on the status change, like close evidence.

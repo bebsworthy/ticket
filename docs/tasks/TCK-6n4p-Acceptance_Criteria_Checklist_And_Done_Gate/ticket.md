@@ -20,7 +20,7 @@ related: [TCK-jvxf, TCK-s19b, TCK-y6yk]
 
 parent:
 
-rank: 2211840
+rank: 6284902
 ---
 
 # Description
@@ -30,3 +30,9 @@ rank: 2211840
 Spec gains an optional `## Acceptance` checklist rendered with checkboxes on detail; moving to done is refused while boxes are unchecked (override via --force / UI confirm); optional project-level "definition of done" prepended to new specs.
 
 **Contract note**: markdown format change ⇒ MD_FMT_VERSION + goldens move in the same diff; decide review-status vs question-linked gate via docs/QUESTIONS.md first.
+
+## Merged from TCK-jvxf (backlog review 2026-11-24)
+- Each criterion gets a short stable id (`AC-1`) that tests and the close evidence (TCK-s19b) can reference; a check can warn about an id nothing references.
+- An optional "Not allowed" group: what must NOT be possible. The skill asks agents to write it.
+
+Source: ppm-lite phase workflow, `~/wip/ppm-lite/skills/phase-execution-workflow/skills/run/SKILL.md`; its gate is `scripts/lib/pw.py verify-traceability`.
