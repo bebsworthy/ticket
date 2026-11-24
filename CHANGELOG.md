@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-9hkw — ⌘K finds tickets and questions by id.** Whole or partial, with
+  or without the code (`TCK-jva`, `jvaf`, `q-ca1`), in any project, from `/q`
+  too, and in pasted text: backticks, brackets, a URL, several ids at once. New
+  read-only route `GET /api/lookup`. Word searches keep their results first;
+  ids they happen to be the start of come last, under "By id".
 - **TCK-0acv — Edit part of a description or spec.** `task <ID> desc patch` and
   `spec patch` read search/replace blocks on stdin: each SEARCH must match
   exactly one place, byte for byte, and all blocks apply or none. A unified diff

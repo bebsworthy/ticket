@@ -78,14 +78,15 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 /// The `/api` router (SPEC §7 "Routes and project selection", TCK-nmah):
 /// the global routes, and every project-scoped route nested under
 /// `/projects/{code}` ([`project_router`]). The global routes only read:
-/// the cross-project pair (TCK-st5d) looks at every project through
-/// read-only connections of its own, never through a served handle. There
+/// the cross-project ones (TCK-st5d, TCK-9hkw) look at the projects through
+/// read-only connections of their own, never through a served handle. There
 /// is no default project.
 pub fn api_router() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/health", axum::routing::get(health))
         .route("/projects", axum::routing::get(projects_list))
         .route("/questions", axum::routing::get(questions_all))
+        .route("/lookup", axum::routing::get(lookup))
         .route("/events", axum::routing::get(super::feed::endpoint))
         .nest("/projects/{code}", project_router())
         .fallback(route_not_found)
@@ -1919,6 +1920,30 @@ async fn questions_all(State(state): State<AppState>, request: Request) -> Respo
     };
     match read {
         Ok(inbox) => json_response(StatusCode::OK, envelope::success_json(&inbox.data())),
+        Err(err) => error_response(err),
+    }
+}
+
+/// `GET /api/lookup?q=<text>&project=<CODE>` — global (TCK-9hkw): the
+/// tickets and questions whose ids are in the text ([`super::lookup`]);
+/// `project` is the one the reader is in.
+async fn lookup(State(state): State<AppState>, request: Request) -> Response {
+    let query = parse_query(request.uri()).and_then(|query| {
+        query.known(&["q", "project"])?;
+        let text = query.one("q")?.ok_or_else(|| {
+            TicketError::new(
+                ErrorKind::Invalid,
+                "missing required query parameter: q (a text with ids)",
+            )
+        })?;
+        Ok((text, query.one("project")?))
+    });
+    let read = match query {
+        Ok((text, project)) => super::lookup::read(&state, &text, project).await,
+        Err(err) => Err(err),
+    };
+    match read {
+        Ok(data) => json_response(StatusCode::OK, envelope::success_json(&data)),
         Err(err) => error_response(err),
     }
 }

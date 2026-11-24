@@ -16,6 +16,7 @@ mod fts;
 mod keys;
 mod leases;
 mod links;
+mod lookup;
 mod mirror_lines;
 mod mirror_state;
 mod parents;
@@ -65,6 +66,7 @@ pub use fts::{
 pub(crate) use keys::validate_key;
 pub use leases::ExpiredLease;
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
+pub use lookup::IdHit;
 pub use mirror_lines::GeneratedLines;
 pub use mirror_state::{GenerationRecord, PriorGeneration};
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};

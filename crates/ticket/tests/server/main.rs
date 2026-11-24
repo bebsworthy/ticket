@@ -13,7 +13,8 @@
 //!   test), the 16 MiB body cap, asset caption/delete shapes.
 //! - `sse::{contract, external, dedupe, resume, git}` — TCK-0021's feed;
 //!   `sse::global` — TCK-st5d's cross-project one.
-//! - `inbox` — TCK-st5d's cross-project `GET /api/questions`.
+//! - `inbox` — TCK-st5d's cross-project `GET /api/questions`; `lookup` —
+//!   TCK-9hkw's `GET /api/lookup`.
 //! - `parity` (API/CLI parity), `plan` (the plan API), `serve` (server
 //!   lifecycle), `spa` (SPA asset serving), `guard` (TCK-s46e: the `Host`
 //!   and `Origin` checks in front of every route).
@@ -26,6 +27,7 @@ mod common;
 mod api;
 mod guard;
 mod inbox;
+mod lookup;
 mod parity;
 mod plan;
 mod serve;

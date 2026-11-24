@@ -10,17 +10,18 @@
 // jump fallback: a word seeded ONLY in a ticket body (CLI `desc set`)
 // jumps to the ticket, labelled "body match". TCK-0095: the server's
 // real `«…»`-marked snippet renders its hit as <mark>, no raw markers.
-// TCK-0094: id-shaped queries resolve the CLOSED PAL-0004 as the first
-// row and Enter jumps; an unknown id shows no row; TCK-0128: the ids are
-// hash ids, so the queries are the real id in either case (`PAL-K3V9`,
-// `pal-k3v9` → canonical `PAL-k3v9`) — the legacy number forms (`pal-4`,
-// a bare `4`) need a migrated (`was:`-aliased) ticket and are covered by the shell spec's
-// alias test instead;
+// TCK-0094, TCK-9hkw: ids, whole and partial, of tickets and questions, of
+// this project and of a second one (OTH), typed and pasted; an unknown id
+// shows no row. The legacy numbers need a migrated (`was:`-aliased) ticket:
+// `server::lookup` and the shell spec's alias test have them;
 // and Enter pressed right after typing acts on the NEW query, never the
 // previous query's still-listed rows.
 
 import { expect, test } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { useProject } from "./fixture.ts";
+import { paletteResult } from "./helpers.ts";
 
 // Lives only in PAL-0003's DESCRIPTION — no title contains it, so the
 // title-scope search misses and the body fallback must carry the jump.
@@ -37,7 +38,15 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     cli(["task", r("PAL-0003"), "desc", "set"], {
       input: `A seeded description.\n\nThe word ${BODY_WORD} appears nowhere in any title.\n`,
     });
+    cli(["task", r("PAL-0003"), "question", "add"], { input: "# Which frame is the right one?\n" }); // q-000001
+    cli(["task", r("PAL-0003"), "question", "answer", r("q-000001"), "--text", "this one"]);
+    cli(["task", r("PAL-0003"), "question", "resolve", r("q-000001")]);
+    const oth = join(p.world, "other");
+    mkdirSync(oth);
+    p.cliRaw(["init", "OTH"], { cwd: oth });
+    other = p.cliRaw(["task", "new", "Ticket elsewhere"], { cwd: oth }).split("\n")[0]!.trim();
   });
+  let other = "";
   const { cli, ids, r } = p;
 
   async function openPalette(page: import("@playwright/test").Page, key = "Control+k"): Promise<void> {
@@ -127,11 +136,92 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
   test("id jump: an unknown id yields no row and no error (TCK-0094)", async ({ page }) => {
     await page.goto(`${p.base}/PAL`);
     await openPalette(page);
-    const probe = page.waitForResponse((response) => response.url().endsWith(r("/api/projects/PAL/tasks/PAL-0099")));
-    await page.getByTestId("palette-input").fill(r("PAL-0099"));
-    expect((await probe).status()).toBe(404); // the exact-id probe ran and missed
+    const asked = page.waitForResponse((response) => response.url().includes("/api/lookup?"));
+    await page.getByTestId("palette-input").fill("PAL-zzzzzzzz");
+    expect((await (await asked).json()).data).toEqual({ rows: [], skipped: [] });
     await expect(page.getByTestId("palette-empty")).toHaveText("No tickets match");
     await expect(page.locator('[data-match="id"]')).toHaveCount(0);
+  });
+
+  test("partial ids, with and without the code, list the ticket (TCK-9hkw)", async ({ page }) => {
+    const id = ids.id("PAL-0004");
+    await page.goto(`${p.base}/PAL`);
+    await openPalette(page);
+    const input = page.getByTestId("palette-input");
+    await input.fill(id.slice(0, -1));
+    await expect(paletteResult(page, id)).toBeVisible();
+    // Bare: after the text results (none here), under its heading.
+    await input.fill(id.slice("PAL-".length, -1));
+    await expect(page.locator('[data-section="words"]').locator(`[data-id="${id}"]`)).toBeVisible();
+    await expect(page.locator('[data-section="words"]')).toContainText("By id");
+    // Bare and whole: first.
+    await input.fill(id.slice("PAL-".length));
+    await expect(page.locator('[data-section="ids"]').locator(`[data-id="${id}"]`)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("detail-title")).toHaveText("Closed carrier");
+  });
+
+  test("a resolved question, whole or partial, opens on its page (TCK-9hkw)", async ({ page }) => {
+    const qid = r("q-000001");
+    await page.goto(`${p.base}/PAL`);
+    await openPalette(page);
+    const input = page.getByTestId("palette-input");
+    await input.fill(qid.slice("q-".length)); // whole, without the `q-`
+    await expect(paletteResult(page, qid)).toContainText("resolved question");
+    await input.fill(qid.slice(0, 5));
+    await expect(paletteResult(page, qid)).toContainText("Which frame is the right one?");
+    await paletteResult(page, qid).click();
+    await expect(page).toHaveURL(new RegExp(`/PAL/q/${qid}$`));
+    await expect(page.getByText("Which frame is the right one?").first()).toBeVisible();
+  });
+
+  test("another project's id, from a project and from /q (TCK-9hkw)", async ({ page }) => {
+    for (const from of ["/PAL", "/q"]) {
+      await page.goto(`${p.base}${from}`);
+      await openPalette(page);
+      await page.getByTestId("palette-input").fill(other);
+      await expect(paletteResult(page, other)).toContainText("Ticket elsewhere");
+      await expect(paletteResult(page, other).locator(".project")).toHaveText("OTH");
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(new RegExp(`/OTH/t/${other}$`));
+      await expect(page.getByTestId("detail-title")).toHaveText("Ticket elsewhere");
+    }
+  });
+
+  test("pasted: several lines with noise list one row each; a URL works (TCK-9hkw)", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto(`${p.base}/PAL`);
+    await openPalette(page);
+    const input = page.getByTestId("palette-input");
+    const paste = async (text: string): Promise<void> => {
+      await input.fill("");
+      await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+      await page.keyboard.press("ControlOrMeta+v");
+    };
+    await paste(`- \`${ids.id("PAL-0004")}\`,\n- [${other}].\n- "${ids.id("PAL-0001")}"`);
+    const rows = page.locator('[data-section="ids"] [data-testid="palette-result"]');
+    await expect(rows).toHaveCount(3);
+    for (const [n, id] of [ids.id("PAL-0004"), other, ids.id("PAL-0001")].entries()) {
+      await expect(rows.nth(n)).toHaveAttribute("data-id", id);
+    }
+    await paste(`${p.base}/PAL/t/${ids.id("PAL-0002")}?tab=spec`);
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveAttribute("data-id", ids.id("PAL-0002"));
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("detail-title")).toHaveText("Smurf herder");
+  });
+
+  test("on a phone, rows stay inside the palette (TCK-9hkw)", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 700 });
+    await page.goto(`${p.base}/PAL`);
+    await openPalette(page);
+    await page.getByTestId("palette-input").fill(`${other} ${r("q-000001")} ${ids.id("PAL-0004")}`);
+    await expect(page.locator('[data-section="ids"] [data-testid="palette-result"]')).toHaveCount(3);
+    const overflow = await page.getByTestId("palette-list").evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBe(0);
+    const box = (await page.getByTestId("command-palette").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
   });
 
   test("body fallback: a body-only word jumps to the ticket, labelled body match", async ({ page }) => {

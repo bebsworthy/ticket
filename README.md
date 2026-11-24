@@ -169,12 +169,13 @@ the registered projects.
 Board (drag or keyboard between and within columns), ticket detail with
 markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents (per project, and `/q` over all of them), themes,
-a status-history timeline, the work plan, and a ⌘K command palette. Every
+a status-history timeline, the work plan, and a ⌘K command palette that also
+opens any ticket or question of any project by a pasted or partial id. Every
 view updates live over SSE, including after CLI writes and `git pull`. The
 same server exposes a JSON API with the CLI's envelope: project routes live
 under `/api/projects/<CODE>/…` (no default project), plus the global
-`/api/projects`, `/api/health`, `/api/questions` and `/api/events`. It binds
-loopback only and has no auth.
+`/api/projects`, `/api/health`, `/api/questions`, `/api/lookup` and
+`/api/events`. It binds loopback only and has no auth.
 
 ### macOS menubar app
 

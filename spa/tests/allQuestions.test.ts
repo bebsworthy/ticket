@@ -756,7 +756,7 @@ describe("the ways in", () => {
     await settled(() => expect(text(one("root-all-questions"))).toContain("1 to decide"));
   });
 
-  it("the switcher and the palette lead there; the palette on /q only has commands", async () => {
+  it("the switcher and the palette lead there; the palette on /q has commands and ids", async () => {
     const server = fakeServer(SHARED());
     open("/TCK/q");
     await settled(() => expect(all("inbox-row").length).toBe(2));
@@ -777,7 +777,8 @@ describe("the ways in", () => {
     input.value = "TCK-0001";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 220)); // past the search debounce
-    expect(server.calls.length).toBe(reads);
+    // An id is looked up in every project (TCK-9hkw); nothing is searched.
+    expect(server.calls.slice(reads)).toEqual(["GET /api/lookup?q=TCK-0001"]);
     closePalette();
 
     go("/ALP");

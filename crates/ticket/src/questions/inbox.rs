@@ -62,16 +62,22 @@ pub fn targets(registry: &Registry, boot: Option<(&str, &Path)>) -> Vec<Target> 
 pub struct ProjectInbox {
     counts: InboxCounts,
     rows: Vec<ProjectQuestion>,
-    /// Where the rows came from.
-    pub location: Location,
 }
 
-/// Read one project: its config must back the target up, then counts and
-/// rows come from one snapshot of its database.
-pub fn read_project(
+impl ProjectInbox {
+    /// Counts and rows, from one snapshot.
+    pub fn read(store: &Store, statuses: &[&'static str]) -> Result<ProjectInbox, TicketError> {
+        let (counts, rows) = store.inbox_snapshot(statuses)?;
+        Ok(ProjectInbox { counts, rows })
+    }
+}
+
+/// Look at one project: its config must back the target up, then `job`
+/// reads its database. The answer, and where it came from.
+pub fn read_project<T>(
     target: &Target,
-    statuses: &[&'static str],
-) -> Result<ProjectInbox, TicketError> {
+    job: impl FnOnce(&Store) -> Result<T, TicketError>,
+) -> Result<(T, Location), TicketError> {
     match &target.entry {
         Some(entry) => {
             backing_config(entry)?;
@@ -79,12 +85,8 @@ pub fn read_project(
         None => unregistered_config(target)?,
     }
     let location = Location::of(&target.root);
-    let (counts, rows) = Store::open_reader(&target.root)?.inbox_snapshot(statuses)?;
-    Ok(ProjectInbox {
-        counts,
-        rows,
-        location,
-    })
+    let answer = job(&Store::open_reader(&target.root)?)?;
+    Ok((answer, location))
 }
 
 fn unregistered_config(target: &Target) -> Result<(), TicketError> {
@@ -223,8 +225,8 @@ pub fn list_with(
         targets(registry, None)
             .into_iter()
             .map(|target| {
-                let read = read_project(&target, &[status]);
-                (target.shortcode, read)
+                let read = read_project(&target, |store| ProjectInbox::read(store, &[status]));
+                (target.shortcode, read.map(|(project, _)| project))
             })
             .collect(),
     );

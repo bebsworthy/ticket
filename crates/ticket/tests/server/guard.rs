@@ -28,6 +28,7 @@ const PATHS: &[&str] = &[
     "/api/projects/TCK/tasks",
     "/api/projects/TCK/events",
     "/api/questions",
+    "/api/lookup?q=x",
     "/api/events",
     "/api/nope",
     "/api",
@@ -101,6 +102,7 @@ fn look_alike_and_ambiguous_hosts_are_refused() {
         "/api/projects/TCK",
         "/api/projects/TCK/events",
         "/api/questions",
+        "/api/lookup?q=x",
         "/api/events",
     ];
     for target in targets {
@@ -172,6 +174,7 @@ fn loopback_hosts_are_accepted_with_any_port() {
                 "/api/health",
                 "/api/projects/TCK/tasks",
                 "/api/questions",
+                "/api/lookup?q=x",
             ] {
                 let reply = get(&server, path, &[("Host", host)]);
                 assert_eq!(reply.status, 200, "{host} {path}: {}", reply.body_str());

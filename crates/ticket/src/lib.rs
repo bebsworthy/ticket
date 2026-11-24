@@ -37,6 +37,7 @@ pub mod eventlog;
 pub mod hashes;
 pub mod ids;
 pub mod lease;
+pub mod lookup;
 pub mod mirror;
 pub mod model;
 pub mod plan;

@@ -263,6 +263,7 @@ fn an_idle_feed_emits_nothing() {
         "/api/projects/ALP/questions",
         "/api/projects",
         "/api/questions",
+        "/api/lookup?q=jvaf",
     ] {
         let reply = request(server.port, "GET", path, &[], None);
         assert_eq!(reply.status, 200, "{path}");

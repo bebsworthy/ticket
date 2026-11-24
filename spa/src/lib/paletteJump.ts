@@ -1,7 +1,7 @@
-// Palette id jumps (TCK-0094): the palette advertises "a ticket ID" but
-// FTS never indexes ids, so an id-shaped query is resolved here instead —
-// into the canonical id the palette then looks up exactly
-// (GET /api/tasks/{id}; a 404 just yields no id row).
+// Id aliases (TCK-0094, TCK-0100): the canonical id an id-shaped text names
+// in one project, without asking the server. The router uses it for
+// `/:code/<ID>` URLs; the palette asks the server instead, about any text
+// (lib/paletteLookup.ts, TCK-9hkw).
 //
 // TCK-0128: ids are hash ids (`KITE-k3v9`: lowercase Crockford base32,
 // 4+ chars, never all digits); legacy numbers (`KITE-0003`) still resolve
@@ -12,10 +12,9 @@
 //                             suffix lower)
 //   `KITE-0003`, `kite-3`    → a legacy number, zero-padded to 4 (the
 //                             server resolves the alias)
-//   (both: the current project's code only — the API is project-scoped
-//   by header, another project's code can never resolve here)
-//   `0003`, `3`              → a bare legacy number, in the current project
-// Anything else → null (the title/full-text search handles it).
+//   (both: the given project's code only)
+//   `0003`, `3`              → a bare legacy number
+// Anything else → null.
 
 const CODE_ID = /^([A-Za-z][A-Za-z0-9-]*)-([0-9A-Za-z]+)$/;
 const BARE_NUMBER = /^\d+$/;

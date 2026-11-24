@@ -104,8 +104,29 @@ let projectsOverride: (() => Response) | null = null;
 const globalReads: string[] = [];
 let globalFails = false;
 const searchCalls: Array<{ q: string | null; scope: string | null }> = [];
-// TCK-0094: every exact-id show the palette probes (GET /api/tasks/{id}).
-const showCalls: string[] = [];
+// TCK-9hkw: every lookup by id (GET /api/lookup), `<q> in <project>`, and
+// what the server answers.
+const lookupCalls: string[] = [];
+const hit = (match: "exact" | "partial" | "word", id: string, title: string, status: string, more = {}) => ({
+  kind: "ticket", project: id.split("-")[0], id, ticket: null, title, status, match, ...more,
+});
+const question = (match: "exact" | "partial" | "word", project: string, id: string, title: string, status: string) =>
+  hit(match, id, title, status, { kind: "question", project, ticket: `${project}-0001` });
+const LOOKUPS: Record<string, unknown[]> = {
+  "TCK-0005": [hit("exact", "TCK-0005", "Registry", "done")],
+  "5": [hit("exact", "TCK-0005", "Registry", "done")],
+  "7": [hit("exact", "TCK-0007", "Seventh", "todo")],
+  "TCK-0001": [hit("exact", "TCK-0001", "Foundation", "todo")],
+  "ALP-00krg": [hit("exact", "ALP-00krg", "Elsewhere", "todo")],
+  "q-ca1": [
+    question("partial", "ALP", "q-ca1zzzz", "Which one?", "open"),
+    question("partial", "TCK", "q-ca1cyjb", "Which form?", "resolved"),
+  ],
+  "`TCK-0005`, TCK-0007": [hit("exact", "TCK-0005", "Registry", "done"), hit("exact", "TCK-0007", "Seventh", "todo")],
+  // Words: one that is an id, and one that starts some and is in titles.
+  dark: [hit("exact", "TCK-dark", "Named like a word", "todo")],
+  cafe: [hit("word", "TCK-cafe9", "Not a coffee", "todo"), hit("word", "TCK-0001", "Foundation", "todo")],
+};
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = apiUrl(input);
@@ -222,6 +243,8 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
       return respond(
         q === "foundation" || q === "TCK-0001" // TCK-0094: an id that is ALSO a hit
           ? [{ id: "TCK-0001", score: 1, hits: [{ source: "title", snippet: "Founda…tion" }] }]
+          : q === "cafe"
+            ? ["TCK-0001", "TCK-0002"].map((id) => ({ id, score: 1, hits: [{ source: "title", snippet: "A «cafe»" }] }))
           : q === "backoff"
             ? // TCK-0095: a real FTS5 snippet — `«…»` around each hit.
               [{ id: "TCK-0009", score: 1, hits: [{ source: "title", snippet: "Exponential «backoff» for «sync» retries" }] }]
@@ -235,19 +258,20 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
         : [],
     );
   }
+  if (path === "/api/lookup") {
+    const q = url.searchParams.get("q")!;
+    lookupCalls.push(`${q} in ${url.searchParams.get("project")}`);
+    return respond({ rows: LOOKUPS[q] ?? [], skipped: [] });
+  }
   if (path === "/api/sync") return Promise.resolve(jsonResponse(SEEDED_409, 409));
-  // TCK-0094: the palette's exact-id probes beyond the detail fixture —
-  // a closed ticket, a tombstone, and the server's 404 for anything else.
+  // Tickets beyond the detail fixture: two that the palette opens, and the
+  // server's 404 for anything else.
   const show = /^\/api\/tasks\/([^/]+)$/.exec(path);
   if (show) {
     const id = decodeURIComponent(show[1]!);
-    showCalls.push(id);
     const base = { links: { id, blocks: [], blocked_by: [], related: [] }, open_comments: 0, open_questions: 0, open_question_ids: [], open_comment_ids: [], comments: [] };
     if (id === "TCK-0005") return respond({ ...base, ticket: CLOSED.rows[0], deleted: false });
     if (id === "TCK-0007") return respond({ ...base, ticket: ticket("TCK-0007", "Seventh", "todo"), deleted: false });
-    if (id === "TCK-0008") {
-      return respond({ ...base, ticket: { ...ticket("TCK-0008", "Gone", "todo"), deleted_at: "2026-08-25T00:00:00Z" }, deleted: true });
-    }
     return Promise.resolve(envelopeError(404, "not_found", `ticket ${id} not found in project TCK`, null));
   }
   return respond({ unexpected: path, init });
@@ -304,7 +328,7 @@ beforeEach(() => {
   served = "TCK";
   projectsOverride = null;
   searchCalls.length = 0;
-  showCalls.length = 0;
+  lookupCalls.length = 0;
   vi.stubGlobal("fetch", vi.fn(apiFetch));
 });
 
@@ -1084,19 +1108,25 @@ describe("command palette full-text fallback (TCK-0055)", () => {
   });
 });
 
-// --- the command palette's id jumps (TCK-0094) ---------------------------------------
+// --- the command palette's ids (TCK-0094, TCK-9hkw) -----------------------------------
 
-describe("command palette id jumps (TCK-0094)", () => {
+describe("command palette ids (TCK-0094, TCK-9hkw)", () => {
   async function openAndType(query: string): Promise<HTMLInputElement> {
-    togglePalette();
+    if (!palette.open) togglePalette();
     flushSync();
     const input = (await waitForNode('[data-testid="palette-input"]')) as HTMLInputElement;
     input.value = query;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     return input;
   }
+  const press = (input: HTMLInputElement, key: string) => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    flushSync();
+  };
+  const options = () => [...document.querySelectorAll<HTMLElement>('[data-testid="palette-list"] [role="option"]')];
+  const ids = () => options().map((el) => el.querySelector<HTMLElement>("button")!.dataset.id ?? null);
 
-  for (const query of ["TCK-0005", "tck-5", "0005", "5"]) {
+  for (const query of ["TCK-0005", "5"]) {
     it(`"${query}" resolves the closed TCK-0005 as the first row; Enter jumps`, async () => {
       await goto("/TCK");
       mountApp();
@@ -1105,13 +1135,13 @@ describe("command palette id jumps (TCK-0094)", () => {
       expect(row.getAttribute("data-id")).toBe("TCK-0005");
       expect(row.textContent).toContain("Registry");
       expect(row.querySelector('[data-testid="status-badge"]')?.textContent?.trim()).toBe("done");
+      expect(row.querySelector(".project")).toBeNull(); // the page's own project
       // First row of the whole list (ahead of any command), and active.
-      const first = document.querySelector('[data-testid="palette-list"] [role="option"]')!;
-      expect(first.querySelector('[data-match="id"]')).not.toBeNull();
-      expect(first.getAttribute("aria-selected")).toBe("true");
-      expect(showCalls).toEqual(["TCK-0005"]);
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      flushSync();
+      expect(options()[0]!.querySelector('[data-match="id"]')).not.toBeNull();
+      expect(options()[0]!.getAttribute("aria-selected")).toBe("true");
+      expect(input.getAttribute("aria-activedescendant")).toBe(options()[0]!.id);
+      expect(lookupCalls).toEqual([`${query} in TCK`]);
+      press(input, "Enter");
       expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0005" });
     });
   }
@@ -1124,35 +1154,22 @@ describe("command palette id jumps (TCK-0094)", () => {
     expect(searchCalls).toEqual([]);
   });
 
-  it("an unknown or deleted id yields no id row and no error surface", async () => {
+  it("an id that names nothing yields no id row and no error surface", async () => {
     await goto("/TCK");
     mountApp();
     await openAndType("TCK-0042");
-    await vi.waitFor(() => expect(showCalls).toEqual(["TCK-0042"]), { timeout: 2000 });
+    await vi.waitFor(() => expect(lookupCalls).toEqual(["TCK-0042 in TCK"]), { timeout: 2000 });
     const empty = await waitForNode('[data-testid="palette-empty"]');
     expect(empty.textContent).toContain("No tickets match");
     expect(document.querySelector('[data-match="id"]')).toBeNull();
-
-    closePalette();
-    flushSync();
-    showCalls.length = 0;
-    await openAndType("8");
-    await vi.waitFor(() => expect(showCalls).toEqual(["TCK-0008"]), { timeout: 2000 });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    flushSync();
-    expect(document.querySelector('[data-match="id"]')).toBeNull();
   });
 
-  it("another project's code and non-id text never probe an id", async () => {
+  it("text without an id never asks", async () => {
     await goto("/TCK");
     mountApp();
-    await openAndType("ALP-0001");
-    await vi.waitFor(() => expect(searchCalls.length).toBeGreaterThan(0), { timeout: 2000 });
-    closePalette();
-    flushSync();
     await openAndType("foundation");
     await waitForNode('[data-testid="palette-result"][data-id="TCK-0001"]');
-    expect(showCalls).toEqual([]);
+    expect(lookupCalls).toEqual([]);
   });
 
   it("an id that is also a search hit renders once, as the id row", async () => {
@@ -1163,6 +1180,82 @@ describe("command palette id jumps (TCK-0094)", () => {
     expect(row.getAttribute("data-id")).toBe("TCK-0001");
     expect(searchCalls).toEqual([{ q: "TCK-0001", scope: "title" }]);
     expect(document.querySelectorAll('[data-testid="palette-result"][data-id="TCK-0001"]').length).toBe(1);
+  });
+
+  it("another project's ticket shows its project and opens there", async () => {
+    await goto("/TCK");
+    mountApp();
+    const input = await openAndType("ALP-00krg");
+    const row = await waitForNode('[data-testid="palette-result"][data-id="ALP-00krg"]');
+    expect(row.querySelector(".project")?.textContent).toBe("ALP");
+    press(input, "Enter");
+    expect(router.route).toEqual({ name: "detail", code: "ALP", id: "ALP-00krg" });
+  });
+
+  it("questions show their status and open on their page", async () => {
+    await goto("/TCK");
+    mountApp();
+    const input = await openAndType("q-ca1");
+    const row = await waitForNode('[data-testid="palette-result"][data-id="q-ca1cyjb"]');
+    expect(row.textContent).toContain("Which form?");
+    expect(row.textContent).toContain("resolved question");
+    expect(row.querySelector('[data-testid="status-badge"]')).toBeNull();
+    press(input, "ArrowDown");
+    press(input, "Enter");
+    expect(router.route).toEqual({ name: "question", code: "TCK", qid: "q-ca1cyjb" });
+  });
+
+  it("several pasted ids list one row each, in their order", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("`TCK-0005`, TCK-0007");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-0007"]');
+    expect(ids()).toEqual(["TCK-0005", "TCK-0007"]);
+  });
+
+  it("on /q, without a project, ids are found and nothing is searched", async () => {
+    await goto("/q");
+    mountApp();
+    const input = await openAndType("TCK-0005");
+    const row = await waitForNode('[data-testid="palette-result"][data-id="TCK-0005"]');
+    expect(row.querySelector(".project")?.textContent).toBe("TCK");
+    expect(lookupCalls).toEqual(["TCK-0005 in null"]);
+    expect(searchCalls).toEqual([]);
+    press(input, "Enter");
+    expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0005" });
+    await goto("/q");
+    await openAndType("zebra");
+    expect((await waitForNode('[data-testid="palette-empty"]')).textContent).toContain("No command or id matches");
+  });
+
+  it("what a word is the start of comes last, under its own heading", async () => {
+    await goto("/TCK");
+    mountApp();
+    const input = await openAndType("cafe");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-cafe9"]');
+    // TCK-0001 is in the text results already.
+    expect(ids()).toEqual(["TCK-0001", "TCK-0002", "TCK-cafe9"]);
+    expect(options()[0]!.getAttribute("aria-selected")).toBe("true");
+    const group = document.querySelector('[data-testid="palette-list"] [role="group"]')!;
+    expect(group.getAttribute("aria-label")).toBe("By id");
+    expect(group.querySelectorAll('[role="option"]').length).toBe(1);
+    press(input, "ArrowUp"); // wraps to the last row
+    press(input, "Enter");
+    expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-cafe9" });
+  });
+
+  it("a row that lands above does not move the highlight the arrows chose", async () => {
+    await goto("/TCK");
+    mountApp();
+    const input = await openAndType("dark");
+    press(input, "ArrowDown");
+    press(input, "ArrowUp"); // "Toggle dark mode", chosen
+    const chosen = document.querySelector('[aria-selected="true"]')!;
+    expect(chosen.textContent).toContain("dark");
+    await waitForNode('[data-testid="palette-result"][data-id="TCK-dark"]');
+    flushSync();
+    expect(ids()[0]).toBe("TCK-dark");
+    expect(chosen.getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -1196,7 +1289,7 @@ describe("command palette Enter waits for the pending query (TCK-0094)", () => {
       timeout: 2000,
     });
     expect(palette.open).toBe(false);
-    expect(showCalls[0]).toBe("TCK-0007"); // the palette's probe (the detail view fetches after)
+    expect(lookupCalls).toEqual(["7 in TCK"]);
   });
 
   it("a stale Enter whose fresh query matches nothing does nothing", async () => {
@@ -1227,6 +1320,43 @@ describe("command palette Enter waits for the pending query (TCK-0094)", () => {
     expect(help.open).toBe(true);
     expect(searchCalls.length).toBe(calls); // the debounce never even fired
     help.open = false;
+  });
+});
+
+describe("command palette Enter on a word that may be an id (TCK-9hkw)", () => {
+  async function typeDark(): Promise<HTMLInputElement> {
+    await goto("/TCK");
+    mountApp();
+    togglePalette();
+    flushSync();
+    const input = (await waitForNode('[data-testid="palette-input"]')) as HTMLInputElement;
+    input.value = "dark";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain("dark");
+    return input;
+  }
+  const press = (input: HTMLInputElement, key: string) => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    flushSync();
+  };
+
+  it("the command on top waits for the lookup: the exact id wins", async () => {
+    const input = await typeDark();
+    press(input, "Enter");
+    expect(palette.open).toBe(true); // waiting
+    await vi.waitFor(() => expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-dark" }), {
+      timeout: 2000,
+    });
+  });
+
+  it("a command chosen with the arrows runs at once", async () => {
+    const input = await typeDark();
+    press(input, "ArrowUp");
+    press(input, "Enter");
+    expect(palette.open).toBe(false);
+    expect(lookupCalls).toEqual([]);
+    expect(router.route).toEqual({ name: "board", code: "TCK" });
   });
 });
 

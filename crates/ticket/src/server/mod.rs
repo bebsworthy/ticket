@@ -44,6 +44,7 @@ pub(crate) mod events;
 mod feed;
 mod guard;
 mod inbox;
+mod lookup;
 mod readiness;
 
 use std::collections::HashMap;

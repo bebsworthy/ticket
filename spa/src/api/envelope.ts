@@ -11,7 +11,7 @@
 // to `/api/projects/<CODE>/…` from the active route (api/project.ts).
 // Global paths (`/api/projects`, `/api/health`) pass through. No header,
 // no server-side default. The cross-project routes (`GET /api/questions`,
-// `GET /api/events`, TCK-st5d) are spelled like project-relative paths:
+// `GET /api/events`, TCK-st5d; `GET /api/lookup`, TCK-9hkw) are spelled like project-relative paths:
 // `globalRequest` sends them verbatim.
 
 import { warningTexts } from "../lib/advice.ts";

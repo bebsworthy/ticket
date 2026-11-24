@@ -1,4 +1,4 @@
-// Palette id jumps (TCK-0094): which queries name a ticket id in the
+// Id aliases (TCK-0094): which texts name a ticket id in the
 // current project, canonicalized to the store's zero-padded `CODE-NNNN`.
 
 import { describe, expect, it } from "vitest";

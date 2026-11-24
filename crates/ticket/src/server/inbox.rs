@@ -1,6 +1,7 @@
 //! `GET /api/questions` (TCK-st5d): the cross-project questions inbox,
 //! [`crate::questions::inbox`] with every project read at once under one
-//! deadline.
+//! deadline. [`targets`] and [`read_each`] are that reading for any
+//! cross-project answer; `GET /api/lookup` ([`super::lookup`]) is the other.
 //!
 //! - **Never through a served handle.** A project is read through a
 //!   read-only connection of the request's own, so one whose handle is held
@@ -26,7 +27,9 @@ use tokio::time::{timeout_at, Instant};
 
 use crate::error::{ErrorKind, TicketError};
 use crate::project::registry::Registry;
-use crate::questions::inbox::{self, Inbox, ProjectInbox, Target};
+pub(super) use crate::questions::inbox::Target;
+use crate::questions::inbox::{self, Inbox, ProjectInbox};
+use crate::store::Store;
 
 use super::AppState;
 
@@ -101,10 +104,7 @@ impl Readers {
             Ok(result) => result,
             Err(_elapsed) => Err(TicketError::new(
                 ErrorKind::Storage,
-                format!(
-                    "{late} did not answer within {} s — try again",
-                    DEADLINE.as_secs()
-                ),
+                format!("{late} did not answer in time — try again"),
             )),
         }
     }
@@ -117,73 +117,101 @@ pub(super) async fn read(
     statuses: Vec<&'static str>,
 ) -> Result<Inbox, TicketError> {
     let deadline = Instant::now() + DEADLINE;
+    let targets = targets(state, deadline).await?;
+    let read = read_each(
+        state,
+        targets,
+        deadline,
+        move |_: &Target, store: &Store| ProjectInbox::read(store, &statuses),
+    )
+    .await;
+    Ok(Inbox::new(
+        read.into_iter()
+            .map(|(target, result)| (target.shortcode, result))
+            .collect(),
+    ))
+}
+
+/// Every project: the registry's, then the boot project's when its code is
+/// not registered.
+pub(super) async fn targets(
+    state: &AppState,
+    deadline: Instant,
+) -> Result<Vec<Target>, TicketError> {
     let registry = Registry::default_path()?;
     let boot = state.boot().cloned();
-    let targets = {
-        let path = registry.clone();
-        state
-            .inbox
-            .read(&registry, deadline, "the project registry", move || {
-                let registry = Registry::at(path)?;
-                let boot = boot
-                    .as_ref()
-                    .map(|boot| (boot.shortcode.as_str(), boot.root.as_path()));
-                Ok(inbox::targets(&registry, boot))
-            })
-            .await?
-    };
+    let path = registry.clone();
+    state
+        .inbox
+        .read(&registry, deadline, "the project registry", move || {
+            let registry = Registry::at(path)?;
+            let boot = boot
+                .as_ref()
+                .map(|boot| (boot.shortcode.as_str(), boot.root.as_path()));
+            Ok(inbox::targets(&registry, boot))
+        })
+        .await
+}
 
+/// Run `job` on each of `targets` at once; the answers in their order. A
+/// project that cannot be read, or not by the deadline, is its own error.
+pub(super) async fn read_each<T, J>(
+    state: &AppState,
+    targets: Vec<Target>,
+    deadline: Instant,
+    job: J,
+) -> Vec<(Target, Result<T, TicketError>)>
+where
+    T: Send + 'static,
+    J: Fn(&Target, &Store) -> Result<T, TicketError> + Send + Sync + 'static,
+{
+    let job = Arc::new(job);
     let mut reads = JoinSet::new();
     for (index, target) in targets.iter().cloned().enumerate() {
         let state = state.clone();
-        let statuses = statuses.clone();
-        reads.spawn(async move {
-            (
-                index,
-                read_project(&state, target, statuses, deadline).await,
-            )
-        });
+        let job = Arc::clone(&job);
+        reads.spawn(async move { (index, read_project(&state, target, job, deadline).await) });
     }
-    let mut results: Vec<Option<Result<ProjectInbox, TicketError>>> =
-        targets.iter().map(|_| None).collect();
+    let mut results: Vec<Option<Result<T, TicketError>>> = targets.iter().map(|_| None).collect();
     while let Some(joined) = reads.join_next().await {
         if let Ok((index, result)) = joined {
             results[index] = Some(result);
         }
     }
-    Ok(Inbox::new(
-        targets
-            .into_iter()
-            .zip(results)
-            .map(|(target, result)| {
-                let result = result.unwrap_or_else(|| {
-                    Err(TicketError::new(ErrorKind::Io, "the reader task failed"))
-                });
-                (target.shortcode, result)
-            })
-            .collect(),
-    ))
+    targets
+        .into_iter()
+        .zip(results)
+        .map(|(target, result)| {
+            let result = result
+                .unwrap_or_else(|| Err(TicketError::new(ErrorKind::Io, "the reader task failed")));
+            (target, result)
+        })
+        .collect()
 }
 
-async fn read_project(
+async fn read_project<T, J>(
     state: &AppState,
     target: Target,
-    statuses: Vec<&'static str>,
+    job: Arc<J>,
     deadline: Instant,
-) -> Result<ProjectInbox, TicketError> {
+) -> Result<T, TicketError>
+where
+    T: Send + 'static,
+    J: Fn(&Target, &Store) -> Result<T, TicketError> + Send + Sync + 'static,
+{
     let shortcode = target.shortcode.clone();
     let root = target.root.clone();
-    let project = state
+    let (answer, location) = state
         .inbox
         .read(
             &root,
             deadline,
             &format!("project {shortcode}"),
-            move || inbox::read_project(&target, &statuses),
+            move || inbox::read_project(&target, |store| job(&target, store)),
         )
         .await?;
     match state.opened_at(&shortcode) {
-        Some(opened) if opened != project.location => Err(TicketError::new(
+        Some(opened) if opened != location => Err(TicketError::new(
             ErrorKind::Conflict,
             format!(
                 "project {shortcode} at {} is not the one this server has open (it moved, or \
@@ -191,7 +219,7 @@ async fn read_project(
                 root.display()
             ),
         )),
-        _ => Ok(project),
+        _ => Ok(answer),
     }
 }
 

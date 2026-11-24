@@ -14,28 +14,30 @@
   // threshold falls back to a full-text pass (`scope=all`) — body/spec
   // hits jump as well, labelled "body match" (TCK-0055, audit J9).
   //
-  // TCK-0094: FTS never indexes ids, so an id-shaped query (`KITE-0003`,
-  // `kite-3`, `0003`, `3` — lib/paletteJump.ts) is looked up exactly via
-  // GET /api/tasks/{id} beside the search, below the 2-char search
-  // threshold too. A hit becomes the FIRST row (ahead of commands, so
-  // Enter jumps), carrying its title and status; closed tickets resolve
-  // like any other, tombstones and 404s yield no row.
+  // Ids (TCK-0094, TCK-9hkw): FTS never indexes them, so a query that may
+  // name some (lib/paletteLookup.ts) is also sent to GET /api/lookup, which
+  // finds tickets and questions of any project by their whole id or its
+  // start. Whole and written-out ids are the first rows, so Enter jumps;
+  // what an ordinary word happens to be the start of comes last ("By id").
+  //
+  // The list is `sections`, in order; each is rows of one flat, keyed list
+  // that the arrow keys walk. A new kind of result is a section of its own.
   import { untrack } from "svelte";
+  import { lookup, type LookupRow } from "../api/lookup.ts";
   import { projectsList, search, themesList } from "../api/registry.ts";
-  import { taskShow } from "../api/tasks.ts";
   import type { ProjectRow, SearchRow, ThemeRow } from "../api/types.ts";
   import { SERVER_Q_MIN } from "../lib/boardFilters.ts";
   import { help } from "../lib/help.svelte.ts";
-  import { buildPaletteCommands } from "../lib/paletteCommands.svelte.ts";
+  import { buildPaletteCommands, type PaletteCommand } from "../lib/paletteCommands.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { closePalette, palette } from "../lib/palette.svelte.ts";
-  import { jumpIdFor } from "../lib/paletteJump.ts";
+  import { mayNameIds } from "../lib/paletteLookup.ts";
   import SnippetText from "./SnippetText.svelte";
   import StatusBadge from "./StatusBadge.svelte";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
 
   /** The route's project; null on the cross-project inbox (TCK-st5d), where
-   * there are commands but no tickets to search. */
+   * there are commands and ids (TCK-9hkw) but no tickets to search. */
   let { code }: { code: string | null } = $props();
 
   // Captured once (the shell keys the palette by project).
@@ -43,10 +45,12 @@
 
   let query = $state("");
   let rows = $state<SearchRow[]>([]);
-  // TCK-0094: the exact-id row (null = the query isn't an id, or no such
-  // live ticket in this project).
-  let idHit = $state<{ id: string; title: string; status: string } | null>(null);
-  let active = $state(0);
+  // TCK-9hkw: what the query's ids name.
+  let idHits = $state<LookupRow[]>([]);
+  // The highlighted row, by key so that rows landing above it do not move
+  // it; null or gone = the first. `chosen`: it was picked with the arrows.
+  let activeKey = $state<string | null>(null);
+  let chosen = false;
   let busy = $state(false);
   let inputEl: HTMLInputElement | undefined = $state();
 
@@ -71,14 +75,15 @@
     else {
       query = "";
       rows = [];
-      idHit = null;
+      idHits = [];
       flight += 1; // an in-flight search must not repopulate a closed palette
       if (searchTimer) clearTimeout(searchTimer); // …nor a debounce that fires after close
       searchTimer = null;
       inflight = null;
       settledQuery = "";
       busy = false;
-      active = 0;
+      activeKey = null;
+      chosen = false;
       bodyFallback = false;
     }
   });
@@ -111,45 +116,41 @@
   let settledQuery = "";
   let inflight: Promise<void> | null = null;
 
-  /** TCK-0094: the exact-id probe — a miss (404, tombstone, any error) is
-   * simply no row; the palette never shows an error surface. */
-  async function lookupId(id: string): Promise<typeof idHit> {
+  /** The lookup takes a text, not a document: enough for any paste. */
+  const LOOKUP_MAX = 4000;
+
+  /** What the ids in `text` name. A miss (or any error) is simply no row;
+   * the palette never shows an error surface. */
+  async function findIds(text: string): Promise<LookupRow[]> {
+    if (!mayNameIds(text)) return [];
     try {
-      const data = await taskShow(id);
-      if (data.deleted) return null;
-      return { id: data.ticket.id, title: data.ticket.title, status: data.ticket.status };
+      return await lookup(text.slice(0, LOOKUP_MAX), projectCode);
     } catch {
-      return null;
+      return [];
+    }
+  }
+
+  async function findText(text: string): Promise<{ found: SearchRow[]; fallback: boolean }> {
+    const none = { found: [], fallback: false };
+    if (projectCode === null || text.length < 2) return none;
+    try {
+      const found = await search(text, "title", 8);
+      if (found.length > 0 || text.length < SERVER_Q_MIN) return { found, fallback: false };
+      return { found: await search(text, "all", 8), fallback: true };
+    } catch {
+      return none; // palette jumps degrade silently — never an error surface
     }
   }
 
   async function runSearch(text: string): Promise<void> {
     const mine = ++flight;
     const trimmed = text.trim();
-    const jumpId = projectCode === null ? null : jumpIdFor(trimmed, projectCode);
-    const idLookup = jumpId ? lookupId(jumpId) : Promise.resolve(null);
-    let found: SearchRow[] = [];
-    let fallback = false;
-    const searches = projectCode !== null && trimmed.length >= 2;
-    busy = jumpId !== null || searches;
-    if (searches) {
-      try {
-        found = await search(trimmed, "title", 8);
-        if (found.length === 0 && trimmed.length >= SERVER_Q_MIN) {
-          found = await search(trimmed, "all", 8);
-          fallback = true;
-        }
-      } catch {
-        found = []; // palette jumps degrade silently — never an error surface
-        fallback = false;
-      }
-    }
-    const hit = await idLookup;
+    busy = mayNameIds(trimmed) || (projectCode !== null && trimmed.length >= 2);
+    const [hits, { found, fallback }] = await Promise.all([findIds(trimmed), findText(trimmed)]);
     if (mine !== flight) return; // a newer query (or a close) owns the list
     settledQuery = trimmed;
-    idHit = hit;
-    // The id row already names that ticket — no duplicate search row.
-    rows = hit ? found.filter((row) => row.id !== hit.id) : found;
+    idHits = hits;
+    rows = found;
     bodyFallback = fallback && rows.length > 0;
     busy = false;
   }
@@ -157,7 +158,8 @@
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   function onInput(value: string): void {
     query = value;
-    active = 0;
+    activeKey = null;
+    chosen = false;
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       searchTimer = null;
@@ -165,38 +167,68 @@
     }, 160);
   }
 
-  // Row layout: [id hit?] [commands…] [search rows…].
-  let idCount = $derived(idHit ? 1 : 0);
-  let rowOffset = $derived(idCount + filteredCommands.length);
-  let total = $derived(rowOffset + rows.length);
-
-  function move(delta: 1 | -1): void {
-    if (total === 0) return;
-    active = (active + delta + total) % total;
+  type Row = { key: string } & (
+    | { kind: "id"; hit: LookupRow }
+    | { kind: "command"; command: PaletteCommand }
+    | { kind: "text"; row: SearchRow }
+  );
+  interface Section {
+    id: string;
+    label?: string;
+    rows: Row[];
   }
 
-  function jump(id: string): void {
-    router.go(`/${id.split("-")[0]!}/t/${encodeURIComponent(id)}`);
+  const idRow = (hit: LookupRow): Row => ({ kind: "id", key: `id:${hit.project}/${hit.id}`, hit });
+
+  // A ticket is listed once: by its id when that is what was asked for,
+  // else by its text.
+  let sections = $derived.by((): Section[] => {
+    const ids = idHits.filter((hit) => hit.match !== "word");
+    const asked = new Set(ids.map((hit) => hit.id));
+    const text = rows.filter((row) => !asked.has(row.id));
+    const listed = new Set(text.map((row) => row.id));
+    const words = idHits.filter((hit) => hit.match === "word" && !listed.has(hit.id));
+    return [
+      { id: "ids", rows: ids.map(idRow) },
+      {
+        id: "commands",
+        rows: filteredCommands.map((command): Row => ({ kind: "command", key: `command:${command.id}`, command })),
+      },
+      { id: "text", rows: text.map((row): Row => ({ kind: "text", key: `text:${row.id}`, row })) },
+      { id: "words", label: "By id", rows: words.map(idRow) },
+    ].filter((section) => section.rows.length > 0);
+  });
+  let flat = $derived(sections.flatMap((section) => section.rows));
+  let active = $derived(Math.max(0, flat.findIndex((row) => row.key === activeKey)));
+
+  function move(delta: 1 | -1): void {
+    if (flat.length === 0) return;
+    const { key } = flat[(active + delta + flat.length) % flat.length]!;
+    activeKey = key;
+    chosen = true;
+    document.getElementById(optionId(key))?.scrollIntoView?.({ block: "nearest" });
   }
 
   /**
    * Enter acts on the CURRENT query (TCK-0094 follow-up). The rows may
    * still answer the previous one — "number 1" listed KITE-0001, then
    * "7⏎" inside the debounce jumped to KITE-0001. When they are stale:
-   * a command highlighted under a query that can't produce an id row runs
-   * at once (commands filter synchronously and precede search rows);
-   * otherwise the pending debounce is flushed, its flight awaited, and the
-   * FIRST row of the fresh layout runs — nothing when there is none, or
-   * when the query changed / the palette closed meanwhile.
+   * a command that is highlighted runs at once (commands filter
+   * synchronously) unless an id row may still come above it and it was not
+   * chosen with the arrows; otherwise the pending debounce is flushed, its
+   * flight awaited, and the chosen row if it is still there, else the FIRST
+   * row of the fresh layout runs — nothing when there is none, or when the
+   * query changed / the palette closed meanwhile.
    */
   async function submit(): Promise<void> {
     const current = query.trim();
     if (current === settledQuery) {
-      execute(active);
+      execute(flat[active]);
       return;
     }
-    if ((projectCode === null || jumpIdFor(current, projectCode) === null) && active >= idCount && active < rowOffset) {
-      execute(active);
+    const row = flat[active];
+    if (row?.kind === "command" && (chosen || !mayNameIds(current))) {
+      execute(row);
       return;
     }
     if (searchTimer) {
@@ -206,21 +238,20 @@
     }
     await inflight;
     if (!palette.open || query.trim() !== current || settledQuery !== current) return;
-    execute(0);
+    execute(flat[chosen ? active : 0]);
   }
 
-  function execute(index: number): void {
-    if (index < idCount) {
-      if (!idHit) return;
-      jump(idHit.id);
-    } else if (index < rowOffset) {
-      filteredCommands[index - idCount]?.run();
-    } else {
-      const row = rows[index - rowOffset];
-      if (!row) return;
-      jump(row.id);
+  function execute(row: Row | undefined): void {
+    if (row?.kind === "id") {
+      const page = row.hit.kind === "question" ? "q" : "t";
+      router.go(`/${row.hit.project}/${page}/${encodeURIComponent(row.hit.id)}`);
+    } else if (row?.kind === "command") {
+      row.command.run();
+    } else if (row) {
+      const { id } = row.row;
+      router.go(`/${id.slice(0, id.lastIndexOf("-"))}/t/${encodeURIComponent(id)}`);
     }
-    closePalette();
+    if (row) closePalette();
   }
 
   // TCK-0095: the raw `«…»`-marked snippet — SnippetText renders the hits.
@@ -232,13 +263,8 @@
   // AT wiring: the input is a combobox whose options live in the listbox
   // below; aria-activedescendant names the highlighted row's id.
   const LIST_ID = "palette-listbox";
-  let activeDescendant = $derived.by(() => {
-    if (total === 0) return undefined;
-    if (active < idCount) return "palette-id-hit";
-    return active < rowOffset
-      ? `palette-command-${active - idCount}`
-      : `palette-result-${active - rowOffset}`;
-  });
+  const optionId = (key: string): string => `palette-${key}`;
+  let activeDescendant = $derived(flat[active] && optionId(flat[active]!.key));
 </script>
 
 {#if palette.open}
@@ -261,7 +287,9 @@
         aria-controls={LIST_ID}
         aria-activedescendant={activeDescendant}
         aria-label="command palette"
-        placeholder={projectCode === null ? "Type a command…" : "Jump to a ticket, or type a command…"}
+        placeholder={projectCode === null
+          ? "Jump to an id, or type a command…"
+          : "Jump to a ticket, or type a command…"}
         value={query}
         oninput={(event) => onInput(event.currentTarget.value)}
         onkeydown={(event) => {
@@ -280,71 +308,55 @@
           }
         }}
       />
-      <ul role="listbox" id={LIST_ID} data-testid="palette-list">
-        {#if idHit}
-          <li role="option" id="palette-id-hit" class:active={active === 0} aria-selected={active === 0}>
-            <button
-              type="button"
-              data-testid="palette-result"
-              data-id={idHit.id}
-              data-match="id"
-              onpointerenter={() => (active = 0)}
-              onclick={() => execute(0)}
-            >
-              <span class="mono">{idHit.id}</span>
-              <span class="snippet">{idHit.title}</span>
-              <StatusBadge status={idHit.status} />
-            </button>
-          </li>
-        {/if}
-        {#each filteredCommands as command, index (command.id)}
-          <li
-            role="option"
-            id={`palette-command-${index}`}
-            class:active={active === idCount + index}
-            aria-selected={active === idCount + index}
-          >
-            <button
-              type="button"
-              data-testid="palette-command"
-              onpointerenter={() => (active = idCount + index)}
-              onclick={() => execute(idCount + index)}
-            >
-              <span class="label">{command.label}</span>
-              {#if command.hint}<span class="hint">{command.hint}</span>{/if}
-            </button>
-          </li>
+      <div class="list" role="listbox" id={LIST_ID} aria-label="results" data-testid="palette-list">
+        {#each sections as section (section.id)}
+          <ul role={section.label ? "group" : "presentation"} aria-label={section.label} data-section={section.id}>
+            {#if section.label}
+              <li class="heading" role="presentation">{section.label}</li>
+            {/if}
+            {#each section.rows as row (row.key)}
+              {@const on = row === flat[active]}
+              <li role="option" id={optionId(row.key)} class:active={on} aria-selected={on}>
+                <button
+                  type="button"
+                  data-testid={row.kind === "command" ? "palette-command" : "palette-result"}
+                  data-id={row.kind === "id" ? row.hit.id : row.kind === "text" ? row.row.id : undefined}
+                  data-match={row.kind === "id" ? "id" : undefined}
+                  onpointerenter={() => (activeKey = row.key)}
+                  onclick={() => execute(row)}
+                >
+                  {#if row.kind === "id"}
+                    <span class="mono">{row.hit.id}</span>
+                    <span class="snippet">{row.hit.title}</span>
+                    {#if row.hit.project !== projectCode?.toUpperCase()}<span class="hint project">{row.hit.project}</span>{/if}
+                    {#if row.hit.kind === "question"}
+                      <span class="hint">{row.hit.status} question</span>
+                    {:else}
+                      <StatusBadge status={row.hit.status} />
+                    {/if}
+                  {:else if row.kind === "command"}
+                    <span class="label">{row.command.label}</span>
+                    {#if row.command.hint}<span class="hint">{row.command.hint}</span>{/if}
+                  {:else}
+                    <span class="mono">{row.row.id}</span>
+                    <span class="snippet"><SnippetText text={snippet(row.row)} /></span>
+                    {#if bodyFallback}<span class="hint">body match</span>{/if}
+                  {/if}
+                </button>
+              </li>
+            {/each}
+          </ul>
         {/each}
-        {#each rows as row, index (row.id)}
-          <li
-            role="option"
-            id={`palette-result-${index}`}
-            class:active={active === rowOffset + index}
-            aria-selected={active === rowOffset + index}
-          >
-            <button
-              type="button"
-              data-testid="palette-result"
-              data-id={row.id}
-              onpointerenter={() => (active = rowOffset + index)}
-              onclick={() => execute(rowOffset + index)}
-            >
-              <span class="mono">{row.id}</span>
-              <span class="snippet"><SnippetText text={snippet(row)} /></span>
-              {#if bodyFallback}<span class="hint">body match</span>{/if}
-            </button>
-          </li>
-        {/each}
-        {#if total === 0 && !busy}
-          <li class="none" data-testid="palette-empty">
+        {#if flat.length === 0 && !busy}
+          <p class="none" data-testid="palette-empty">
             {projectCode === null
-              ? "No command matches"
+              ? "No command or id matches"
               : query.trim().length >= 2
                 ? "No tickets match"
                 : "Type to jump — ⌘K closes"}
-          </li>
+          </p>
         {/if}
-      </ul>
+      </div>
       <footer>
         <span>↑↓ choose · ↵ open · esc close</span>
         <button
@@ -396,17 +408,25 @@
     outline: none;
     padding: var(--tk-space-3) var(--tk-space-4);
   }
-  ul {
+  .list {
     display: flex;
     flex-direction: column;
-    list-style: none;
-    margin: 0;
     /* dvh (TCK-0078 F6): the virtual keyboard shrinks the honest
        viewport — the list follows instead of overflowing under it. */
     max-height: 46vh;
     max-height: 46dvh;
     overflow-y: auto;
     padding: var(--tk-space-1);
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .heading {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs, 11px);
+    padding: var(--tk-space-2) var(--tk-space-2) 0;
   }
   li button {
     align-items: baseline;
@@ -429,6 +449,7 @@
   }
   .mono {
     font-family: var(--tk-font-mono);
+    white-space: nowrap;
   }
   .snippet {
     color: var(--tk-text-muted);
@@ -442,9 +463,16 @@
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-xs, 11px);
   }
-  li.none {
+  .hint {
+    white-space: nowrap;
+  }
+  .project {
+    font-family: var(--tk-font-mono);
+  }
+  .none {
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
+    margin: 0;
     padding: var(--tk-space-3);
   }
   footer {
