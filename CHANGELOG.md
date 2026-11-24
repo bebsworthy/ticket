@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-s15v — A refused request keeps its answer.** `ticket serve` closed the
+  connection when it answered before the request's body had arrived (a 403 of
+  the request boundary, a 404, a 405), so the client could see a reset instead
+  of the answer. It now reads such a body to its end and throws it away, at
+  most 1 MiB and 1 second.
 - **TCK-hr1p — A chip on a ticket page opens its ticket again.** On a ticket
   opened from the board, the list, the timeline or the plan, nothing opened
   another ticket in place: not the link chips, a reference, the palette or a

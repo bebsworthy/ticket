@@ -19,7 +19,8 @@
 //!   indexing.
 //! - `parity` (API/CLI parity), `plan` (the plan API), `serve` (server
 //!   lifecycle), `spa` (SPA asset serving), `guard` (TCK-s46e: the `Host`
-//!   and `Origin` checks in front of every route).
+//!   and `Origin` checks in front of every route), `unread` (TCK-s15v: a
+//!   request body no one read, behind its answer).
 //!
 //! Filter by area: `cargo test --test server sse::dedupe::`.
 
@@ -36,3 +37,4 @@ mod serve;
 mod similarity;
 mod spa;
 mod sse;
+mod unread;

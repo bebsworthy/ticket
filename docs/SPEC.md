@@ -1,6 +1,6 @@
 # Ticket — Specification
 
-- **Version:** 0.9.73 (changelog at the end of this file)
+- **Version:** 0.9.74 (changelog at the end of this file)
 - **Date:** 2026-11-24
 - **Status:** Describes the shipped behavior (storage schema 28, markdown format 33). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
@@ -945,6 +945,8 @@ open questions: 2 (q-7k2m9xq, q-h3m8kfz) · open comments: 1
 
 A refusal is 403 with the house error envelope, code `forbidden` (HTTP-only, like `method-not-allowed`), `details: {header, got, accepted}`. A `Host` refusal names the setting and never the names in it: a rebinding page can read its refusal. No configuration is needed for the SPA, the dev server, an SSH port forward, curl or scripts. A reverse proxy or tunnel that forwards its own host name needs that name in `allowed_hosts`; one that terminates TLS under a loopback name can read but not write.
 
+**An answer before its body** (TCK-s15v). A refusal, a 404 or 405, the body limit and every route that takes no body answer without waiting for the request's body. The server then reads the rest and throws it away, so the connection is not reset under the answer: at most 1 MiB, for at most 1 s, and not at all when the request declares more than that still to come, or sent `Expect: 100-continue` and was not asked for its body. Past a bound the connection closes, and a client that is still sending may see a reset. Nothing read this way reaches a handler or is kept.
+
 **Other host names: `allowed_hosts`** (TCK-vrm8, q-2ach151). For a tunnel the human runs, such as Tailscale, to a phone. `~/.config/ticket/serve.toml`, read once when `ticket serve` starts:
 
 ```toml
@@ -1179,6 +1181,7 @@ remain postponed (`cargo dist plan` is dry-run only).
 
 ## Changelog
 
+- **0.9.74 (2026-11-24, TCK-s15v):** §7: new "An answer before its body" — the rest of an unread request body is read and thrown away, at most 1 MiB and 1 s, so the answer is not lost to a connection reset. No CLI, API, storage or markdown change.
 - **0.9.73 (2026-11-24, TCK-hr1p):** §7 "Ticket editor": new "Leaving unsaved text" (the question is the app's own dialog, not the browser's prompt); "Kanban", "Link management" and "Edit text…" follow (link chips are links). No CLI, API or storage change.
 - **0.9.72 (2026-11-24, TCK-071v):** The report in the web UI. §7 "Ticket editor": a Report tab; "Command palette": "report match"; "Ticket references": reports too. §6: `brief`'s `## Assets` counts the report among the documents (`linked from report`; markdown format 33: the section's first line). No storage, mirror or API change.
 - **0.9.71 (2026-11-24, TCK-3ejs):** The report in the agent loop. §6: `brief` gains `## Report`, `## Reports from linked tickets` (the Result and Decisions of blockers and children) and a `report:` line in its footer (markdown format 32); `move` and `update` into `done` without a report print one stderr `hint:`. §9: the skill says what goes in the report and what goes in a question. No storage, mirror or API change; the managed AGENTS.md/CLAUDE.md block stays at v5.

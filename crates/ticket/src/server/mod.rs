@@ -13,7 +13,7 @@
 //! ```text
 //! Router::new().nest("/api", api_router()).fallback(static_handler)
 //!              .with_state(AppState { store: Arc<Mutex<Store>>, … })
-//!              .layer(guard)
+//!              .layer(guard).layer(unread)
 //! ```
 //!
 //! Started outside any project it still runs (TCK-ej25): nothing is
@@ -48,6 +48,7 @@ mod inbox;
 mod lookup;
 mod readiness;
 mod similarity;
+mod unread;
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
@@ -250,7 +251,8 @@ impl AppState {
 }
 
 /// Assemble the application router (spec "Process shape"). The [`guard`]
-/// layer is outermost: it wraps every route and fallback.
+/// layer wraps every route and fallback. Around it, [`unread`] only reads
+/// out what an answer left unread of its request (TCK-s15v).
 pub fn router(state: AppState) -> axum::Router {
     let guard = axum::middleware::from_fn_with_state(state.clone(), guard::guard);
     axum::Router::new()
@@ -258,6 +260,7 @@ pub fn router(state: AppState) -> axum::Router {
         .fallback(static_handler)
         .with_state(state)
         .layer(guard)
+        .layer(axum::middleware::from_fn(unread::read_out))
 }
 
 /// The static+SPA fallback handler (spec "Process shape"):

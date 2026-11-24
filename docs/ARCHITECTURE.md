@@ -175,7 +175,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `changes.rs` the tickets in one snapshot and the marks; `lookup.rs` tickets and questions by a whole id or its start; `reader.rs` the read-only handle and the change probe of the cross-project routes; `dev_guard.rs` keeps a debug build from migrating its own checkout's tracker |
-| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `allowed_hosts.rs` (the user's extra host names, `~/.config/ticket/serve.toml`) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
+| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `unread.rs` (reads out a body the answer did not wait for) · `allowed_hosts.rs` (the user's extra host names, `~/.config/ticket/serve.toml`) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 
@@ -284,7 +284,9 @@ is just a hand edit the next import applies. `history.log`,
 `server/guard.rs` refuses a foreign `Host` or a foreign `Origin` on a
 write before any handler runs (403, SPEC §7 "Request boundary"); names listed
 in the user's `serve.toml` are its own too (`server/allowed_hosts.rs`,
-TCK-vrm8). The project
+TCK-vrm8). Around it, `server/unread.rs` reads out a request body that was
+dropped before its end, within bounds, so closing the connection does not
+reset it under the answer (TCK-s15v). The project
 is in the URL: every project-scoped route, SSE included, is
 `/api/projects/{CODE}/…`, resolved once by the `ProjectPath` extractor
 (`server/api.rs`) into `AppState::project`'s per-shortcode cache. Global
@@ -409,7 +411,7 @@ one module per area, so test names are `<area>::<file>::<test>`:
 |---|---|---|
 | `engine` | in-process library suites: `store::*` (one per entity), `commands::*`, `mirror::*`, `sync::*`, `project::*`, plus `parents`, `search`, `assets`, `reanchor`, `skill`, `fuzz` | `cargo test --test engine sync::core::` |
 | `cli` | every suite that spawns the binary, one module per command (`task`, `sync`, …) plus `exec`, `errors`, `checkout`, `merge_driver`, `e2e_loop`, …; `embed`/`similar` vs `index`/`similar_stub` are `#[cfg]`-gated on `embeddings` | `cargo test --test cli merge_driver::` |
-| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa`, `guard` (the request boundary), `similarity` (fallbacks in every build; with `embeddings`, the fixture model and a loopback download) | `cargo test --test server sse::dedupe::` |
+| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa`, `guard` (the request boundary), `unread` (a body behind its answer), `similarity` (fallbacks in every build; with `embeddings`, the fixture model and a loopback download) | `cargo test --test server sse::dedupe::` |
 | `contract` | frozen contracts: `render_golden`, `cli_tree`, `envelope` (data in `tests/golden/`) | `cargo test --test contract cli_tree::` |
 | `crash` | `kill_points` (SIGKILL in every crash window, healed by `sync`), `mirror_lock` — kept apart from the CPU-heavy targets | `cargo test --test crash kill_points::` |
 | `perf` | `tests/perf.rs`, the `#[ignore]`d budgets (incl. `perf_sse_*`) | `cargo test --release perf_ -- --ignored --test-threads=1` |
