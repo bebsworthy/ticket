@@ -326,6 +326,11 @@ discover a new gotcha, add it here under its area.
   `@media (max-width)`: the sidebar takes 52 or 208 px of the window. Media
   queries stay for touch and the phone (48rem). Don't import
   `svelte/reactivity/window`: it calls `matchMedia` at import, which jsdom lacks.
+- A Bits menu's focus scope mounts again a frame after the menu opens, and
+  whenever its content's props change: the open auto-focus runs again and
+  undoes a key pressed in between, and the close one takes the focus out of
+  an open menu. Let the first open through, and the close only when the menu
+  is closing (`ProjectSwitcher.svelte`).
 - A Bits dialog misses the first tap outside on a touch screen: its overlay
   closes it on `click` too (`Sidebar.svelte`).
 - A Bits menu trigger opens on a touch's `pointerup`; the tap's `click` then
@@ -338,9 +343,10 @@ discover a new gotcha, add it here under its area.
   assigning `value` drops the native undo stack.
 - An `InsertSurface` names a draft, never a textarea: an upload may finish
   after the tab changed, and its `read()` is null once the draft is gone.
-- Bits handles an outside press some 10 ms late: a dialog opened within a few
-  frames of closing the one before is closed by the press that opened it. No
-  one is that fast but Playwright: one viewer per page load in a spec.
+- A Bits dialog closed within a frame or two of its opening leaves its
+  outside-press listener on the document for good. The press that opens the
+  next dialog, at any later time, then runs the old one's `onOpenChange` some
+  10 ms after it: a closed dialog must ignore it (`AssetViewerDialog.svelte`).
 - A query entry's `mounted` is one flag per key: only the view that owns the
   entry sets it. A popover over the same data fetches for itself.
 - `history.back()` is asynchronous: a `pushState` before its `popstate` is
@@ -358,6 +364,8 @@ discover a new gotcha, add it here under its area.
 - No `waitForTimeout` in e2e: await a positive condition, or prove "nothing
   happened" with `trackWrites` + `settle`; `page.clock` for debounces. A
   wait that cannot be converted carries `// wait-ok: <reason>`.
+- CDP's `encodedDataLength` runs late and a cancelled request never reports
+  its last chunks; bytes a page got are the sum of `dataLength`.
 - A release build compiled before `just spa` embeds the placeholder;
   `build.rs`'s `TICKET_SPA_STAMP` fixes rebuilds (a changed dist recompiles
   the crate), `TICKET_REQUIRE_SPA=1` catches it.

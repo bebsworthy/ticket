@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-qy1r — The project menu keeps the first key.** An arrow key pressed
+  as the menu opened was undone a frame later, and the menu lost the focus when
+  the sidebar folded under it. An asset viewer closed the instant it opened no
+  longer closes the next one.
 - **TCK-6whs — Claims can expire.** `claim --ttl 4h` (also `next --claim` and
   the API) puts a claim under a lease; `claim_ttl = "4h"` in
   `.ticket/config.toml` does it for agents' claims, off by default. The holder

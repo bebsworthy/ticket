@@ -575,8 +575,7 @@ test.describe("embeds (spawned server outside any project, two hermetic projects
       await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(240);
       await expect(scope).not.toContainText("assets/");
     };
-    /** …and a click opens the viewer. Once per page load: Bits drops a viewer
-     * opened within a few frames of closing the one before. */
+    /** …and a click opens the viewer. */
     const openLogo = async (scope: Locator): Promise<void> => {
       await expectLogo(scope);
       await scope.locator("img.md-asset").click();

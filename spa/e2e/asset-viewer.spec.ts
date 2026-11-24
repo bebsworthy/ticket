@@ -151,6 +151,34 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
     expect(referers).toEqual([]);
   });
 
+  test("a viewer closed as it opened does not close the next one", async ({ page }) => {
+    const [first, second] = await rows("AVW-0001");
+    await page.goto(r(`${p.base}/AVW/t/AVW-0001`));
+    await openRow(page, first!.id); // the lazy chunk is loaded
+    await settle(page);
+    await page.keyboard.press("Escape");
+    await expect(viewer(page)).toHaveCount(0);
+    // Esc from the dialog's own focus: no frame in between.
+    await page.evaluate(() => {
+      const close = (event: FocusEvent): void => {
+        const dialog = event.target as HTMLElement;
+        if (dialog.dataset.testid !== "asset-viewer-dialog") return;
+        document.removeEventListener("focusin", close);
+        queueMicrotask(() => {
+          dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        });
+      };
+      document.addEventListener("focusin", close);
+    });
+    await page.getByTestId(`asset-open-${first!.id}`).click();
+    await settle(page);
+    await expect(viewer(page)).toHaveCount(0);
+    await openRow(page, second!.id);
+    // Set after the press and longer than Bits' 10 ms, so it runs after it.
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 20)));
+    await expect(page.getByTestId("asset-viewer-dialog")).toHaveAttribute("data-asset", second!.id);
+  });
+
   test("←/→ step with the query following; Rendered / Source; deep link; unknown id ignored", async ({ page }) => {
     const all = await rows("AVW-0001");
     await page.goto(r(`${p.base}/AVW/t/AVW-0001`));
@@ -258,22 +286,46 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Network.enable");
     const target = new Set<string>();
+    // Two counts: what the page got, and what left the network. The second
+    // runs late (a chunk's bytes come with a later event), so the stream's
+    // cancel leaves its last chunks out for good; a page that is behind
+    // makes it the larger one.
     let received = 0;
+    let wire = 0;
+    let cut: boolean | null = null;
     cdp.on("Network.requestWillBeSent", (event) => {
       if (new URL(event.request.url).pathname.endsWith(`/assets/${id}`)) target.add(event.requestId);
     });
     cdp.on("Network.dataReceived", (event) => {
-      if (target.has(event.requestId)) received += event.encodedDataLength || event.dataLength;
+      if (!target.has(event.requestId)) return;
+      received += event.dataLength;
+      wire += event.encodedDataLength;
+    });
+    cdp.on("Network.loadingFinished", (event) => {
+      if (target.has(event.requestId)) cut = false;
+    });
+    cdp.on("Network.loadingFailed", (event) => {
+      if (target.has(event.requestId)) cut = event.canceled === true;
     });
     await page.goto(r(`${p.base}/AVW/t/AVW-0003`));
+    await expect(page.getByTestId("asset-list")).toBeVisible();
+    // Loopback can send megabytes ahead of a loaded page. At this rate what
+    // arrives before the cut does not depend on the machine.
+    const rate = 2 * 1024 * 1024;
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: 0,
+      downloadThroughput: rate,
+      uploadThroughput: rate,
+    });
     await openRow(page, id);
     await expect(body(page).getByTestId("av-notice")).toHaveText("Showing the first 1 MiB — download for the rest");
     const shown = await body(page).locator("pre code").evaluate((el) => el.textContent?.length ?? 0);
     expect(shown).toBe(1024 * 1024);
-    await settle(page);
-    test.info().annotations.push({ type: "bytes received", description: String(received) });
+    await expect.poll(() => cut).toBe(true); // the transfer's end: nothing is counted after it
+    test.info().annotations.push({ type: "bytes received", description: `${received} (${wire} on the wire)` });
     expect(received).toBeGreaterThanOrEqual(1024 * 1024);
-    expect(received).toBeLessThan(3 * 1024 * 1024);
+    expect(Math.max(received, wire)).toBeLessThan(3 * 1024 * 1024);
     // Still responsive: the dialog answers keys right away.
     await page.keyboard.press("Escape");
     await expect(viewer(page)).toHaveCount(0);

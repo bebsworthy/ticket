@@ -93,6 +93,33 @@ test.describe("sidebar (spawned server, two hermetic projects)", () => {
     await expect(page).toHaveURL(`${p.base}/q`);
   });
 
+  test("the project menu keeps a key pressed the moment it has the focus", async ({ page }) => {
+    await page.goto(`${p.base}/SBA/board`);
+    await expect(page.getByTestId("board")).toBeVisible();
+    // The press comes from the first row's own focus: no frame in between.
+    await page.evaluate(() => {
+      const press = (event: FocusEvent): void => {
+        const item = event.target as HTMLElement;
+        if (item.dataset.testid !== "project-item") return;
+        document.removeEventListener("focusin", press);
+        item.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      };
+      document.addEventListener("focusin", press);
+    });
+    await page.getByTestId("project-switcher").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("project-menu")).toBeVisible();
+    await settle(page);
+    await expect(row(page, "SBB")).toBeFocused();
+    // It folds under the open menu: the focus stays on its row.
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await expect.poll(() => width(page)).toBe(52);
+    await settle(page);
+    await expect(row(page, "SBB")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("project-switcher")).toBeFocused();
+  });
+
   test("the fold: by button and `[`, with its focus, remembered after a reload", async ({ page }) => {
     await page.goto(`${p.base}/SBA/board`);
     await expect(page.getByTestId("board")).toBeVisible();

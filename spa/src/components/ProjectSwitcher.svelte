@@ -56,8 +56,22 @@
   });
   const total = $derived([...toDecide.values()].reduce((sum, count) => sum + count, 0));
 
+  // Bits mounts its focus scope again while the menu opens, and whenever the
+  // content's props change after that. Each mount focuses the first row a
+  // frame later, over a key pressed by then, and each unmount focuses the
+  // button: the menu takes the focus once, and gives it back when it closes.
+  let focused = false;
+  function onOpenAutoFocus(event: Event): void {
+    if (focused) event.preventDefault();
+    focused = true;
+  }
+  function onCloseAutoFocus(event: Event): void {
+    if (open) event.preventDefault();
+  }
+
   function onOpenChange(next: boolean): void {
     if (!next) return;
+    focused = false;
     void invalidate(QUESTIONS, true);
     questions = useQuery(QUESTIONS, () => allQuestions(["open"]));
   }
@@ -102,6 +116,8 @@
         loop
         data-own-keys
         data-testid="project-menu"
+        {onOpenAutoFocus}
+        {onCloseAutoFocus}
         onkeydown={ownKeys}
       >
         {#each rows as row (row.code)}

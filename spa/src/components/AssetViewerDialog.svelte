@@ -57,6 +57,14 @@
   const hasPrev = $derived(index > 0);
   const hasNext = $derived(index < assets.length - 1);
 
+  // Bits leaves the outside-press listener of a dialog closed within a frame
+  // or two of its opening on the document. It hears the press that opens the
+  // next viewer: a viewer that is gone closes nothing.
+  let gone = false;
+  $effect(() => () => {
+    gone = true;
+  });
+
   function step(delta: number): void {
     const next = index + delta;
     if (next < 0 || next >= assets.length) return;
@@ -78,7 +86,7 @@
     <Dialog.Root
       open
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next && !gone) onClose();
       }}
     >
       <Dialog.Content
