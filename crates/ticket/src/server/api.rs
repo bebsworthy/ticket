@@ -1929,7 +1929,7 @@ fn similar_api_with(
 
 // --- themes -------------------------------------------------------------------------
 
-// --- assets (TCK-0087, SPEC §5.3) --------------------------------------------------
+// --- assets (TCK-0087, SPEC §4.6) --------------------------------------------------
 
 /// `GET /api/projects/{code}/tasks/{id}/assets` — the metadata list (no bytes); the CLI
 /// `asset list` core renders it.

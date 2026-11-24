@@ -3,9 +3,9 @@ id: TCK-hhx3
 
 title: 'Help text cites SPEC §5.3 for assets (asset section is §4.6)'
 
-status: backlog
-closed:
-status_changed: 2026-11-14T17:17:23Z
+status: done
+closed: 2026-11-24T09:39:17Z
+status_changed: 2026-11-24T09:39:17Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 4947968
+rank:
 ---
 
 # Description

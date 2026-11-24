@@ -1,10 +1,10 @@
-//! `ticket task <ID> asset …` command implementations (TCK-0086, SPEC §5.3):
+//! `ticket task <ID> asset …` command implementations (TCK-0086, SPEC §4.6):
 //! `add` (path or `-` for stdin, with `--name`/`--caption`), `list`, `get`
 //! (bytes to a file — never a terminal), `replace` (new bytes, the next
 //! version), `update` (rename, caption), `versions`, and `remove` (soft
 //! delete + mirror file removal).
 //!
-//! **File-first ordering is this module's contract** (SPEC §5.3): `add`
+//! **File-first ordering is this module's contract** (SPEC §4.6): `add`
 //! writes the mirror file (atomic temp + persist, mirror_state recorded —
 //! the ordinary [`mirror::write_mirror_file`] path, poison hooks included)
 //! BEFORE the row transaction commits. The two windows this creates both
@@ -47,7 +47,7 @@ use crate::store::{AssetRename, CommentFilter, NewAsset, NewBytes, QuestionFilte
 use crate::sync::resolve::archive_asset;
 
 /// The mirror-directory segment assets live under, inside a ticket's
-/// directory. The name is part of the mirror layout contract (SPEC §5.3)
+/// directory. The name is part of the mirror layout contract (SPEC §4.6)
 /// and of the in-document reference form (`assets/<file>`).
 pub const ASSET_DIR: &str = "assets";
 
@@ -1261,7 +1261,7 @@ pub(crate) fn dedupe_asset_filename(filename: String, taken: &[String]) -> Strin
 }
 
 /// The missing-mirror-file error for a live asset row — needs a human, not
-/// a fabricated file (SPEC §5.3: the sync engine never invents bytes).
+/// a fabricated file (SPEC §5.2.1: the sync engine never invents bytes).
 fn missing_file_error(id: &str, asset: &Asset) -> TicketError {
     TicketError::new(
         ErrorKind::Conflict,

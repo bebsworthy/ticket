@@ -5,6 +5,8 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-hhx3 — Asset help cites the right SPEC section.** `ticket task <ID>
+  --help` and the `asset` page say SPEC §4.6, not §5.3 (the project registry).
 - **TCK-ma7j — New tickets start in backlog; todo wants a spec.** `task new`,
   `POST /api/…/tasks` and the composer create in `backlog` unless you name a
   status (scripts that rely on todo pass `--status todo`). Moving a ticket

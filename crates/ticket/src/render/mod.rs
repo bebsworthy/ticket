@@ -244,7 +244,10 @@ use crate::store::{
 /// defaults to backlog (help-tree.txt). Output without such a ticket renders
 /// the exact earlier bytes; MD_FMT_VERSION moves to `23` with ready.md,
 /// ready-explain.md and the plan goldens, whose fixtures have no specs.
-pub const MD_FMT_VERSION: u32 = 23;
+/// TCK-hhx3 **corrects help text**: the `asset` help cites SPEC §4.6
+/// (help-tree.txt: the `task <ID>` page and its own). No render changes;
+/// MD_FMT_VERSION moves to `24` with the re-pinned golden.
+pub const MD_FMT_VERSION: u32 = 24;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

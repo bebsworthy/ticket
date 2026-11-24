@@ -81,7 +81,7 @@ pub const MOVE_MTIME_SLACK_SECS: i64 = 2;
 /// to 4096, 6 up to 23170 ([`crate::ids::suffix_len`]).
 pub const ID_BIRTHDAY_BUDGET: f64 = 0.25;
 
-/// Per-file size cap for task assets (TCK-0086, SPEC §5.3): 16 MiB, chosen
+/// Per-file size cap for task assets (TCK-0086, SPEC §4.6): 16 MiB, chosen
 /// to equal the server's `MAX_BODY` so the CLI and the API accept exactly
 /// the same files (parity by construction). The CLI enforces it while
 /// reading (path or stdin); the API inherits it from the body cap.

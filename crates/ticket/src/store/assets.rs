@@ -1,4 +1,4 @@
-//! Asset storage (TCK-0086, SPEC §5.3; event-sourced since TCK-5yyv, schema
+//! Asset storage (TCK-0086, SPEC §4.6; event-sourced since TCK-5yyv, schema
 //! v22): the `assets` rows, the `asset_events` set they are folded from,
 //! the legacy-id aliases and the former names. All product SQL stays here
 //! (CONVENTIONS).
@@ -343,7 +343,7 @@ impl Store {
 
     /// The reconcile write (TCK-0086 sync engine): an orphan mirror file is
     /// adopted as a new asset, or a live asset's bytes re-imported after a
-    /// hand replacement (the file wins — SPEC §5.3). Both register on-disk
+    /// hand replacement (the file wins — SPEC §5.2.1). Both register on-disk
     /// state, so unlike [`Store::add_asset`] they never bump the ticket row
     /// and their event carries no actor. `asset_id = None` adopts under the
     /// derived id ([`asset_log::derive_id`]); `Some(id)` imports the bytes

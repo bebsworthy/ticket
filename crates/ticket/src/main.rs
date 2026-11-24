@@ -328,7 +328,7 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                         ticket::questions::cmd_question_template(&target.id, ctx)
                     }
                 },
-                // Asset commands (TCK-0086, SPEC §5.3).
+                // Asset commands (TCK-0086, SPEC §4.6).
                 Some(TaskIdCommand::Asset { command }) => match command {
                     AssetCommand::Add {
                         path,

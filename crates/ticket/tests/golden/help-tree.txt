@@ -171,7 +171,7 @@ Commands:
   comment   Anchored comments on the description or spec (SPEC §4.2)
   question  Agent↔human question loop (SPEC §4.3)
   link      Links to other tickets (SPEC §4.4)
-  asset     Media files attached to the ticket (SPEC §5.3)
+  asset     Media files attached to the ticket (SPEC §4.6)
   links     List all links of the ticket
   brief     Print the paste-ready agent briefing: meta, description, spec, questions (open + answered), links, open comments, and the report-back footer as one markdown prompt (TCK-0064)
 
@@ -715,7 +715,7 @@ Options:
   -h, --help            Print help
 
 ===== ticket task <ID> asset --help =====
-Media files attached to the ticket (SPEC §5.3)
+Media files attached to the ticket (SPEC §4.6)
 
 Usage: ticket task <ID> asset [OPTIONS] <COMMAND>
 

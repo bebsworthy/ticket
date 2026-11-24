@@ -660,7 +660,7 @@ pub enum TaskIdCommand {
         #[command(subcommand)]
         command: LinkCommand,
     },
-    /// Media files attached to the ticket (SPEC §5.3)
+    /// Media files attached to the ticket (SPEC §4.6)
     Asset {
         #[command(subcommand)]
         command: AssetCommand,
@@ -933,7 +933,7 @@ pub enum LinkCommand {
     },
 }
 
-/// `ticket task <ID> asset …` subcommands (SPEC §5.3, TCK-0086). The bytes
+/// `ticket task <ID> asset …` subcommands (SPEC §4.6, TCK-0086). The bytes
 /// live in the mirror file (`<task_dir>/<ID>-<slug>/assets/<name>`,
 /// committed to git); the tracker indexes them.
 #[derive(Debug, Subcommand)]

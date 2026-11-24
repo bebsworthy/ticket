@@ -177,7 +177,7 @@ pub(crate) fn migrations() -> &'static [Migration] {
             post_fn: Some(backfill_v5),
         },
         Migration {
-            // TCK-0086: task assets. File-authoritative (SPEC §5.3): the
+            // TCK-0086: task assets. File-authoritative (SPEC §4.6): the
             // bytes live only in the mirror file
             // `<task_dir>/<ID>-<slug>/assets/<filename>`; this table is the
             // metadata index (mime sniffed at add/import time, sha256 the
