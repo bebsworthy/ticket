@@ -97,7 +97,7 @@
     type MetaValue,
   } from "../lib/editor.svelte.ts";
   import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
-  import { requestNewTicket } from "../lib/newTicket.svelte.ts";
+  import { newTicketIn, originOf, views } from "../lib/ticketViews.svelte.ts";
   import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
   import ActorLabel from "../components/ActorLabel.svelte";
   import AnswerText from "../components/AnswerText.svelte";
@@ -414,11 +414,14 @@
     }
   }
 
-  /** `+ New child`: the board's composer, preset to this parent (inside
-   * the peek the board is already mounted; the full page navigates). */
+  /** Where Esc and the breadcrumb go: the page this ticket was opened from
+   * — in the peek, the view underneath (closing it). */
+  const backHref = $derived(embedded ? views.home(projectCode) : originOf(projectCode).url);
+
+  /** `+ New child`: the board's composer, preset to this parent (a board
+   * or list under the peek has it; anywhere else goes there). */
   function newChild(): void {
-    if (!embedded) router.go(`/${projectCode}`);
-    requestNewTicket({ parent: ticketId });
+    newTicketIn(projectCode, { parent: ticketId });
   }
 
   // --- the agent brief (TCK-0064) ------------------------------------------------------
@@ -639,8 +642,8 @@
       });
       return;
     }
-    // TCK-0048: esc (detail) — back to the board, per the `?` sheet. One
-    // function on purpose (TCK-0069 rewraps these surfaces with Bits UI).
+    // TCK-0048: esc (detail) — back to where the ticket was opened from
+    // (TCK-jg75), per the `?` sheet. One function on purpose (TCK-0069 rewraps these surfaces with Bits UI).
     if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
     if (embedded) return; // TCK-0111: the board's Esc closes the peek
     if (event.defaultPrevented) return; // a focused surface consumed it (palette input, picker search, editor blur)
@@ -656,7 +659,7 @@
     }
     if (saving) return; // never yank the route mid-PUT
     event.preventDefault();
-    router.go(`/${projectCode}`); // the leave guard prompts when a pane is dirty
+    router.go(backHref); // the leave guard prompts when a pane is dirty
   }
 
   function onBeforeUnload(event: BeforeUnloadEvent): void {
@@ -1296,18 +1299,19 @@
       <div class="main">
         <header class="head">
           <div class="ident">
-            <!-- TCK-0099: the breadcrumb — project (the board link: a
-                 plain click routes in-app, modified clicks open natively),
+            <!-- TCK-0099: the breadcrumb — project (the link back to
+                 where the ticket was opened from, TCK-jg75: a plain click
+                 routes in-app, modified clicks open natively),
                  the status (plain text: the board has no status filter),
                  and the id. -->
             <nav class="crumbs" aria-label="breadcrumb" data-testid="breadcrumb">
               <a
-                href={`/${projectCode}`}
+                href={backHref}
                 data-testid="crumb-project"
                 onclick={(event) => {
                   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                   event.preventDefault();
-                  router.go(`/${projectCode}`);
+                  router.go(backHref);
                 }}
               >{projectCode}</a>
               <span class="sep" aria-hidden="true">/</span>

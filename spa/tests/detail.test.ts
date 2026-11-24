@@ -703,7 +703,7 @@ describe("esc-to-board on the detail route (TCK-0048)", () => {
       if (!target.querySelector('[data-testid="detail"]')) throw new Error("not loaded");
     });
     pressEscape();
-    expect(location.pathname).toBe("/EDT");
+    expect(location.pathname).toBe("/EDT/board");
     expect(router.route).toEqual({ name: "board", code: "EDT" });
     expect(confirmState.count).toBe(0); // clean: the leave guard never asks
     navigate("/EDT/t/EDT-0001");
@@ -727,7 +727,7 @@ describe("esc-to-board on the detail route (TCK-0048)", () => {
     typeInto('[data-testid="editor-source"]', "precious draft\n");
     pressEscape();
     expect(confirmState.count).toBe(1);
-    expect(location.pathname).toBe("/EDT");
+    expect(location.pathname).toBe("/EDT/board");
     expect(router.route).toEqual({ name: "board", code: "EDT" });
     expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBe("precious draft\n");
     navigate("/EDT/t/EDT-0001");
@@ -760,7 +760,7 @@ describe("esc-to-board on the detail route (TCK-0048)", () => {
     expect(location.pathname).toBe("/EDT/t/EDT-0001"); // no nav, no confirm
     expect(confirmState.count).toBe(0);
     pressEscape(); // focus is off the textarea now → routes home (confirm accepted)
-    expect(location.pathname).toBe("/EDT");
+    expect(location.pathname).toBe("/EDT/board");
     expect(confirmState.count).toBe(1);
     navigate("/EDT/t/EDT-0001");
   });
@@ -967,7 +967,7 @@ describe("the detail UX pass (TCK-0099)", () => {
     const crumbs = target.querySelector('[data-testid="breadcrumb"]') as HTMLElement;
     expect(crumbs.textContent?.replace(/\s+/g, " ").trim()).toBe("EDT / todo / EDT-0001");
     const project = crumbs.querySelector('[data-testid="crumb-project"]') as HTMLAnchorElement;
-    expect(project.getAttribute("href")).toBe("/EDT");
+    expect(project.getAttribute("href")).toBe("/EDT/board");
     project.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
     flushSync();
     expect(router.route).toEqual({ name: "board", code: "EDT" });

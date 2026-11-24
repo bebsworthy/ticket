@@ -103,7 +103,7 @@ test.describe("golden-path journey (spawned server, hermetic temp project)", () 
 
     // 7. Back to the board (in-app nav); drag the new card into doing.
     await page.getByTestId("nav-board").click();
-    await expect(page).toHaveURL(`${p.base}/JRN`);
+    await expect(page).toHaveURL(`${p.base}/JRN/board`);
     await dragTo(page, card(page, id), column(page, "doing"));
     await expect(card(column(page, "doing"), id)).toBeVisible();
 

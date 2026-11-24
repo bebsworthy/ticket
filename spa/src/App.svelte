@@ -4,10 +4,11 @@
   // feed lifecycle (one ProjectFeed, restarted on project switch; on `/q`
   // the GlobalFeed instead, TCK-st5d), and the fallback/sync banners
   // (TCK-0021 client contract). Below the header it switches on the parsed
-  // route; `{#key route}` remounts on every navigation (route objects are
+  // route; `{#key pageKey}` remounts on every navigation (route objects are
   // fresh per change), so per-route query keys are always created with the
-  // current params.
-  import { isPlainClick, navSection, router } from "./lib/router.svelte.ts";
+  // current params — except between a project's ticket views, whose host
+  // keeps the filter row (TCK-jg75).
+  import { isPlainClick, router, type Section } from "./lib/router.svelte.ts";
   import { GlobalFeed, ProjectFeed } from "./events/feed.svelte.ts";
   import ProjectSwitcher from "./components/ProjectSwitcher.svelte";
   import QuestionsBadge from "./components/QuestionsBadge.svelte";
@@ -15,18 +16,17 @@
   import ShortcutHelp from "./components/ShortcutHelp.svelte";
   import ThemeToggle from "./components/ThemeToggle.svelte";
   import TicketMark from "./components/TicketMark.svelte";
-  import { requestNewTicket } from "./lib/newTicket.svelte.ts";
+  import { isTicketView } from "./lib/lastView.ts";
+  import { currentSection, newTicketIn, views } from "./lib/ticketViews.svelte.ts";
   import { togglePalette } from "./lib/palette.svelte.ts";
   import { help } from "./lib/help.svelte.ts";
   import Root from "./routes/Root.svelte";
-  import Board from "./routes/Board.svelte";
   import Detail from "./routes/Detail.svelte";
   import Themes from "./routes/Themes.svelte";
   import Questions from "./routes/Questions.svelte";
   import AllQuestions from "./routes/AllQuestions.svelte";
   import QuestionPage from "./routes/QuestionPage.svelte";
-  import History from "./routes/History.svelte";
-  import Plan from "./routes/Plan.svelte";
+  import TicketViews from "./routes/TicketViews.svelte";
 
   const route = $derived(router.route);
   // The shell's project: every project route, plus a 404 under a
@@ -38,12 +38,23 @@
   // The feed follows REAL project routes only (a 404's code may name no
   // project — a stream to it would only ever report "paused").
   const feedCode = $derived(route.name === "notfound" ? null : code);
-  const section = $derived(navSection(route));
+  const section = $derived(currentSection());
+  /** Same key = same page component: one for all ticket views. */
+  const pageKey = $derived(isTicketView(route.name) ? `views:${code}` : route);
+
+  const viewTabs: { section: Section; label: string }[] = [
+    { section: "board", label: "Board" },
+    { section: "list", label: "List" },
+    { section: "timeline", label: "Timeline" },
+    { section: "plan", label: "Plan" },
+    { section: "questions", label: "Questions" },
+    { section: "themes", label: "Themes" },
+  ];
 
   const feed = new ProjectFeed();
   const globalFeed = new GlobalFeed();
 
-  // Feed mount-tracking follows the route (board/detail/themes/questions
+  // Feed mount-tracking follows the route (the views/detail/themes/questions
   // carry `code`; root/notfound have none — the picker decides there). The
   // nav badge's project-scoped query lives in QuestionsBadge, remounted
   // per project (`{#key code}`) so each project owns its cache entry
@@ -112,7 +123,8 @@
 
   // G2 (TCK-0034): the shell-level keys — ⌘K palette, `?` help sheet.
   // Typing targets win everywhere; view-local bindings (j/k, /, digits)
-  // stay owned by the Board so they can never double-handle.
+  // stay owned by the Board and the filter row, so they can never
+  // double-handle.
   function onShellKeydown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
       event.preventDefault();
@@ -151,59 +163,24 @@
       <div class="menu" class:open={menuOpen} id="shell-menu" data-testid="shell-menu">
         {#if code}
           <nav class="tabs" aria-label="Views">
-            <a
-              class="tab"
-              class:active={section === "board"}
-              href={`/${code}`}
-              aria-current={section === "board" ? "page" : undefined}
-              data-testid="nav-board"
-              onclick={(event) => follow(event, `/${code}`)}
-            >
-              Board
-            </a>
-            <a
-              class="tab"
-              class:active={section === "themes"}
-              href={`/${code}/themes`}
-              aria-current={section === "themes" ? "page" : undefined}
-              data-testid="nav-themes"
-              onclick={(event) => follow(event, `/${code}/themes`)}
-            >
-              Themes
-            </a>
-            <a
-              class="tab"
-              class:active={section === "questions"}
-              href={`/${code}/q`}
-              aria-current={section === "questions" ? "page" : undefined}
-              data-testid="nav-questions"
-              onclick={(event) => follow(event, `/${code}/q`)}
-            >
-              Questions
-              {#key code}
-                <QuestionsBadge {code} />
-              {/key}
-            </a>
-            <a
-              class="tab"
-              class:active={section === "history"}
-              href={`/${code}/history`}
-              aria-current={section === "history" ? "page" : undefined}
-              data-testid="nav-history"
-              onclick={(event) => follow(event, `/${code}/history`)}
-            >
-              History
-            </a>
-            <a
-              class="tab"
-              class:active={section === "plan"}
-              href={`/${code}/plan`}
-              aria-current={section === "plan" ? "page" : undefined}
-              data-testid="nav-plan"
-              onclick={(event) => follow(event, `/${code}/plan`)}
-            >
-              Plan
-            </a>
+            {#each viewTabs as tab (tab.section)}
+              {@const href = tab.section === "themes" ? `/${code}/themes` : tab.section === "questions" ? `/${code}/q` : views.href(tab.section, code)}
+              <a
+                class="tab"
+                class:active={section === tab.section}
+                {href}
+                aria-current={section === tab.section ? "page" : undefined}
+                data-testid={`nav-${tab.section}`}
+                onclick={(event) => follow(event, href)}
+              >
+                {tab.label}
+                {#if tab.section === "questions"}
+                  {#key code}
+                    <QuestionsBadge {code} />
+                  {/key}
+                {/if}
+              </a>
+            {/each}
           </nav>
         {/if}
         <div class="tools">
@@ -235,17 +212,14 @@
         </div>
       </div>
       <!-- G1 (TCK-0033): creation lives on every project page — press
-           from any view; the board receives the request and opens the
-           composer. -->
+           from any view; the board (or list) receives the request and
+           opens the composer. -->
       {#if code}
         <button
           type="button"
           class="tk-btn tk-btn-primary new"
           data-testid="nav-new-ticket"
-          onclick={() => {
-            if (route.name !== "board") router.go(`/${code}`);
-            requestNewTicket();
-          }}
+          onclick={() => newTicketIn(code)}
         >
           + New
         </button>
@@ -277,13 +251,13 @@
   {/if}
 
   <main class="main">
-    {#key route}
+    {#key pageKey}
       {#if route.name === "root"}
         <Root />
       {:else if route.name === "inbox"}
         <AllQuestions />
-      {:else if route.name === "board"}
-        <Board code={route.code} {feed} />
+      {:else if route.name === "board" || route.name === "list" || route.name === "timeline" || route.name === "plan"}
+        <TicketViews code={route.code} view={route.name} {feed} />
       {:else if route.name === "detail"}
         <Detail code={route.code} id={route.id} {feed} />
       {:else if route.name === "themes"}
@@ -292,11 +266,7 @@
         <Questions code={route.code} {feed} />
       {:else if route.name === "question"}
         <QuestionPage code={route.code} qid={route.qid} {feed} />
-      {:else if route.name === "history"}
-        <History code={route.code} {feed} />
-      {:else if route.name === "plan"}
-        <Plan code={route.code} />
-      {:else}
+      {:else if route.name === "notfound"}
         <!-- TCK-0100: the 404 lives inside the shell (nav above) and
              always offers a way back. -->
         <section class="notfound" data-testid="notfound">
@@ -309,7 +279,7 @@
               data-testid="notfound-back"
               onclick={(event) => follow(event, `/${route.code}`)}
             >
-              Back to the {route.code} board
+              Back to {route.code}
             </a>
           {:else}
             <a class="tk-btn tk-btn-secondary" href="/" data-testid="notfound-back" onclick={followToPicker}>
@@ -421,11 +391,24 @@
       display: none; /* no keyboard to press it on */
     }
   }
-  /* TCK-r08t: just above phone width the mark's place comes out of the
-     search field. */
+  /* TCK-r08t: just above phone width the mark's place (and List's tab,
+     TCK-jg75) comes out of the search field and the gaps. */
   @media (max-width: 60rem) {
+    .top,
+    .menu {
+      gap: var(--tk-space-2);
+    }
+    .tabs {
+      gap: 0;
+    }
+    .tab {
+      padding: 0 var(--tk-space-1);
+    }
     .search {
       min-width: 0;
+    }
+    .search kbd {
+      display: none;
     }
   }
   .menu-toggle {

@@ -114,19 +114,25 @@ describe("palette command registry (TCK-0055)", () => {
     navigate("/TCK/themes");
     const byId = new Map(buildPaletteCommands("TCK", {}).map((c) => [c.id, c]));
     byId.get("cmd-board")!.run();
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
+    for (const view of ["list", "timeline", "plan"]) {
+      byId.get(`cmd-${view}`)!.run();
+      expect(location.pathname).toBe(`/TCK/${view}`);
+    }
     byId.get("cmd-questions")!.run();
     expect(location.pathname).toBe("/TCK/q");
     expect(router.route).toEqual({ name: "questions", code: "TCK" });
   });
 
   it("switch project rows: one per registry project, the switcher's navigation", () => {
+    navigate("/TCK/timeline?theme=web-ui");
     const commands = buildPaletteCommands("TCK", { projects: PROJECTS });
     const alp = commands.find((command) => command.id === "cmd-project-ALP");
     expect(alp?.label).toBe("Switch project → ALP");
     expect(alp?.scope).toBe("global");
     alp!.run();
-    expect(location.pathname).toBe("/ALP");
+    // TCK-jg75: the page stays, the filters do not.
+    expect(location.pathname + location.search).toBe("/ALP/timeline");
   });
 
   it("scope gating: board rows list only on the board route, copy link only on detail", () => {
@@ -140,6 +146,14 @@ describe("palette command registry (TCK-0055)", () => {
     expect(labels).toContain("Clear filters");
     expect(labels).not.toContain("Sort priority"); // removed with the sort feature (TCK-0080)
     expect(labels).not.toContain("Copy link to this ticket");
+
+    // TCK-jg75: the filters act on every view that has them.
+    navigate("/TCK/timeline");
+    labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
+    expect(labels).toContain("Clear filters");
+    navigate("/TCK/plan");
+    labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
+    expect(labels).not.toContain("Clear filters");
 
     navigate("/TCK/t/TCK-0001");
     labels = buildPaletteCommands("TCK", { themes: THEMES }).map((c) => c.label);
@@ -174,15 +188,15 @@ describe("palette command registry (TCK-0055)", () => {
     expect(ids).toEqual(expect.arrayContaining(["cmd-set-parent", "cmd-new-child"]));
   });
 
-  it("theme rows drive one board filter command each, through the board channel", () => {
+  it("theme rows set the shared theme filter", () => {
     navigate("/TCK");
     const commands = buildPaletteCommands("TCK", { themes: THEMES });
     const ui = commands.find((command) => command.id === "cmd-filter-theme-web-ui");
     expect(ui?.label).toBe("Theme filter: web-ui");
     expect(ui?.scope).toBe("board");
-    expect(drainBoardCommands()).toEqual([]); // nothing until run
+    expect(location.search).toBe(""); // nothing until run
     ui!.run();
-    expect(drainBoardCommands()).toEqual([{ kind: "set-filter", theme: "web-ui" }]);
+    expect(location.search).toBe("?theme=web-ui");
     expect(commands.some((command) => command.id === "cmd-filter-theme-storage")).toBe(true);
   });
 
@@ -229,9 +243,11 @@ describe("CommandPalette over the registry (jsdom)", () => {
     type(target, "go");
     expect(commandLabels(target)).toEqual([
       "Go to board",
+      "Go to list",
+      "Go to timeline",
+      "Go to plan",
       "Go to themes",
       "Go to questions",
-      "Go to history",
     ]);
     type(target, "zzz");
     expect(commandLabels(target)).toEqual([]);

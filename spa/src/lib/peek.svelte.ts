@@ -10,6 +10,8 @@
 //   dirty embedded editor must never vanish under a swap or a close.
 // - `onPopState` re-reads the param (the router keeps a same-route view
 //   mounted) and re-asserts the host's live URL over the older entry.
+// - Every entry it writes keeps `history.state` (a ticket page's origin,
+//   TCK-jg75).
 // - `onEscape` closes on a plain Esc: never from a typing target, an
 //   already-handled event, or under a floating menu (it owns its Esc).
 // - `restoreFocus` (the question surfaces): a close hands focus back to
@@ -64,6 +66,9 @@ export interface Peek {
   show(id: string, opener?: HTMLElement | null): void;
   /** Close (back over our own push, else replace). */
   close(): void;
+  /** A navigation kept the host mounted (one ticket view to another,
+   * TCK-jg75): the new URL's param is the open id. */
+  sync(): void;
   /** The host's `popstate` handler. */
   onPopState(): void;
   /** The host's Esc: true when it closed the peek. */
@@ -99,7 +104,7 @@ export function createPeek(options: PeekOptions = {}): Peek {
       returning = true;
       history.back(); // lands on the pre-peek entry (same route: no remount)
     } else {
-      history.replaceState(null, "", url(null));
+      history.replaceState(history.state, "", url(null));
     }
     refocus();
   }
@@ -117,18 +122,24 @@ export function createPeek(options: PeekOptions = {}): Peek {
         const active = document.activeElement;
         opener = from ?? (active instanceof HTMLElement && active !== document.body ? active : null);
         if (returning) return;
-        history.pushState(null, "", url(next));
+        history.pushState(history.state, "", url(next));
         pushed = true;
       } else if (!returning) {
-        history.replaceState(null, "", url(next));
+        history.replaceState(history.state, "", url(next));
       }
     },
     close,
+    sync(): void {
+      const next = new URLSearchParams(location.search).get(param);
+      if (returning || next === id) return;
+      id = next;
+      pushed = false;
+    },
     onPopState(): void {
       if (returning) {
         returning = false;
         if (id !== null) {
-          history.pushState(null, "", url(id));
+          history.pushState(history.state, "", url(id));
           pushed = true;
           return;
         }
@@ -136,7 +147,7 @@ export function createPeek(options: PeekOptions = {}): Peek {
       pushed = false;
       const was = id;
       id = new URLSearchParams(location.search).get(param);
-      history.replaceState(null, "", url(id));
+      history.replaceState(history.state, "", url(id));
       if (was !== null && id === null) refocus();
     },
     onEscape(event: KeyboardEvent): boolean {

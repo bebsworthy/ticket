@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-jg75 — View URLs and one shared filter row.** Board, List, Timeline
+  (formerly History) and Plan each have their own URL and tab, and the bare
+  project URL opens the last one used. Find, theme, release and parent filters
+  follow you from view to view, each view keeps its own options, and the
+  timeline's less-used options sit in a Display menu. A ticket's Esc and
+  breadcrumb go back to where it was opened from, switching project keeps the
+  page, and the old `/history` links still work.
 - **TCK-czk2 — Question answers and notes render as markdown.** An answer in
   your own words, a note on a choice and a note asking for more context show
   their images, diagrams and asset cards on the ticket, the question page, the

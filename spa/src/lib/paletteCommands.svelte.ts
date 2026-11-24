@@ -1,13 +1,13 @@
 // The palette command registry (TCK-0055): the ⌘K surface stops being
 // navigation-only and becomes an actor. Commands are DATA — id, label,
 // scope, and a run() that either navigates (router.go) or acts through
-// an existing channel (requestNewTicket / requestBoardCommand /
+// an existing channel (newTicketIn / views / requestBoardCommand /
 // toggleTheme / the clipboard) — so the palette keeps one list, one
 // substring filter, and one execution path no matter who contributes.
 //
 // Scope gating reads the router singleton at build time: "global" rows
-// list wherever a project is active, "board" rows only on the board
-// (filter/sort commands would dead-end on other routes), "detail" rows
+// list wherever a project is active, "board" rows only where they
+// act (the filters on board/list/timeline, the cursor verbs on board/list), "detail" rows
 // only on a ticket page. The dynamic rows derive from the cache contents
 // the component passes in — the SAME query entries Board and the
 // switcher mount (/api/projects registry-wide, /api/themes per project)
@@ -20,8 +20,9 @@ import { boardCommands, requestBoardCommand } from "./boardCommands.svelte.ts";
 import { requestParentPicker } from "./relationsCommands.svelte.ts";
 import { requestRestore } from "./detailCommands.svelte.ts";
 import { help } from "./help.svelte.ts";
-import { requestNewTicket } from "./newTicket.svelte.ts";
 import { router } from "./router.svelte.ts";
+import { isLaneView } from "./lastView.ts";
+import { newTicketIn, projectPath, views } from "./ticketViews.svelte.ts";
 import { setThemeMode, theme, toggleTheme } from "./theme.svelte.ts";
 
 export interface PaletteCommand {
@@ -56,7 +57,25 @@ export function buildPaletteCommands(
       id: "cmd-board",
       label: "Go to board",
       scope: "global",
-      run: () => router.go(`/${projectCode}`),
+      run: () => router.go(views.href("board", projectCode)),
+    },
+    {
+      id: "cmd-list",
+      label: "Go to list",
+      scope: "global",
+      run: () => router.go(views.href("list", projectCode)),
+    },
+    {
+      id: "cmd-timeline",
+      label: "Go to timeline",
+      scope: "global",
+      run: () => router.go(views.href("timeline", projectCode)),
+    },
+    {
+      id: "cmd-plan",
+      label: "Go to plan",
+      scope: "global",
+      run: () => router.go(views.href("plan", projectCode)),
     },
     {
       id: "cmd-themes",
@@ -71,20 +90,11 @@ export function buildPaletteCommands(
       run: () => router.go(`/${projectCode}/q`),
     },
     {
-      id: "cmd-history",
-      label: "Go to history",
-      scope: "global",
-      run: () => router.go(`/${projectCode}/history`),
-    },
-    {
       id: "cmd-new",
       label: "New ticket",
       hint: "opens on the board",
       scope: "global",
-      run: () => {
-        if (router.route.name !== "board") router.go(`/${projectCode}`);
-        requestNewTicket();
-      },
+      run: () => newTicketIn(projectCode),
     },
     {
       id: "cmd-all-questions",
@@ -113,7 +123,7 @@ export function buildPaletteCommands(
       id: `cmd-project-${project.shortcode}`,
       label: `Switch project → ${project.shortcode}`,
       scope: "global",
-      run: () => router.go(`/${project.shortcode}`),
+      run: () => router.go(projectPath(project.shortcode)),
     });
   }
 
@@ -157,10 +167,7 @@ export function buildPaletteCommands(
           label: "New child",
           hint: `of ${id}`,
           scope: "detail",
-          run: () => {
-            router.go(`/${code}`);
-            requestNewTicket({ parent: id });
-          },
+          run: () => newTicketIn(code, { parent: id }),
         },
       );
     }
@@ -198,16 +205,26 @@ export function buildPaletteCommands(
     });
   }
 
-  if (router.route.name === "board") {
-    commands.push(
-      {
-        id: "cmd-clear-filters",
-        label: "Clear filters",
-        hint: "board",
+  const view = router.route.name;
+  if (isLaneView(view) || view === "timeline") {
+    commands.push({
+      id: "cmd-clear-filters",
+      label: "Clear filters",
+      hint: view,
+      scope: "board",
+      run: () => views.clear(),
+    });
+    for (const t of themes) {
+      commands.push({
+        id: `cmd-filter-theme-${t.slug}`,
+        label: `Theme filter: ${t.slug}`,
+        hint: view,
         scope: "board",
-        run: () => requestBoardCommand({ kind: "clear-filters" }),
-      },
-    );
+        run: () => views.setShared("theme", t.slug),
+      });
+    }
+  }
+  if (isLaneView(view)) {
     // TCK-0116: the parent verbs on the cursor card.
     const cursor = boardCommands.selectedId;
     if (cursor) {
@@ -236,15 +253,6 @@ export function buildPaletteCommands(
           run: () => requestBoardCommand({ kind: "open-parent" }),
         });
       }
-    }
-    for (const t of themes) {
-      commands.push({
-        id: `cmd-filter-theme-${t.slug}`,
-        label: `Theme filter: ${t.slug}`,
-        hint: "board",
-        scope: "board",
-        run: () => requestBoardCommand({ kind: "set-filter", theme: t.slug }),
-      });
     }
   }
 

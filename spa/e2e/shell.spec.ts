@@ -60,7 +60,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(page.getByRole("combobox", { name: "Project" })).toBeVisible();
   });
 
-  test("one tab style, ONE active tab; Board stays active on a ticket detail", async ({ page }) => {
+  test("one tab style, ONE active tab; a ticket opened directly sits under the last view", async ({ page }) => {
     await page.goto(`${p.base}/SHL`);
     const current = page.locator('nav[aria-label="Views"] [aria-current="page"]');
     await expect(current).toHaveCount(1);
@@ -72,7 +72,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(page.getByTestId("questions-inbox")).toBeVisible();
     await expect(current).toHaveAttribute("data-testid", "nav-questions");
     // Tabs are links: the URL is on the element (⌘-click = new tab).
-    await expect(page.getByTestId("nav-board")).toHaveAttribute("href", "/SHL");
+    await expect(page.getByTestId("nav-board")).toHaveAttribute("href", "/SHL/board");
     await page.goto(r(`${p.base}/SHL/t/SHL-0001`));
     await expect(page.getByTestId("detail")).toBeVisible();
     await expect(current).toHaveAttribute("data-testid", "nav-board");
@@ -131,7 +131,7 @@ test.describe("app shell (spawned server, hermetic temp project, empty registry)
     await expect(page.getByTestId("project-switcher")).toHaveValue("SHL");
     await page.getByTestId("notfound-back").click();
     await expect(page.getByTestId("board")).toBeVisible();
-    expect(new URL(page.url()).pathname).toBe("/SHL");
+    expect(new URL(page.url()).pathname).toBe("/SHL/board");
   });
 
   test("/:code/:id is an alias: the URL becomes /:code/t/:id; themes and q still win", async ({ page }) => {
@@ -179,7 +179,7 @@ test.describe("root picker (server with no boot project)", () => {
     await expect(page.getByTestId("board")).toBeVisible();
     await expect(page.getByTestId("ticket-card")).toHaveText(/Picker fixture/);
     await expect(page.getByTestId("project-switcher")).toHaveValue("PKR");
-    expect(new URL(page.url()).pathname).toBe("/PKR");
+    expect(new URL(page.url()).pathname).toBe("/PKR/board");
     // "/" is a real page here, so Back returns to it.
     await page.goBack();
     await expect(page.getByTestId("project-card")).toHaveCount(2);

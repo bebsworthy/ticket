@@ -424,7 +424,7 @@ test.describe("themes + links (spawned server, hermetic temp project)", () => {
   test("TCK-0100: the In use count routes to the board filtered by that theme", async ({ page }) => {
     await page.goto(`${p.base}/THM/themes`);
     const row = page.locator('[data-testid="themes-row"][data-slug="web-ui"]');
-    await expect(row.getByTestId("theme-usage")).toHaveAttribute("href", "/THM?theme=web-ui");
+    await expect(row.getByTestId("theme-usage")).toHaveAttribute("href", "/THM/board?theme=web-ui");
     await row.getByTestId("theme-usage").click();
     await expect(page.getByTestId("board")).toBeVisible();
     expect(new URL(page.url()).search).toBe("?theme=web-ui");

@@ -235,7 +235,7 @@ const drivers: Record<string, () => Promise<void>> = {
       expect(captureDefault(cardLink("TCK-0001"), init), JSON.stringify(init)).toBe(false); // the browser's new tab
     }
     expect(picked()).toEqual([]);
-    expect(location.pathname + location.search).toBe("/TCK");
+    expect(location.pathname + location.search).toBe("/TCK/board");
   },
   "board-status": async () => {
     await board();
@@ -438,7 +438,7 @@ const drivers: Record<string, () => Promise<void>> = {
   "detail-escape": async () => {
     await detail();
     expect(press("Escape").defaultPrevented).toBe(true);
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
   },
 };
 

@@ -170,7 +170,7 @@ test.describe("resilience (spawned server, hermetic temp project)", () => {
     await expect.poll(() => live("RES")).toBe(1);
 
     await page.getByTestId("project-switcher").selectOption("RSB");
-    await expect(page).toHaveURL(`${p.base}/RSB`);
+    await expect(page).toHaveURL(`${p.base}/RSB/board`);
     await expect(card(page, r("RSB-0001"))).toBeVisible();
     await expect.poll(() => live("RES")).toBe(0);
     await expect.poll(() => live("RSB")).toBe(1);

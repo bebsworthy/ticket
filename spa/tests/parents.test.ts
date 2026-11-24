@@ -19,7 +19,6 @@ import {
   type ParentHint,
 } from "../src/lib/parents.ts";
 import {
-  activeFilterCount,
   boardFiltersSearch,
   boardListKey,
   boardListQuery,
@@ -27,6 +26,7 @@ import {
   noFilters,
   parseBoardFilters,
 } from "../src/lib/boardFilters.ts";
+import { sharedFilterCount } from "../src/lib/sharedFilters.ts";
 
 function hint(partial: Partial<ParentHint> = {}): ParentHint {
   return {
@@ -192,7 +192,7 @@ describe("the ?parent= board filter", () => {
 
   it("counts as a filter and rides the list query (and so the cache key)", () => {
     const filters = { ...noFilters(), parent: "TCK-0116" };
-    expect(activeFilterCount(filters)).toBe(1);
+    expect(sharedFilterCount(filters)).toBe(1);
     expect(boardListQuery(filters, "open").parent).toBe("TCK-0116");
     expect(boardListKey(filters, "open")).toBe("/api/tasks?status=open&parent=TCK-0116&limit=0");
     expect(boardListKey(noFilters(), "open")).toBe("/api/tasks?status=open&limit=0");

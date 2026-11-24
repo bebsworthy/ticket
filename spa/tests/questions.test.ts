@@ -949,7 +949,7 @@ describe("the decide banner and side column (TCK-srfk)", () => {
     expect($('[data-testid="decide-column"]')).toBeNull();
     expect(location.pathname).toBe(`/QA/t/${ID}`);
     press("Escape");
-    expect(location.pathname).toBe("/QA");
+    expect(location.pathname).toBe("/QA/board");
   });
 
   it("a decision advances to this ticket's next question after 600 ms, then closes after the last; undo stays", async () => {

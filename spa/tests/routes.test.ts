@@ -306,7 +306,7 @@ describe("App route smoke (jsdom)", () => {
     // primary, the shell REPLACEs "/" with /TCK (no back-trap) and the
     // board takes over.
     await waitForNode('[data-testid="ticket-card"]');
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
     expect(target.querySelector('[data-testid="board"]')).toBeTruthy();
   });
 
@@ -338,7 +338,7 @@ describe("App route smoke (jsdom)", () => {
     expect(target.textContent).not.toContain("None yet");
     target.querySelector<HTMLButtonElement>('[data-testid="project-card"]')!.click();
     await waitForNode('[data-testid="board"]');
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
   });
 
   it("TCK-r08t: the header's mark opens the picker itself, boot project or not, and Back keeps it", async () => {
@@ -377,7 +377,7 @@ describe("App route smoke (jsdom)", () => {
     window.addEventListener("click", seen, { once: true });
     target.querySelector('[data-testid="nav-home"]')!.dispatchEvent(event);
     expect(prevented).toBe(false);
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
   });
 
   it("no boot project and an empty registry: the init hint", async () => {
@@ -730,7 +730,7 @@ describe("App route smoke (jsdom)", () => {
     expect(back.getAttribute("href")).toBe("/TCK");
     back.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
     await waitForNode('[data-testid="board"]');
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
   });
 
   it("TCK-0100: a 404 with no shortcode-shaped segment links to the project picker", async () => {
@@ -763,7 +763,7 @@ describe("App route smoke (jsdom)", () => {
     expect(themes.getAttribute("href")).toBe("/TCK/themes");
     // … a modified click is the browser's (no client-side route) …
     expect(captureDefault(themes, { metaKey: true })).toBe(false);
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
     // … and a plain click routes in-app.
     themes.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
     await waitForNode('[data-testid="themes-table"]');
@@ -869,7 +869,11 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(parseRoute("/TCK")).toEqual({ name: "board", code: "TCK" });
     expect(parseRoute("/TCK/themes")).toEqual({ name: "themes", code: "TCK" });
     expect(parseRoute("/TCK/q")).toEqual({ name: "questions", code: "TCK" });
-    expect(parseRoute("/TCK/history")).toEqual({ name: "history", code: "TCK" });
+    expect(parseRoute("/TCK/history")).toEqual({ name: "timeline", code: "TCK" });
+    for (const name of ["board", "list", "timeline"] as const) {
+      expect(parseRoute(`/TCK/${name}`)).toEqual({ name, code: "TCK" });
+      expect(parseRoute(`/TCK/${name}/x`)).toMatchObject({ name: "notfound" });
+    }
     expect(parseRoute("/TCK/plan")).toEqual({ name: "plan", code: "TCK" });
     expect(parseRoute("/TCK/t/TCK-0091")).toEqual({ name: "detail", code: "TCK", id: "TCK-0091" });
     // TCK-7v8m: one question, full page (the qid decoded).
@@ -886,7 +890,7 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     // Canonical paths and non-aliases need no replacement.
     expect(canonicalPath("/TCK/t/TCK-0091")).toBeNull();
     expect(canonicalPath("/TCK/themes")).toBeNull();
-    expect(canonicalPath("/TCK")).toBeNull();
+    expect(canonicalPath("/TCK/board")).toBeNull();
   });
 
   it("TCK-0128: a hash id aliases too, canonical-cased (code upper, suffix lower)", () => {
@@ -913,13 +917,14 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(parseRoute("/%E0%A4%A/y")).toMatchObject({ name: "notfound", code: null }); // malformed escape
   });
 
-  it("navSection: Board covers board + detail; root and 404 activate nothing", () => {
+  it("navSection: a ticket page sits under its origin; root and 404 activate nothing", () => {
     expect(navSection({ name: "board", code: "TCK" })).toBe("board");
-    expect(navSection({ name: "detail", code: "TCK", id: "TCK-0001" })).toBe("board");
+    expect(navSection({ name: "detail", code: "TCK", id: "TCK-0001" })).toBeNull();
+    expect(navSection({ name: "detail", code: "TCK", id: "TCK-0001" }, "timeline")).toBe("timeline");
     expect(navSection({ name: "themes", code: "TCK" })).toBe("themes");
     expect(navSection({ name: "questions", code: "TCK" })).toBe("questions");
     expect(navSection({ name: "question", code: "TCK", qid: "q-1" })).toBe("questions");
-    expect(navSection({ name: "history", code: "TCK" })).toBe("history");
+    expect(navSection({ name: "timeline", code: "TCK" })).toBe("timeline");
     expect(navSection({ name: "plan", code: "TCK" })).toBe("plan");
     expect(navSection({ name: "root" })).toBeNull();
     expect(navSection({ name: "notfound", path: "/x/y", code: "x" })).toBeNull();

@@ -141,7 +141,7 @@ describe("the Themes manager route", () => {
     );
     expect(core.querySelector('[data-testid="theme-usage"]')?.textContent).toBe("1");
     expect(core.querySelector<HTMLAnchorElement>('[data-testid="theme-usage"]')?.href).toContain(
-      "/THM?theme=core",
+      "/THM/board?theme=core",
     );
     // jsdom normalizes hex colors to rgb() in inline styles.
     expect(core.querySelector('[data-testid="theme-swatch"]')?.getAttribute("style")).toContain(
@@ -372,10 +372,10 @@ describe("the Themes manager route", () => {
     // Delete is the danger variant.
     expect(core.querySelector('[data-testid="theme-delete"]')?.className).toContain("tk-btn-danger");
     const usage = core.querySelector<HTMLAnchorElement>('[data-testid="theme-usage"]')!;
-    expect(usage.getAttribute("href")).toBe("/THM?theme=core");
+    expect(usage.getAttribute("href")).toBe("/THM/board?theme=core");
     usage.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
     flushSync();
-    expect(location.pathname + location.search).toBe("/THM?theme=core");
+    expect(location.pathname + location.search).toBe("/THM/board?theme=core");
     navigate("/THM/themes");
   });
 });

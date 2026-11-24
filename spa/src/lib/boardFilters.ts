@@ -18,23 +18,21 @@
 import type { TaskListQuery } from "../api/tasks.ts";
 import { withQuery } from "../api/envelope.ts";
 import type { GroupMode } from "./boardModel.ts";
+import {
+  noSharedFilters,
+  parseSharedFilters,
+  searchParams,
+  sharedFiltersParams,
+  type SharedFilters,
+} from "./sharedFilters.ts";
 
-export interface BoardFilters {
-  /** Theme slug (exact match), null = all themes. */
-  theme: string | null;
-  /** Release number (exact match), null = all releases. */
-  release: number | null;
-  /** Raw text filter (may be short — see SERVER_Q_MIN). */
-  q: string;
+/** The board's and the list's filters: the shared ones (TCK-jg75) plus
+ * the grouping lens. */
+export interface BoardFilters extends SharedFilters {
   /** In-column grouping lens (TCK-0059, theme-only since TCK-0080). View-
-   * only — never a fetch param — and a per-session lens: URL-synced,
-   * never localStorage-persisted. */
+   * only — never a fetch param, counted or cleared — and a per-session
+   * lens: URL-synced, never localStorage-persisted. */
   group: GroupMode;
-  /** TCK-0116: direct children of this parent id (`?parent=`), null or
-   * absent = no parent filter. A fetch param (the server keeps the
-   * children), counted and cleared like the others; optional so the
-   * default filter object stays the pre-TCK-0116 shape. */
-  parent?: string | null;
 }
 
 /** Text shorter than this never leaves the client. */
@@ -42,51 +40,25 @@ export const SERVER_Q_MIN = 3;
 
 /** The empty filter (board default). */
 export function noFilters(): BoardFilters {
-  return { theme: null, release: null, q: "", group: "none" };
+  return { ...noSharedFilters(), group: "none" };
 }
 
-/** Parse the shareable querystring form (`?theme=&release=&q=&group=`). */
+/** The lens is lenient: only the non-default mode parses; absence or a
+ * bogus word is the default (TCK-0059). */
+export function parseGroup(search: string): GroupMode {
+  return searchParams(search).get("group") === "theme" ? "theme" : "none";
+}
+
+/** Parse the shareable querystring form (`?theme=&release=&q=&parent=&group=`). */
 export function parseBoardFilters(search: string): BoardFilters {
-  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
-  const theme = params.get("theme");
-  const releaseRaw = params.get("release");
-  const release = releaseRaw !== null && /^\d+$/.test(releaseRaw) ? Number(releaseRaw) : null;
-  // Group is lenient: only the non-default mode parses; absence or a
-  // bogus word is the default (TCK-0059).
-  const groupRaw = params.get("group");
-  const group: GroupMode = groupRaw === "theme" ? groupRaw : "none";
-  const parent = params.get("parent");
-  return {
-    theme: theme && theme.length > 0 ? theme : null,
-    release,
-    q: params.get("q") ?? "",
-    group,
-    ...(parent && parent.length > 0 ? { parent } : {}),
-  };
+  return { ...parseSharedFilters(search), group: parseGroup(search) };
 }
 
 /** The canonical querystring for `filters` (empty/default params omitted). */
 export function boardFiltersSearch(filters: BoardFilters): string {
-  const params = new URLSearchParams();
-  if (filters.theme) params.set("theme", filters.theme);
-  if (filters.release !== null) params.set("release", String(filters.release));
-  if (filters.q) params.set("q", filters.q);
-  if (filters.parent) params.set("parent", filters.parent);
+  const params = sharedFiltersParams(filters);
   if (filters.group !== "none") params.set("group", filters.group);
   return params.toString();
-}
-
-/** TCK-0098: how many FILTERS narrow the board (theme, release, text,
- * and TCK-0116's parent) —
- * the toolbar's active-filter count. The group lens is a view, not a
- * filter: it never counts and survives Clear. */
-export function activeFilterCount(filters: BoardFilters): number {
-  return (
-    (filters.theme !== null ? 1 : 0) +
-    (filters.release !== null ? 1 : 0) +
-    (filters.q.trim().length > 0 ? 1 : 0) +
-    (filters.parent ? 1 : 0)
-  );
 }
 
 /** TCK-0098: would a freshly created ticket show under `filters`? (The
@@ -101,7 +73,7 @@ export function matchesFilters(
     release: number | null;
     parent?: string | null;
   },
-  filters: BoardFilters,
+  filters: SharedFilters,
 ): boolean {
   if (filters.theme !== null && ticket.theme !== filters.theme) return false;
   if (filters.parent && (ticket.parent ?? null) !== filters.parent) return false;

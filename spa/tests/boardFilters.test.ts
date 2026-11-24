@@ -10,7 +10,6 @@ import {
   LIST_ALL,
   LIST_WINDOW,
   SERVER_Q_MIN,
-  activeFilterCount,
   boardFiltersSearch,
   boardListKey,
   boardListQuery,
@@ -22,6 +21,7 @@ import {
   textMatches,
   type BoardFilters,
 } from "../src/lib/boardFilters.ts";
+import { sharedFilterCount } from "../src/lib/sharedFilters.ts";
 
 describe("text filter threshold", () => {
   it("1–2 char filters stay client-side; >= 3 chars ride the server `q`", () => {
@@ -80,11 +80,11 @@ describe("URL sync round-trip", () => {
   it("canonical search parses back to the same filters (empty/default params omitted)", () => {
     const cases: BoardFilters[] = [
       noFilters(),
-      { theme: "web-ui", release: null, q: "", group: "none" },
-      { theme: null, release: 3, q: "", group: "none" },
-      { theme: "storage", release: 12, q: "smurf", group: "none" },
-      { theme: null, release: 0, q: "a", group: "none" },
-      { theme: null, release: null, q: "", group: "theme" },
+      { theme: "web-ui", release: null, q: "", parent: null, group: "none" },
+      { theme: null, release: 3, q: "", parent: null, group: "none" },
+      { theme: "storage", release: 12, q: "smurf", parent: null, group: "none" },
+      { theme: null, release: 0, q: "a", parent: null, group: "none" },
+      { theme: null, release: null, q: "", parent: null, group: "theme" },
     ];
     for (const filters of cases) {
       const search = boardFiltersSearch(filters);
@@ -115,12 +115,12 @@ describe("URL sync round-trip", () => {
   });
 
   it("the filter drives the querystring (shareable board state)", () => {
-    expect(boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", group: "none" })).toBe(
+    expect(boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", parent: null, group: "none" })).toBe(
       "theme=web-ui&release=3&q=smurf",
     );
     // The non-default group lens serializes; absence IS the default.
     expect(boardFiltersSearch({ ...noFilters(), group: "theme" })).toBe("group=theme");
-    expect(boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", group: "theme" })).toBe(
+    expect(boardFiltersSearch({ theme: "web-ui", release: 3, q: "smurf", parent: null, group: "theme" })).toBe(
       "theme=web-ui&release=3&q=smurf&group=theme",
     );
   });
@@ -133,7 +133,7 @@ describe("list params + keys", () => {
   });
 
   it("theme/release compose into both groups and the cache key; the group lens never leaks", () => {
-    const filters: BoardFilters = { theme: "web-ui", release: 3, q: "", group: "theme" };
+    const filters: BoardFilters = { theme: "web-ui", release: 3, q: "", parent: null, group: "theme" };
     for (const group of ["open", "closed"] as const) {
       // Explicit field picks: `group` (TCK-0059) is a view-only lens,
       // never a wire param.
@@ -176,11 +176,13 @@ describe("list params + keys", () => {
 });
 
 describe("toolbar helpers (TCK-0098)", () => {
-  it("activeFilterCount counts theme/release/text — never the group lens", () => {
-    expect(activeFilterCount(noFilters())).toBe(0);
-    expect(activeFilterCount({ ...noFilters(), group: "theme" })).toBe(0);
-    expect(activeFilterCount({ theme: "web-ui", release: 3, q: "x", group: "theme" })).toBe(3);
-    expect(activeFilterCount({ ...noFilters(), q: "   " })).toBe(0); // blank text narrows nothing
+  it("sharedFilterCount counts theme/release/text — never the group lens", () => {
+    const grouped: BoardFilters = { ...noFilters(), group: "theme" };
+    const all: BoardFilters = { theme: "web-ui", release: 3, q: "x", parent: null, group: "theme" };
+    expect(sharedFilterCount(noFilters())).toBe(0);
+    expect(sharedFilterCount(grouped)).toBe(0);
+    expect(sharedFilterCount(all)).toBe(3);
+    expect(sharedFilterCount({ ...noFilters(), q: "   " })).toBe(0); // blank text narrows nothing
   });
 
   it("matchesFilters: would a fresh ticket show under the filters?", () => {

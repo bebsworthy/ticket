@@ -1,16 +1,17 @@
 <script lang="ts">
-  // Board route (/:code) — the interactive kanban (TCK-0024): four open
+  // Board route (/:code/board, and /:code/list — the same component in its
+  // list form) — the interactive kanban (TCK-0024): four open
   // columns + a collapsed-by-default Closed group, pointer DnD with
   // optimistic PATCH + rollback, a kebab menu as the keyboard/AT move
-  // path, URL-synced filters, and SSE-driven freshness (the feed's
+  // path, the views' shared filters (TCK-jg75: lib/ticketViews.svelte.ts;
+  // the row itself is the host's), and SSE-driven freshness (the feed's
   // invalidation map refetches these queries; TCK-0097: the card badges
   // ride the list rows' counts — no per-card fetch).
   //
   // TCK-0098 (board UX pass): capped-width lanes (empty ones shrink to a
   // narrow drop lane), done/canceled as columns on the right behind a
   // collapsible Closed rail (collapsed, the rail itself is a drop target
-  // for done), one compact filter toolbar with an active-filter count,
-  // per-column "+" creation into a popover composer, card links, the
+  // for done), per-column "+" creation into a popover composer, card links, the
   // grown card menu (top/bottom, theme, brief, delete), and h/l + c.
   //
   // TCK-0110: any open lane folds into a rail (still a drop target).
@@ -57,13 +58,9 @@
   import { createPeek } from "../lib/peek.svelte.ts";
   import {
     LIST_WINDOW,
-    activeFilterCount,
-    boardFiltersSearch,
     boardListKey,
     boardListQuery,
     matchesFilters,
-    parseBoardFilters,
-    type BoardFilters,
   } from "../lib/boardFilters.ts";
   import {
     applyMoveResponse,
@@ -74,7 +71,6 @@
     OPEN_STATUSES,
     type Column,
     type DragGrab,
-    type GroupMode,
     type MoveSeqs,
     type OrderOverrides,
     type StatusOverrides,
@@ -90,60 +86,35 @@
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   // TCK-0058: the multi-selection state machine (pure lib, see there).
   import { columnStep, prune, rangeTo, toggle } from "../lib/boardSelection.ts";
+  import type { LaneView } from "../lib/lastView.ts";
   import { router } from "../lib/router.svelte.ts";
+  import { views } from "../lib/ticketViews.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
 
-  let { code, feed }: { code: string; feed: ProjectFeed } = $props();
+  let { code, view, feed }: { code: string; view: LaneView; feed: ProjectFeed } = $props();
 
-  // Captured ONCE: the shell remounts the board per navigation
-  // (`{#key route}`), so a same-instance code change is not a supported
-  // transition — same pattern as Detail.svelte's id capture.
+  // Captured ONCE: the shell remounts the views per project, so a
+  // same-instance code change is not a supported transition — same
+  // pattern as Detail.svelte's id capture.
   const projectCode = untrack(() => code);
 
-  // --- filters (URL-synced) ---------------------------------------------------------
+  // --- filters (shared, URL-synced: lib/ticketViews.svelte.ts) ----------------------
 
-  // Column order (TCK-0080) is the tickets' own `card_rank` — server
-  // state, not a view preference; there is nothing left to seed.
-  const filters = $state(parseBoardFilters(location.search));
+  const filters = $derived(views.board);
+  // The group lens (TCK-0059) is a view preference, not a filter.
+  let hasActiveFilters = $derived(views.count > 0);
 
   // TCK-0111: the peeked ticket rides the URL beside the filters
   // (lib/peek.svelte.ts: open pushes, swap replaces, close steps back).
-  const peek = createPeek({ url: (id) => boardUrl(id) });
+  const peek = createPeek({ url: (id) => views.url(id) });
   const peekId = $derived(peek.id);
-
-  function boardUrl(id: string | null = peek.id): string {
-    const params = new URLSearchParams(boardFiltersSearch(filters));
-    if (id !== null) params.set("peek", id);
-    const search = params.toString();
-    return search ? `/${projectCode}?${search}` : `/${projectCode}`;
-  }
-
-  function syncUrl(): void {
-    history.replaceState(null, "", boardUrl());
-  }
-
-  function setFilter<K extends keyof BoardFilters>(key: K, value: BoardFilters[K]): void {
-    filters[key] = value;
-    syncUrl();
-  }
-
-  let hasActiveFilters = $derived(
-    filters.theme !== null || filters.release !== null || filters.q.length > 0 || !!filters.parent,
-  );
-  // TCK-0098: the toolbar's "N filters" chip beside Clear (group excluded).
-  let filterCount = $derived(activeFilterCount(filters));
-
-  function clearFilters(): void {
-    filters.theme = null;
-    filters.release = null;
-    filters.q = "";
-    filters.parent = null;
-    // The group lens (TCK-0059) gets the courtesy of surviving "clear
-    // filters" — it is a view preference, not a filter.
-    syncUrl();
-  }
+  // Board ↔ List keeps this component: its new URL says what is peeked.
+  $effect(() => {
+    void router.route;
+    untrack(() => peek.sync());
+  });
 
   // --- queries ------------------------------------------------------------------------
 
@@ -239,6 +210,12 @@
       if (row.release !== null) seen.add(row.release);
     }
     return [...seen].sort((a, b) => b - a);
+  });
+
+  // What the filter row offers (TCK-jg75).
+  $effect(() => {
+    views.releases = releases;
+    views.parentTitle = filters.parent ? (rowById.get(filters.parent)?.title ?? null) : null;
   });
 
   // Truncation hint (the closed window is 50 until widened): when its
@@ -822,7 +799,6 @@
   // Section folds are list-only: done/canceled start folded, the rest
   // open; an explicit toggle is remembered.
 
-  const viewKey = `ticket.spa.board.${projectCode}.view`;
   const listFoldKey = `ticket.spa.board.${projectCode}.listFolds`;
 
   function readStored<T>(key: string, fallback: T, accept: (raw: unknown) => T | null): T {
@@ -843,20 +819,11 @@
     }
   }
 
-  type BoardView = "board" | "list";
-  let view = $state<BoardView>(
-    readStored<BoardView>(viewKey, "board", (raw) => (raw === "list" || raw === "board" ? raw : null)),
-  );
   let listFolds = $state<Record<string, boolean>>(
     readStored<Record<string, boolean>>(listFoldKey, {}, (raw) =>
       raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, boolean>) : null,
     ),
   );
-
-  function setView(next: BoardView): void {
-    view = next;
-    writeStored(viewKey, next);
-  }
 
   function listFolded(status: string): boolean {
     return listFolds[status] ?? !OPEN_STATUSES.includes(status);
@@ -913,26 +880,16 @@
   }
 
   function showChildren(parentId: string): void {
-    setFilter("parent", parentId);
+    views.setShared("parent", parentId);
   }
 
   // The palette's board commands (TCK-0055) drain through the SAME
-  // functions the pointer controls call below — setFilter / clearFilters
-  // / toggleClosed — so URL sync and fetch keys behave identically
-  // whichever path fired. Reading the queue tracks it (the newTicket
-  // pattern above): the drain empties it and the effect settles on the
-  // next pass.
+  // functions the pointer controls call below, so they behave identically
+  // whichever path fired. Reading the queue tracks it (the newTicket pattern
+  // above): the drain empties it and the effect settles on the next pass.
   $effect(() => {
     for (const cmd of drainBoardCommands()) {
       switch (cmd.kind) {
-        case "set-filter":
-          if (cmd.theme !== undefined) setFilter("theme", cmd.theme ?? null);
-          if (cmd.release !== undefined) setFilter("release", cmd.release ?? null);
-          if (cmd.parent !== undefined) setFilter("parent", cmd.parent ?? null);
-          break;
-        case "clear-filters":
-          clearFilters();
-          break;
         case "toggle-closed":
           toggleClosed();
           break;
@@ -959,7 +916,7 @@
     composer = null;
     // TCK-0098: the composer inherits the theme filter, so a create
     // usually stays in view — clear only filters that would hide it.
-    if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, filters)) clearFilters();
+    if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, filters)) views.clear();
     invalidate("/api/tasks");
     // TCK-0116: a child created under a parent may fire the parent rule.
     toast(withHintText(`created ${id}`, data), fixAction(hintsOf(data)));
@@ -1224,14 +1181,6 @@
     // TCK-0098: a modal over the board (the shortcut sheet, the palette)
     // owns the keyboard — `c` must not open a composer behind it.
     if (help.open || palette.open) return;
-    if (event.key === "/") {
-      // Only when the find field actually exists on this view.
-      const find = document.querySelector<HTMLInputElement>('[data-testid="filter-text"]');
-      if (!find) return;
-      event.preventDefault();
-      find.focus();
-      return;
-    }
     if (event.key === "j" || event.key === "J") {
       event.preventDefault();
       moveSelection(1, event.shiftKey);
@@ -1323,8 +1272,6 @@
 <svelte:window onkeydown={onBoardKeydown} onpopstate={onPopState} />
 
 <section class="board" class:split={view === "list" && peekId !== null} data-testid="board">
-  <h1 class="tk-page-title">{code} board</h1>
-
   {#if openQuery?.error && !openData}
     <p class="error" data-testid="board-error">{(openQuery.error as Error).message}</p>
   {:else}
@@ -1506,111 +1453,6 @@
       {/key}
     {/if}
 
-    <!-- TCK-0098: ONE compact toolbar row — find · theme · release ·
-         group, then the active-filter count + Clear. The labels moved
-         into the controls (aria-labels + "All themes"-style defaults), so
-         the bar no longer wraps onto a second row of captions. -->
-    <div class="filters" role="group" aria-label="Board filters" data-testid="board-filters">
-      <!-- TCK-0054: human placeholder; the kbd / hint (the shortcut is
-           real — onBoardKeydown) yields as soon as there's text. The 3+
-           chars server-side rule lives in the tooltip. -->
-      <span class="findwrap">
-        <input
-          data-testid="filter-text"
-          type="search"
-          aria-label="Find"
-          placeholder="Filter titles or IDs…"
-          title="Title text, or a ticket number (91, #0091, TCK-009) — 3+ chars goes server-side"
-          class:active={filters.q.length > 0}
-          value={filters.q}
-          oninput={(event) => setFilter("q", event.currentTarget.value)}
-        />
-        {#if filters.q.length === 0}<kbd class="findhint">/</kbd>{/if}
-      </span>
-      <select
-        data-testid="filter-theme"
-        aria-label="Theme"
-        class:active={filters.theme !== null}
-        value={filters.theme ?? ""}
-        onchange={(event) => setFilter("theme", event.currentTarget.value || null)}
-      >
-        <option value="">All themes</option>
-        {#each themes.data ?? [] as theme (theme.slug)}
-          <option value={theme.slug}>{theme.slug}</option>
-        {/each}
-      </select>
-      <select
-        data-testid="filter-release"
-        aria-label="Release"
-        class:active={filters.release !== null}
-        value={filters.release === null ? "" : String(filters.release)}
-        onchange={(event) =>
-          setFilter(
-            "release",
-            event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-          )}
-      >
-        <option value="">All releases</option>
-        {#each releases as release (release)}
-          <!-- TCK-0054: numeric wire value, R-prefixed display label. -->
-          <option value={String(release)}>{`R${release}`}</option>
-        {/each}
-      </select>
-      <!-- TCK-0059: the in-column grouping lens — none/theme (the release
-           option went with the version-sort features, TCK-0080). A view
-           lens: setFilter rides the URL sync, the model consumes it, the
-           fetches never do. Per-session (no localStorage): absence IS
-           the default. -->
-      <select
-        data-testid="group-select"
-        aria-label="Group"
-        value={filters.group}
-        onchange={(event) => setFilter("group", event.currentTarget.value as GroupMode)}
-      >
-        <option value="none">No grouping</option>
-        <option value="theme">Group by theme</option>
-      </select>
-      <!-- TCK-0112: Board | List — the same filters, data and keys. -->
-      <span class="viewswitch" role="group" aria-label="View">
-        <button
-          type="button"
-          class="tk-btn tk-btn-ghost tk-btn-sm"
-          data-testid="view-board"
-          aria-pressed={view === "board"}
-          onclick={() => setView("board")}
-        >Board</button>
-        <button
-          type="button"
-          class="tk-btn tk-btn-ghost tk-btn-sm"
-          data-testid="view-list"
-          aria-pressed={view === "list"}
-          onclick={() => setView("list")}
-        >List</button>
-      </span>
-      {#if filters.parent}
-        <!-- TCK-0116: the parent filter has no dropdown — it is entered
-             from a parent's "Show children" and shows as this chip. -->
-        <span class="parent-filter" data-testid="filter-parent">
-          <span title={rowById.get(filters.parent)?.title ?? filters.parent}>Children of {filters.parent}</span>
-          <button
-            type="button"
-            data-testid="filter-parent-clear"
-            aria-label={`Remove the children-of-${filters.parent} filter`}
-            title="Remove this filter"
-            onclick={() => setFilter("parent", null)}
-          >×</button>
-        </span>
-      {/if}
-      {#if filterCount > 0}
-        <span class="filter-count" data-testid="filter-count">
-          {filterCount} {filterCount === 1 ? "filter" : "filters"}
-        </span>
-        <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid="filter-clear" onclick={clearFilters}>
-          Clear
-        </button>
-      {/if}
-    </div>
-
     {#if !openQuery?.data && !closedQuery?.data}
       <!-- G5 (TCK-0036): bones first, words for AT/tests. -->
       <div class="loading" data-testid="board-loading" role="status">
@@ -1656,7 +1498,7 @@
           {#if filters.q}“{filters.q}”{/if}
           {#if filters.parent}children of {filters.parent}{/if}
         </p>
-        <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={clearFilters}>Clear filters</button>
+        <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={() => views.clear()}>Clear filters</button>
       </div>
     {:else}
       <div class="workspace" class:listing={view === "list"}>
@@ -1877,10 +1719,6 @@
 </section>
 
 <style>
-  /* TCK-0101: type from .tk-page-title (tokens.css); spacing is local. */
-  h1 {
-    margin: 0 0 var(--tk-space-4);
-  }
   h2 {
     align-items: center;
     color: var(--tk-text-muted);
@@ -1898,22 +1736,11 @@
     width: 8px;
   }
   .board {
-    /* B2 (TCK-0035): the open workspace fills the viewport under the
-       shell chrome (~7rem: top bar, h1, filters) so drags and scans do
-       not dead-end in empty page. dvh (TCK-0078 F6): mobile toolbars
-       make vh lie — the dynamic viewport height is the honest one where
-       supported. Under a phone-width viewport the fixed height is
-       dropped entirely (the wrapping filter block breaks the 7rem
-       arithmetic) and the page scrolls naturally. */
+    /* The host gives the height (TicketViews.svelte). */
     display: flex;
     flex-direction: column;
-    height: calc(100vh - 7rem);
-    height: calc(100dvh - 7rem);
   }
   @media (max-width: 48rem) {
-    .board {
-      height: auto;
-    }
     .workspace {
       min-height: 0;
     }
@@ -1973,16 +1800,6 @@
   .lsub {
     font-size: var(--tk-font-size-xs);
   }
-  .viewswitch {
-    display: inline-flex;
-    gap: 2px;
-    margin-left: auto;
-  }
-  .viewswitch [aria-pressed="true"] {
-    background: var(--tk-surface);
-    box-shadow: inset 0 0 0 1px var(--tk-border);
-    color: var(--tk-text);
-  }
   /* Split view: on wide screens the list yields the peek's width instead
      of sliding under it (the drawer is fixed to the viewport's right). */
   @media (min-width: 64rem) {
@@ -2024,58 +1841,6 @@
     .columns .column {
       scroll-snap-align: start;
     }
-  }
-  /* TCK-0098: one toolbar row (it wraps only when the viewport truly
-     can't hold it — phones). A control narrowing the board wears the
-     accent border, so the active filters read at a glance. */
-  .filters {
-    align-items: center;
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--tk-space-2);
-    margin-bottom: var(--tk-space-3);
-  }
-  .filters select,
-  .filters input {
-    background-color: var(--tk-surface);
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: var(--tk-space-1) var(--tk-space-2);
-  }
-  .filters select {
-    padding-right: var(--tk-select-pad-end);
-  }
-  .filters .active {
-    border-color: var(--tk-accent);
-  }
-  .filter-count {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    white-space: nowrap;
-  }
-  .findwrap {
-    position: relative;
-  }
-  .findwrap input {
-    padding-right: 2.4rem; /* the kbd hint's lane — text never runs under it */
-    width: 13rem;
-  }
-  /* ShortcutHelp's kbd recipe minus the sheet's min-width/centering. */
-  .findhint {
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text-muted);
-    font-family: var(--tk-font-mono);
-    font-size: var(--tk-font-size-xs, 11px);
-    line-height: 1;
-    padding: 1px var(--tk-space-2);
-    pointer-events: none;
-    position: absolute;
-    right: var(--tk-space-2);
-    top: 50%;
-    transform: translateY(-50%);
   }
   /* B2 → TCK-0098: one flex row of lanes. A lane with cards grows to
      share the width but CAPS at 420px (TCK-0109: 320 left a wide band
@@ -2220,19 +1985,6 @@
     .column {
       flex: 0 0 min(80vw, 300px);
       max-width: none;
-      min-width: 0;
-    }
-    /* The toolbar folds to two rows on a phone: find on its own, the
-       three selects sharing the next. */
-    .findwrap {
-      flex: 1 1 100%;
-    }
-    .findwrap input {
-      box-sizing: border-box;
-      width: 100%;
-    }
-    .filters select {
-      flex: 1 1 0;
       min-width: 0;
     }
   }
@@ -2413,31 +2165,6 @@
   }
   .toast button {
     white-space: nowrap;
-  }
-  /* TCK-0116: the active parent filter's removable chip. */
-  .parent-filter {
-    align-items: center;
-    border: 1px solid var(--tk-accent);
-    border-radius: 999px;
-    color: var(--tk-text);
-    display: inline-flex;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-1);
-    padding: 0 0 0 var(--tk-space-2);
-    white-space: nowrap;
-  }
-  .parent-filter button {
-    background: none;
-    border: none;
-    border-radius: 999px;
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    height: 24px;
-    width: 24px;
-  }
-  .parent-filter button:hover {
-    color: var(--tk-danger);
   }
   .toast button {
     background: none;

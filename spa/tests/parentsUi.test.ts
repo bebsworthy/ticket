@@ -12,7 +12,7 @@
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Board from "../src/routes/Board.svelte";
+import TicketViews from "../src/routes/TicketViews.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import RelationsPanel from "../src/components/RelationsPanel.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
@@ -153,7 +153,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
 let cleanup: (() => void) | null = null;
 
 function mountBoard(): HTMLElement {
-  const harness = mountInto(Board, { code: "TCK", feed: new ProjectFeed() });
+  const harness = mountInto(TicketViews, { code: "TCK", view: "board", feed: new ProjectFeed() });
   cleanup = harness.destroy;
   return harness.target;
 }
@@ -345,7 +345,7 @@ describe("RelationsPanel family (TCK-0116)", () => {
     flushSync();
     expect(target.querySelectorAll('[data-testid="relations-child-chip"]')).toHaveLength(6);
     expect(target.querySelector('[data-testid="relations-show-children"]')?.getAttribute("href")).toBe(
-      "/TCK?parent=TCK-0001",
+      "/TCK/board?parent=TCK-0001",
     );
     const banner = target.querySelector('[data-testid="parent-mismatch"]');
     expect(banner?.textContent).toContain("Children suggest doing");

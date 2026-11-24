@@ -1,7 +1,6 @@
 <script lang="ts">
   // ProjectSwitcher — the registry listing (GET /api/projects) as a select;
-  // switching navigates to the project's board (/:code). Loads once on
-  // mount; the current selection follows the active route.
+  // switching keeps the page you are on (TCK-jg75). Loads once on mount; the current selection follows the active route.
   //
   // TCK-0100: the route's project is ALWAYS an option — a server can serve
   // a project that isn't in the registry (an unregistered root, or a
@@ -13,6 +12,7 @@
   import { projectsList } from "../api/registry.ts";
   import { useQuery } from "../state/queries.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
+  import { projectPath } from "../lib/ticketViews.svelte.ts";
   import type { ProjectRow } from "../api/types.ts";
 
   let { code }: { code: string | null } = $props();
@@ -38,7 +38,7 @@
 
   function change(event: Event): void {
     const value = (event.currentTarget as HTMLSelectElement).value;
-    if (value) router.go(`/${value}`);
+    if (value) router.go(value === ALL_QUESTIONS ? "/q" : projectPath(value));
   }
 </script>
 

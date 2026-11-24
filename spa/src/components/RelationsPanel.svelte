@@ -50,6 +50,7 @@
   import type { LinkIds, Ticket } from "../api/types.ts";
   import type { FamilyRef } from "../api/types.ts";
   import { untrack } from "svelte";
+  import { lastLane } from "../lib/lastView.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { consumeParentPicker, relationsCommands } from "../lib/relationsCommands.svelte.ts";
   import { hintsOf, isClosedStatus, suggestedStatus } from "../lib/parents.ts";
@@ -113,6 +114,10 @@
     /** TCK-c04z: a deleted ticket — chips navigate, nothing writes. */
     readonly?: boolean;
   } = $props();
+
+  /** The tickets under this one, on Board or List — whichever was last. */
+  const childrenHref = (project: string): string =>
+    `/${project}/${lastLane(project)}?parent=${encodeURIComponent(id)}`;
 
   type ListKey = "blocks" | "blocked_by" | "related";
 
@@ -538,11 +543,11 @@
             <a
               class="tk-btn tk-btn-ghost tk-btn-sm"
               data-testid="relations-show-children"
-              href={`/${code}?parent=${encodeURIComponent(id)}`}
+              href={childrenHref(code)}
               onclick={(event) => {
                 if (!isPlainClick(event)) return;
                 event.preventDefault();
-                router.go(`/${code}?parent=${encodeURIComponent(id)}`);
+                router.go(childrenHref(code));
               }}
             >Show children</a>
           {/if}

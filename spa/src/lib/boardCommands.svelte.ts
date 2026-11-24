@@ -2,13 +2,12 @@
 // (newTicket.svelte.ts) generalized from one bit to a QUEUE of view
 // commands. Any surface (today: the ⌘K palette's board-scope commands)
 // enqueues; the mounted Board drains in an $effect and applies each one
-// through the SAME functions its own controls call — setFilter /
-// clearFilters / toggleClosed — so URL sync, localStorage, and
+// through the SAME functions its own controls call, so localStorage and
 // fetch behavior can never drift from the pointer path. Plain component
-// state cannot carry the handoff (the `{#key route}` remount), hence a
-// runes module.
+// state cannot carry the handoff (the page remount), hence a runes module.
+// The filters need no command: they live outside the board (TCK-jg75).
 //
-// v1 ships filter/clear/toggle-closed only. The shape already
+// The shape already
 // documents the v1.5 selection actors (move-selected, copy-selected-id): `selectedId` is a one-way MIRROR of the
 // board's j/k cursor that the palette will label those commands from —
 // the board writes it, nobody consumes it yet.
@@ -21,8 +20,6 @@
 // only when there is one.
 
 export type BoardCommand =
-  | { kind: "set-filter"; theme?: string | null; release?: number | null; parent?: string | null }
-  | { kind: "clear-filters" }
   | { kind: "toggle-closed" }
   | { kind: "set-parent" }
   | { kind: "new-child" }

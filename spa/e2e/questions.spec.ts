@@ -866,7 +866,7 @@ test.describe("questions inbox v3 (spawned server, hermetic temp project)", () =
     await expect(page.getByTestId("inbox-row")).toHaveCount(1);
     await expect(page.getByTestId("inbox-closed-chip")).toHaveAttribute("aria-pressed", "true");
     await page.goBack();
-    await expect(page).toHaveURL(`${p.base}/QVT`);
+    await expect(page).toHaveURL(`${p.base}/QVT/board`);
   });
 
   test("Decide by card and by Enter, the struck row, auto-advance, and u undo — the CLI agrees", async ({ page }) => {

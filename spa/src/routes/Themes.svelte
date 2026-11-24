@@ -28,6 +28,7 @@
   import type { Ticket, ThemeRow } from "../api/types.ts";
   import { themeSlugPreview, deriveThemeSlug, SLUG_MAX } from "../lib/themeSlug.ts";
   import { THEME_PRESETS, assignColors, isHexColor, isPreset, leastUsedPreset } from "../lib/themeColors.ts";
+  import { lastLane } from "../lib/lastView.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
 
   let { code }: { code: string } = $props();
@@ -55,7 +56,7 @@
   /** TCK-0100: the board filtered by a theme (TCK-0051's `?theme=<slug>`
    * serialization — lib/boardFilters.ts). */
   function boardFor(slug: string): string {
-    return `/${encodeURIComponent(projectCode)}?theme=${encodeURIComponent(slug)}`;
+    return `/${encodeURIComponent(projectCode)}/${lastLane(projectCode)}?theme=${encodeURIComponent(slug)}`;
   }
 
   function follow(event: MouseEvent, path: string): void {

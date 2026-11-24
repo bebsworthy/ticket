@@ -10,7 +10,7 @@
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Board from "../src/routes/Board.svelte";
+import TicketViews from "../src/routes/TicketViews.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
@@ -89,7 +89,7 @@ function failureModes(url: URL, init?: RequestInit): Response | null {
 let cleanup: (() => void) | null = null;
 
 function mountBoard(): HTMLElement {
-  const harness = mountInto(Board, { code: "TCK", feed: new ProjectFeed() });
+  const harness = mountInto(TicketViews, { code: "TCK", view: "board", feed: new ProjectFeed() });
   cleanup = harness.destroy;
   return harness.target;
 }

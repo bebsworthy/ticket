@@ -56,7 +56,7 @@ export const shortcuts: readonly Shortcut[] = [
   // TCK-0099: the detail page's edit key.
   { id: "detail-edit", scope: "global", keys: "e (detail)", description: "Edit the open description or spec" },
   { id: "detail-save", scope: "global", keys: "⌘S (detail)", description: "Save the open editor pane" },
-  { id: "detail-escape", scope: "global", keys: "esc (detail)", description: "Back to the board" },
+  { id: "detail-escape", scope: "global", keys: "esc (detail)", description: "Back to where the ticket was opened" },
 ];
 
 /** The rows of one sheet section, in sheet order. */

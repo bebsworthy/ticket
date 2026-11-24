@@ -28,7 +28,15 @@
 //     by summing doing time, which assumes serial, gap-free work.
 
 import type { HistoryRow } from "../api/types.ts";
-import { textMatches } from "./boardFilters.ts";
+import { matchesFilters } from "./boardFilters.ts";
+import {
+  noSharedFilters,
+  parseSharedFilters,
+  searchParams,
+  sharedFilterCount,
+  sharedFiltersParams,
+  type SharedFilters,
+} from "./sharedFilters.ts";
 
 /** Statuses before work starts (the "pre" stretch). */
 export const PRE_STATUSES: ReadonlySet<string> = new Set(["idea", "backlog"]);
@@ -175,11 +183,8 @@ function sameSet(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((value) => b.includes(value));
 }
 
-export interface HistoryFilters {
-  q: string;
-  theme: string | null;
-  release: number | null;
-  parent: string | null;
+/** The timeline's own parameters. */
+export interface TimelineOptions {
   range: RangeKey;
   mode: RangeMode;
   /** Current statuses to show (multi-select). */
@@ -191,12 +196,11 @@ export interface HistoryFilters {
   forecast: boolean;
 }
 
-export function defaultHistoryFilters(): HistoryFilters {
+/** The timeline's filters: the shared ones (TCK-jg75) plus its own. */
+export interface HistoryFilters extends SharedFilters, TimelineOptions {}
+
+export function defaultTimelineOptions(): TimelineOptions {
   return {
-    q: "",
-    theme: null,
-    release: null,
-    parent: null,
     range: "90d",
     mode: "active",
     statuses: [...DEFAULT_STATUSES],
@@ -211,20 +215,15 @@ function pick<T extends string>(value: string | null, allowed: readonly T[], fal
   return value !== null && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 }
 
-/** Parse the shareable querystring (lenient: bogus values → defaults). */
-export function parseHistoryFilters(search: string): HistoryFilters {
-  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
-  const base = defaultHistoryFilters();
-  const releaseRaw = params.get("release");
-  const nonEmpty = (key: string): string | null => {
-    const value = params.get(key);
-    return value && value.length > 0 ? value : null;
-  };
+export function defaultHistoryFilters(): HistoryFilters {
+  return { ...noSharedFilters(), ...defaultTimelineOptions() };
+}
+
+/** The timeline's own parameters (lenient: bogus values → defaults). */
+export function parseTimelineOptions(search: string): TimelineOptions {
+  const params = searchParams(search);
+  const base = defaultTimelineOptions();
   return {
-    q: params.get("q") ?? "",
-    theme: nonEmpty("theme"),
-    release: releaseRaw !== null && /^\d+$/.test(releaseRaw) ? Number(releaseRaw) : null,
-    parent: nonEmpty("parent"),
     range: pick(params.get("range"), ["all", "7d", "30d", "90d", "365d"], base.range),
     mode: pick(params.get("mode"), ["active", "closed"], base.mode),
     // `?status=` repeats; one empty `status=` means "none picked".
@@ -239,14 +238,15 @@ export function parseHistoryFilters(search: string): HistoryFilters {
   };
 }
 
+/** Parse the shareable querystring. */
+export function parseHistoryFilters(search: string): HistoryFilters {
+  return { ...parseSharedFilters(search), ...parseTimelineOptions(search) };
+}
+
 /** The canonical querystring (defaults omitted). */
 export function historyFiltersSearch(filters: HistoryFilters): string {
-  const base = defaultHistoryFilters();
-  const params = new URLSearchParams();
-  if (filters.q) params.set("q", filters.q);
-  if (filters.theme) params.set("theme", filters.theme);
-  if (filters.release !== null) params.set("release", String(filters.release));
-  if (filters.parent) params.set("parent", filters.parent);
+  const base = defaultTimelineOptions();
+  const params = sharedFiltersParams(filters);
   if (filters.range !== base.range) params.set("range", filters.range);
   if (filters.mode !== base.mode) params.set("mode", filters.mode);
   if (!sameSet(filters.statuses, DEFAULT_STATUSES)) {
@@ -263,12 +263,9 @@ export function historyFiltersSearch(filters: HistoryFilters): string {
 /** How many filters NARROW the set (view options — sort, group, zoom,
  * the toggle — are not filters). */
 export function historyFilterCount(filters: HistoryFilters): number {
-  const base = defaultHistoryFilters();
+  const base = defaultTimelineOptions();
   return (
-    (filters.q.trim() ? 1 : 0) +
-    (filters.theme ? 1 : 0) +
-    (filters.release !== null ? 1 : 0) +
-    (filters.parent ? 1 : 0) +
+    sharedFilterCount(filters) +
     (filters.range !== base.range ? 1 : 0) +
     (filters.mode !== base.mode ? 1 : 0) +
     (sameSet(filters.statuses, base.statuses) ? 0 : 1)
@@ -277,13 +274,10 @@ export function historyFilterCount(filters: HistoryFilters): number {
 
 /** Clear the narrowing filters, keep the view options. */
 export function clearHistoryFilters(filters: HistoryFilters): HistoryFilters {
-  const base = defaultHistoryFilters();
+  const base = defaultTimelineOptions();
   return {
     ...filters,
-    q: "",
-    theme: null,
-    release: null,
-    parent: null,
+    ...noSharedFilters(),
     range: base.range,
     mode: base.mode,
     statuses: base.statuses,
@@ -297,12 +291,8 @@ export function rangeFrom(range: RangeKey, now: number): number | null {
 
 /** The scope filters (text, theme, release, parent) — what the forecast's
  * queue follows; the status pick and the range don't apply to it. */
-export function rowInScope(row: HistoryRow, filters: HistoryFilters): boolean {
-  if (!textMatches(row, filters.q)) return false;
-  if (filters.theme && row.theme !== filters.theme) return false;
-  if (filters.release !== null && row.release !== filters.release) return false;
-  if (filters.parent && row.parent !== filters.parent) return false;
-  return true;
+export function rowInScope(row: HistoryRow, filters: SharedFilters): boolean {
+  return matchesFilters(row, filters);
 }
 
 /** Does a timeline pass the filters? */

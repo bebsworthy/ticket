@@ -293,7 +293,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await expect(page.locator(r('[data-id="BRD-0001"]'))).toBeVisible();
     await page.getByTestId("filter-clear").click();
     await expect(page.locator(r('[data-id="BRD-0002"]'))).toBeVisible();
-    await expect(page).toHaveURL(/\/BRD$/);
+    await expect(page).toHaveURL(/\/BRD\/board$/);
   });
 
   test("a deep link filters on first paint (?theme=web-ui)", async ({ page }) => {
@@ -541,7 +541,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // URL contract: the select serializes the lens, reload persists it,
     // none strips the param (absence IS the default).
     await page.getByTestId("group-select").selectOption("none");
-    await expect(page).toHaveURL(/\/BRD$/);
+    await expect(page).toHaveURL(/\/BRD\/board$/);
     await expect(page.locator("[data-group]")).toHaveCount(0);
 
     // DnD under grouping: drop targets stay the status columns; the card
@@ -557,7 +557,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await cli(["task", r("BRD-0006"), "move", "todo"]);
     await expect(todo.locator(r('[data-id="BRD-0006"]'))).toBeVisible();
     await page.getByTestId("group-select").selectOption("none");
-    await expect(page).toHaveURL(/\/BRD$/);
+    await expect(page).toHaveURL(/\/BRD\/board$/);
   });
 
   // TCK-0058: multi-select + bulk actions. Runs LAST in the serial flow
@@ -646,7 +646,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
       await tab.waitForLoadState();
       expect(tab.url()).toBe(r(`${p.base}/BRD/t/BRD-0008`));
       await tab.close();
-      await expect(page).toHaveURL(`${p.base}/BRD`); // the board stayed put
+      await expect(page).toHaveURL(`${p.base}/BRD/board`); // the board stayed put
     }
 
     // A drag that ends back on its own column: the drop's click must not
@@ -663,14 +663,14 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.mouse.up();
     await expect(page.locator("[data-drag-ghost]")).toHaveCount(0);
     await settle(page); // the drop's click (if any) has been handled
-    await expect(page).toHaveURL(`${p.base}/BRD`);
+    await expect(page).toHaveURL(`${p.base}/BRD/board`);
 
     // Plain click: the peek drawer (TCK-0111); its "Open full page" is
     // the router (no reload — the SPA shell survives).
     await page.evaluate(() => ((window as unknown as { __sameDoc: boolean }).__sameDoc = true));
     await link.click();
     await expect(page.getByTestId("peek").getByTestId("detail")).toBeVisible();
-    await expect(page).toHaveURL(r(`${p.base}/BRD?peek=BRD-0008`));
+    await expect(page).toHaveURL(r(`${p.base}/BRD/board?peek=BRD-0008`));
     await page.getByTestId("peek-full").click();
     await expect(page.getByTestId("detail")).toBeVisible();
     await expect(page.getByTestId("peek")).toHaveCount(0);
@@ -736,12 +736,12 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.goto(`${p.base}/BRD?theme=web-ui&release=3`);
     await expect(page.getByTestId("filter-count")).toHaveText("2 filters");
     const tops = await page
-      .locator('[data-testid="board-filters"] > *')
+      .locator('[data-testid="view-filters"] > *')
       .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2)));
     expect(Math.max(...tops) - Math.min(...tops), "one toolbar row").toBeLessThanOrEqual(4);
     await page.getByTestId("filter-clear").click();
     await expect(page.getByTestId("filter-count")).toHaveCount(0);
-    await expect(page).toHaveURL(`${p.base}/BRD`);
+    await expect(page).toHaveURL(`${p.base}/BRD/board`);
   });
 
   test("menu: Move to top / bottom persist; Delete confirms, Undo restores (TCK-0098)", async ({ page, request }) => {
@@ -846,10 +846,10 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     // j follows (replace — no new history entry), Space toggles.
     await page.keyboard.press("j");
     await expect(peekId).toHaveText(r("BRD-0009"));
-    await expect(page).toHaveURL(r(`${p.base}/BRD?peek=BRD-0009`));
+    await expect(page).toHaveURL(r(`${p.base}/BRD/board?peek=BRD-0009`));
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("peek")).toHaveCount(0);
-    await expect(page).toHaveURL(`${p.base}/BRD`);
+    await expect(page).toHaveURL(`${p.base}/BRD/board`);
     await expect(page.locator(r('[data-id="BRD-0009"]'))).toHaveClass(/selected/); // cursor kept
     await page.keyboard.press(" ");
     await expect(peekId).toHaveText(r("BRD-0009"));
@@ -868,13 +868,15 @@ test.describe("board (spawned server, hermetic temp project)", () => {
   test("list view: status sections of rows, persisted, split-view peek, digit moves, folds (TCK-0112)", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${p.base}/BRD`);
-    await page.getByTestId("view-list").click();
+    await page.getByTestId("nav-list").click();
     const list = page.getByTestId("board-list");
     await expect(list.locator(r('[data-status="todo"] [data-id="BRD-0008"]'))).toBeVisible();
     await expect(page.getByTestId("board-columns")).toHaveCount(0);
     await expect(list.locator('[data-status="done"] [data-testid="list-group-head"]')).toHaveAttribute("aria-expanded", "false");
     await page.reload();
-    await expect(list).toBeVisible(); // the view is remembered
+    await expect(list).toBeVisible(); // its own URL
+    await page.goto(`${p.base}/BRD`);
+    await expect(page).toHaveURL(`${p.base}/BRD/list`); // and the last view
 
     // Split view: the peek opens BESIDE the list, not over it.
     await list.locator(r('[data-id="BRD-0008"] [data-testid="card-title"]')).click();
@@ -912,7 +914,7 @@ test.describe("board (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("card-menu")).toHaveCount(0);
 
-    await page.getByTestId("view-board").click();
+    await page.getByTestId("nav-board").click();
     await expect(page.getByTestId("board-columns")).toBeVisible();
   });
 });

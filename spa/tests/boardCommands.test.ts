@@ -8,9 +8,10 @@
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Board from "../src/routes/Board.svelte";
+import TicketViews from "../src/routes/TicketViews.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { boardCommands, drainBoardCommands, requestBoardCommand } from "../src/lib/boardCommands.svelte.ts";
+import { views } from "../src/lib/ticketViews.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { Ticket } from "../src/api/types.ts";
 import { fakeApi, mountInto, navigate, type FakeApi } from "./helpers.ts";
@@ -58,7 +59,7 @@ function listCalls(): string[] {
 let cleanup: (() => void) | null = null;
 
 function mountBoard(code = "TCK"): HTMLElement {
-  const harness = mountInto(Board, { code, feed: new ProjectFeed() });
+  const harness = mountInto(TicketViews, { code, view: "board", feed: new ProjectFeed() });
   cleanup = harness.destroy;
   return harness.target;
 }
@@ -107,10 +108,10 @@ describe("boardCommands channel (TCK-0055)", () => {
   it("drains queued commands in order and empties; an empty drain writes nothing", () => {
     expect(drainBoardCommands()).toEqual([]);
     requestBoardCommand({ kind: "toggle-closed" });
-    requestBoardCommand({ kind: "set-filter", theme: "web-ui" });
+    requestBoardCommand({ kind: "new-child" });
     expect(drainBoardCommands()).toEqual([
       { kind: "toggle-closed" },
-      { kind: "set-filter", theme: "web-ui" },
+      { kind: "new-child" },
     ]);
     expect(drainBoardCommands()).toEqual([]);
   });
@@ -136,31 +137,31 @@ describe("boardCommands channel (TCK-0055)", () => {
 
 // --- Board consumption -----------------------------------------------------------------
 
-describe("Board drains palette commands (TCK-0055)", () => {
-  it("set-filter updates the selects, the fetches, AND location.search", async () => {
+describe("the palette's board verbs (TCK-0055)", () => {
+  it("a shared filter set elsewhere updates the selects, the fetches, AND location.search", async () => {
     const target = mountBoard();
     await cardIn(target, "TCK-0001");
 
-    requestBoardCommand({ kind: "set-filter", theme: "web-ui" });
+    views.setShared("theme", "web-ui");
     await until(() => {
       expect((target.querySelector('[data-testid="filter-theme"]') as HTMLSelectElement).value).toBe("web-ui");
       expect(location.search).toBe("?theme=web-ui");
       expect(listCalls().some((search) => search.includes("theme=web-ui"))).toBe(true);
     });
 
-    requestBoardCommand({ kind: "set-filter", release: 3 });
+    views.setShared("release", 3);
     await until(() => {
       expect(location.search).toBe("?theme=web-ui&release=3");
       expect((target.querySelector('[data-testid="filter-release"]') as HTMLSelectElement).value).toBe("3");
     });
   });
 
-  it("clear-filters strips theme/release/q from the URL", async () => {
+  it("views.clear strips theme/release/q from the URL", async () => {
     navigate("/TCK?theme=web-ui&release=3&q=smu");
     const target = mountBoard();
     await cardIn(target, "TCK-0002"); // the only q=smu match
 
-    requestBoardCommand({ kind: "clear-filters" });
+    views.clear();
     await until(() => {
       expect(location.search).toBe("");
       expect((target.querySelector('[data-testid="filter-theme"]') as HTMLSelectElement).value).toBe("");

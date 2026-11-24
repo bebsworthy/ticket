@@ -7,13 +7,16 @@
 //   /q                    -> every project's questions inbox (TCK-st5d; a
 //                            shortcode has at least two characters, so no
 //                            project is ever called `q`)
-//   /:code                -> board
+//   /:code                -> the project's last ticket view (TCK-jg75: the
+//                            router REPLACES the URL, query kept)
+//   /:code/board|list     -> the kanban / its list form
+//   /:code/timeline       -> status history timeline (TCK-0119); the old
+//                            /:code/history is replaced with it
+//   /:code/plan           -> the parallel work plan, read-only (TCK-0138)
 //   /:code/t/:id          -> ticket detail
 //   /:code/themes         -> themes
 //   /:code/q              -> open-questions inbox
 //   /:code/q/:qid         -> one question, full page (TCK-7v8m)
-//   /:code/history        -> status history timeline (TCK-0119)
-//   /:code/plan           -> the parallel work plan, read-only (TCK-0138)
 //   /:code/<CODE>-<n>     -> alias of /:code/t/<CODE>-<nnnn> (TCK-0100: the
 //                            natural URL guess; the router REPLACES the URL
 //                            with the canonical form — `themes`/`q` are not
@@ -21,21 +24,31 @@
 //
 // Anything else is `notfound`, which carries the first segment as `code`
 // when it is shortcode-shaped (TCK-0100: the 404 renders inside the shell,
-// with that project's nav and a link back to its board).
+// with that project's nav and a link back to it).
 
+import { isTicketView, lastView, type TicketView } from "./lastView.ts";
 import { jumpIdFor } from "./paletteJump.ts";
 
 export type Route =
   | { name: "root" }
   | { name: "inbox" }
-  | { name: "board"; code: string }
+  | { name: TicketView; code: string }
   | { name: "detail"; code: string; id: string }
   | { name: "themes"; code: string }
   | { name: "questions"; code: string }
   | { name: "question"; code: string; qid: string }
-  | { name: "history"; code: string }
-  | { name: "plan"; code: string }
   | { name: "notfound"; path: string; code: string | null };
+
+/** The sidebar's destinations inside a project. */
+export type Section = TicketView | "themes" | "questions";
+
+/** Where a ticket page was opened from (TCK-jg75): what stays highlighted,
+ * and where Esc and the breadcrumb go back to. Carried by the page's
+ * history entry, so it survives a reload and Back. */
+export interface Origin {
+  section: Section;
+  url: string;
+}
 
 /** A shortcode-shaped first segment (letters + digits, letter first). */
 const SHORTCODE = /^[A-Za-z][A-Za-z0-9]*$/;
@@ -73,8 +86,8 @@ export function parseRoute(pathname: string): Route {
   const second = safeDecode(parts[1] as string);
   if (second === "themes" && parts.length === 2) return { name: "themes", code };
   if (second === "q" && parts.length === 2) return { name: "questions", code };
-  if (second === "history" && parts.length === 2) return { name: "history", code };
-  if (second === "plan" && parts.length === 2) return { name: "plan", code };
+  if (second === "history" && parts.length === 2) return { name: "timeline", code };
+  if (isTicketView(second) && parts.length === 2) return { name: second, code };
   if (second === "q" && parts.length === 3) {
     return { name: "question", code, qid: safeDecode(parts[2] as string) };
   }
@@ -88,39 +101,39 @@ export function parseRoute(pathname: string): Route {
   return { name: "notfound", path: pathname, code: SHORTCODE.test(code) ? code : null };
 }
 
-/** TCK-0100: the canonical pathname for an alias URL (`/:code/:id` ->
- * `/:code/t/:id`), or null when `pathname` is already canonical (or not
- * an alias at all). The router replaces the URL with it, so the address
- * bar, copy-link, and history all carry the one canonical form. */
+/** The canonical pathname for a URL that stands for another — an id alias
+ * (TCK-0100: `/:code/:id` -> `/:code/t/:id`), the project's bare URL (its
+ * last ticket view) or the timeline's old one (TCK-jg75) — or null when
+ * `pathname` is canonical. The router replaces the URL with it, so the
+ * address bar, copy-link, and history all carry the one canonical form. */
 export function canonicalPath(pathname: string): string | null {
   const parts = pathname.split("/").filter((piece) => piece.length > 0);
-  if (parts.length !== 2) return null;
+  if (parts.length === 0 || parts.length > 2) return null;
   const code = safeDecode(parts[0] as string);
-  const id = aliasId(code, safeDecode(parts[1] as string));
+  if (code === "q") return null;
+  if (parts.length === 1) return `/${parts[0]}/${lastView(code)}`;
+  const second = safeDecode(parts[1] as string);
+  if (second === "history") return `/${parts[0]}/timeline`;
+  const id = aliasId(code, second);
   return id === null ? null : `/${parts[0]}/t/${encodeURIComponent(id)}`;
 }
 
-/** TCK-0100: the shell nav's active tab for `route` — ONE place decides
- * "where am I" (TCK-0099: a ticket detail lives under the board, so Board
- * stays active there; root and a 404 activate nothing). */
-export function navSection(
-  route: Route,
-): "board" | "themes" | "questions" | "history" | "plan" | null {
+/** TCK-0100: the shell nav's active entry for `route` — ONE place decides
+ * "where am I". A ticket page sits under the section it was opened from
+ * (`from`, TCK-jg75); root, the all-projects inbox and a 404 activate
+ * nothing. */
+export function navSection(route: Route, from: Section | null = null): Section | null {
   switch (route.name) {
-    case "board":
     case "detail":
-      return "board";
-    case "themes":
-      return "themes";
-    case "questions":
+      return from;
     case "question":
       return "questions";
-    case "history":
-      return "history";
-    case "plan":
-      return "plan";
-    default:
+    case "root":
+    case "inbox":
+    case "notfound":
       return null;
+    default:
+      return route.name;
   }
 }
 
@@ -153,8 +166,19 @@ function current(): Route {
   return parseRoute(location.pathname);
 }
 
+/** The origin the current history entry carries, if any. */
+function storedOrigin(): Origin | null {
+  const from = (history.state as { from?: Partial<Origin> } | null)?.from;
+  return typeof from?.section === "string" && typeof from.url === "string"
+    ? { section: from.section, url: from.url }
+    : null;
+}
+
 class Router {
   route = $state<Route>(current());
+  /** The current entry's origin (a ticket page's; null elsewhere). */
+  from = $state<Origin | null>(storedOrigin());
+  private listeners = new Set<() => void>();
 
   // A dirty-editor leave guard (TCK-0025): consulted on programmatic
   // navigation only (beforeunload covers reload/close). Returning false
@@ -169,8 +193,34 @@ class Router {
       // `{#key route}` does not remount the view — the view reads its own
       // query state on popstate instead.
       const next = current();
-      if (JSON.stringify(next) !== JSON.stringify(this.route)) this.route = next;
+      if (JSON.stringify(next) !== JSON.stringify(this.route)) this.set(next);
+      else this.from = storedOrigin();
     });
+  }
+
+  /** Run `listener` on every route change, before anything renders it. */
+  onRoute(listener: () => void): void {
+    this.listeners.add(listener);
+  }
+
+  private set(next: Route): void {
+    this.from = storedOrigin();
+    this.route = next;
+    for (const listener of this.listeners) listener();
+  }
+
+  /** The page we are on, as the origin of a ticket of project `code`: a
+   * ticket page passes its own on. Null where there is nothing in that
+   * project to go back to. */
+  private here(code: string): Origin | null {
+    const route = this.route;
+    if (route.name === "detail") return route.code === code ? this.from : null;
+    const section = route.name === "inbox" ? "questions" : navSection(route);
+    if (section === null || (route.name !== "inbox" && "code" in route && route.code !== code)) return null;
+    const params = new URLSearchParams(location.search);
+    params.delete("peek");
+    const search = params.toString();
+    return { section, url: `${location.pathname}${search ? `?${search}` : ""}` };
   }
 
   /** Install/replace the leave guard (null clears — route teardown). */
@@ -186,12 +236,14 @@ class Router {
 
   /** Programmatic navigation (pushState + notify). */
   go(path: string): void {
-    this.push(path, null);
+    const target = parseRoute(new URL(path, location.origin).pathname);
+    const from = target.name === "detail" ? this.here(target.code) : null;
+    this.push(path, from && { from });
   }
 
   /** TCK-r08t: the project picker, asked for. The history entry says so,
    * and keeps saying it across a reload and Back: `/` by itself redirects
-   * to the boot project's board, this one does not. */
+   * to the boot project, this one does not. */
   goToPicker(): void {
     this.push("/", { picker: true });
   }
@@ -204,13 +256,15 @@ class Router {
   private push(path: string, state: unknown): void {
     if (this.leaveGuard !== null && !this.leaveGuard()) return;
     history.pushState(state, "", path);
-    this.route = current();
+    this.set(current());
   }
 
-  /** Replace without history (the root -> primary redirect). */
+  /** Replace without history (the root -> primary redirect). One ticket
+   * page replaced by another (its canonical id) keeps its origin. */
   replace(path: string): void {
-    history.replaceState(null, "", path);
-    this.route = current();
+    const ticket = this.route.name === "detail" && parseRoute(new URL(path, location.origin).pathname).name === "detail";
+    history.replaceState(ticket ? history.state : null, "", path);
+    this.set(current());
   }
 }
 

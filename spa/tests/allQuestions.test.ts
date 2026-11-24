@@ -742,7 +742,7 @@ describe("the ways in", () => {
     const served = fakeServer(SHARED());
     served.served = "TCK";
     open("/");
-    await settled(() => expect(location.pathname).toBe("/TCK"));
+    await settled(() => expect(location.pathname).toBe("/TCK/board"));
     expect(globalReads(served.calls)).toEqual([]);
   });
 

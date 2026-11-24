@@ -12,7 +12,7 @@
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Board from "../src/routes/Board.svelte";
+import TicketViews from "../src/routes/TicketViews.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import type { BadgeCounts, Ticket } from "../src/api/types.ts";
@@ -150,8 +150,8 @@ function boardRoutes(url: URL, init?: RequestInit): Response | null {
 
 let cleanup: (() => void) | null = null;
 
-function mountBoard(code = "TCK"): HTMLElement {
-  const harness = mountInto(Board, { code, feed: new ProjectFeed() });
+function mountBoard(code = "TCK", view: "board" | "list" = "board"): HTMLElement {
+  const harness = mountInto(TicketViews, { code, view, feed: new ProjectFeed() });
   cleanup = harness.destroy;
   return harness.target;
 }
@@ -936,7 +936,7 @@ describe("board multi-select (TCK-0058)", () => {
     // untouched.
     click("TCK-0003", {});
     expect(pickedIds(target)).toEqual(["TCK-0001", "TCK-0003"]);
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
     expect(location.search).toBe("?peek=TCK-0003");
     expect(target.querySelector('[data-testid="peek"]')).not.toBeNull();
   });
@@ -1002,12 +1002,12 @@ describe("board UX pass (TCK-0098)", () => {
     const click = (init: MouseEventInit): boolean => captureDefault(linkOf(target, "TCK-0001"), init);
     for (const init of [{ metaKey: true }, { ctrlKey: true }, { button: 1 }]) {
       expect(click(init), JSON.stringify(init)).toBe(false); // the native default runs
-      expect(location.pathname).toBe("/TCK"); // the SPA did not navigate
+      expect(location.pathname).toBe("/TCK/board"); // the SPA did not navigate
     }
     expect(target.querySelectorAll(".card.picked")).toHaveLength(0); // ⌘/ctrl never select now
     expect(click({})).toBe(true);
     // TCK-0111: a plain click peeks (in-app, no route change).
-    expect(location.pathname).toBe("/TCK");
+    expect(location.pathname).toBe("/TCK/board");
     expect(location.search).toBe("?peek=TCK-0001");
   });
 
@@ -1032,7 +1032,7 @@ describe("board UX pass (TCK-0098)", () => {
       linkOf(target, "TCK-0001").dispatchEvent(click);
       flushSync();
       expect(click.defaultPrevented).toBe(true); // the link's native navigation too
-      expect(location.pathname).toBe("/TCK");
+      expect(location.pathname).toBe("/TCK/board");
       expect(patches()).toEqual([]); // dropped nowhere: nothing moved
     } finally {
       document.elementFromPoint = realFromPoint;
@@ -1195,7 +1195,7 @@ describe("board UX pass (TCK-0098)", () => {
     navigate("/TCK?theme=web-ui&q=smu&group=theme");
     const target = mountBoard();
     await cardIn(target, "TCK-0002");
-    const bar = target.querySelector('[data-testid="board-filters"]') as HTMLElement;
+    const bar = target.querySelector('[data-testid="view-filters"]') as HTMLElement;
     // No caption labels above the controls any more — accessible names instead.
     expect(bar.querySelectorAll("label")).toHaveLength(0);
     expect(
@@ -1269,10 +1269,9 @@ describe("board list view (TCK-0110 / TCK-0112)", () => {
   });
 
   it("List renders status sections of rows, persists, folds closed by default, walks top to bottom", async () => {
-    const target = mountBoard();
+    navigate("/TCK/list");
+    const target = mountBoard("TCK", "list");
     await cardIn(target, "TCK-0001");
-    (target.querySelector('[data-testid="view-list"]') as HTMLElement).click();
-    flushSync();
     expect(localStorage.getItem("ticket.spa.board.TCK.view")).toBe('"list"');
     const list = target.querySelector('[data-testid="board-list"]') as HTMLElement;
     expect(list).not.toBeNull();
@@ -1301,9 +1300,8 @@ describe("board list view (TCK-0110 / TCK-0112)", () => {
     press("j");
     expect(target.querySelector(".card.selected")?.getAttribute("data-id")).toBe("TCK-0004");
 
-    // A remount keeps the view.
-    cleanup?.();
-    const again = mountBoard();
-    await settled(() => again.querySelector('[data-testid="board-list"] [data-id="TCK-0001"]'));
+    // The project's bare URL opens it again (TCK-jg75).
+    navigate("/TCK");
+    expect(location.pathname).toBe("/TCK/list");
   });
 });

@@ -518,6 +518,6 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
 
     // The breadcrumb's project segment is the board link.
     await page.getByTestId("crumb-project").click();
-    await expect(page).toHaveURL(`${p.base}/EDT`);
+    await expect(page).toHaveURL(`${p.base}/EDT/board`);
   });
 });

@@ -55,10 +55,10 @@ test.describe("parent tickets (spawned server, hermetic KITE project)", () => {
     cli(["task", r("KITE-0002"), "move", "doing"]);
     await expect(parent.getByTestId("card-mismatch")).toContainText("doing", { timeout: 5000 });
     await shot(page, "board-desktop");
-    await page.getByTestId("view-list").click();
+    await page.getByTestId("nav-list").click();
     await expect(page.locator(r('[data-testid="board-list"] [data-id="KITE-0001"] [data-testid="card-mismatch"]'))).toBeVisible();
     await shot(page, "list-desktop");
-    await page.getByTestId("view-board").click();
+    await page.getByTestId("nav-board").click();
     await shot(page, "board-card-parent", parent);
     // Restore the fixture for the specs below.
     cli(["task", r("KITE-0002"), "move", "todo"]);
@@ -96,7 +96,7 @@ test.describe("parent tickets (spawned server, hermetic KITE project)", () => {
     await expect(panel.getByTestId("parent-mismatch")).toHaveCount(0);
     // "Show children" lands on the board, filtered to this parent.
     await panel.getByTestId("relations-show-children").click();
-    await expect(page).toHaveURL(new RegExp(`\\/KITE\\?parent=${ids.id("KITE-0001")}$`));
+    await expect(page).toHaveURL(new RegExp(`\\/KITE\\/board\\?parent=${ids.id("KITE-0001")}$`));
     await expect(page.getByTestId("filter-parent")).toContainText(r("Children of KITE-0001"));
     await expect(page.locator(r('[data-id="KITE-0005"]'))).toHaveCount(0);
 
@@ -157,10 +157,9 @@ test.describe("parent tickets (spawned server, hermetic KITE project)", () => {
     await parent.scrollIntoViewIfNeeded();
     await shot(page, "board-phone");
     // The list view's one-line rows carry the same chip / progress / badge.
-    await page.getByTestId("view-list").click();
+    await page.goto(`${p.base}/KITE/list`);
     await expect(page.locator(r('[data-testid="board-list"] [data-id="KITE-0001"] [data-testid="card-progress"]'))).toBeVisible();
     await shot(page, "list-phone");
-    await page.getByTestId("view-board").click();
     await page.goto(r(`${p.base}/KITE/t/KITE-0001`));
     await expect(page.getByTestId("relations-children")).toBeVisible();
     await page.getByTestId("relations-children").scrollIntoViewIfNeeded();

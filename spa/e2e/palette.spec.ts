@@ -64,7 +64,7 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await openPalette(page);
     await page.getByTestId("palette-input").fill("clear");
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/PAL$/);
+    await expect(page).toHaveURL(/\/PAL\/board$/);
     await expect(page.getByTestId("filter-theme")).toHaveValue("");
     await expect(page.locator(r('[data-id="PAL-0002"]'))).toBeVisible();
   });

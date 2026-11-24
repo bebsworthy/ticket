@@ -80,9 +80,9 @@ test.describe("history (spawned server, hermetic temp project)", () => {
 
   test("the nav tab opens the timeline; rendering rules hold", async ({ page }) => {
     await page.goto(`${p.base}/HST`);
-    await page.getByTestId("nav-history").click();
-    await expect(page).toHaveURL(`${p.base}/HST/history`);
-    await expect(page.getByTestId("nav-history")).toHaveAttribute("aria-current", "page");
+    await page.getByTestId("nav-timeline").click();
+    await expect(page).toHaveURL(`${p.base}/HST/timeline`);
+    await expect(page.getByTestId("nav-timeline")).toHaveAttribute("aria-current", "page");
 
     // Default status pick (todo and later): the idea ticket stays out.
     await expect(row(page, r("HST-0001"))).toBeVisible();
@@ -113,7 +113,7 @@ test.describe("history (spawned server, hermetic temp project)", () => {
   });
 
   test("the status menu filters by current status and rides the URL", async ({ page }) => {
-    await page.goto(`${p.base}/HST/history`);
+    await page.goto(`${p.base}/HST/timeline`);
     await expect(row(page, r("HST-0003"))).toHaveCount(0); // idea: out by default
     // Pre-todo time is drawn faded whenever the ticket shows.
     await expect(track(page, r("HST-0001")).locator('[data-testid="history-bar"][data-status="idea"]')).toHaveCount(1);
@@ -131,7 +131,7 @@ test.describe("history (spawned server, hermetic temp project)", () => {
   });
 
   test("rows sort by most recent close by default, open tickets last", async ({ page }) => {
-    await page.goto(`${p.base}/HST/history?status=todo&status=doing&status=done&status=canceled`);
+    await page.goto(`${p.base}/HST/timeline?status=todo&status=doing&status=done&status=canceled`);
     const ids = await page.locator('[data-testid="history-row"]').evaluateAll((els) =>
       els.map((el) => el.getAttribute("data-id")),
     );
@@ -139,35 +139,38 @@ test.describe("history (spawned server, hermetic temp project)", () => {
   });
 
   test("filters narrow, count, survive a reload and clear", async ({ page }) => {
-    await page.goto(`${p.base}/HST/history`);
+    await page.goto(`${p.base}/HST/timeline`);
+    await page.getByTestId("history-display").click();
     await page.getByTestId("history-filter-mode").selectOption("closed");
     await expect(row(page, r("HST-0002"))).toHaveCount(0);
     await expect(row(page, r("HST-0001"))).toBeVisible();
-    await page.getByTestId("history-filter-theme").selectOption("web-ui");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("history-display-menu")).toHaveCount(0);
+    await page.getByTestId("filter-theme").selectOption("web-ui");
     await expect(row(page, r("HST-0004"))).toHaveCount(0);
-    await expect(page.getByTestId("history-filter-count")).toHaveText("2 filters");
+    await expect(page.getByTestId("filter-count")).toHaveText("2 filters");
     await page.reload();
-    await expect(page.getByTestId("history-filter-theme")).toHaveValue("web-ui");
+    await expect(page.getByTestId("filter-theme")).toHaveValue("web-ui");
     await expect(row(page, r("HST-0004"))).toHaveCount(0);
-    await page.getByTestId("history-filter-clear").click();
+    await page.getByTestId("filter-clear").click();
     await expect(row(page, r("HST-0004"))).toBeVisible();
-    await expect(page).toHaveURL(`${p.base}/HST/history`);
+    await expect(page).toHaveURL(`${p.base}/HST/timeline`);
   });
 
   test("a row opens its ticket in the peek; Esc closes, Open full page navigates", async ({ page }) => {
-    await page.goto(`${p.base}/HST/history`);
+    await page.goto(`${p.base}/HST/timeline`);
     await row(page, r("HST-0002")).click();
-    await expect(page).toHaveURL(r(`${p.base}/HST/history?peek=HST-0002`));
+    await expect(page).toHaveURL(r(`${p.base}/HST/timeline?peek=HST-0002`));
     const peek = page.getByTestId("history-peek");
     await expect(peek).toBeVisible();
     await expect(peek.getByTestId("detail")).toContainText("Reopened bug");
     await expect(row(page, r("HST-0002"))).toHaveAttribute("aria-current", "true");
     // Another row swaps the peek in place.
     await row(page, r("HST-0001")).click();
-    await expect(page).toHaveURL(r(`${p.base}/HST/history?peek=HST-0001`));
+    await expect(page).toHaveURL(r(`${p.base}/HST/timeline?peek=HST-0001`));
     await page.keyboard.press("Escape");
     await expect(peek).toHaveCount(0);
-    await expect(page).toHaveURL(`${p.base}/HST/history`);
+    await expect(page).toHaveURL(`${p.base}/HST/timeline`);
     // Back in: the full page is one click away.
     await row(page, r("HST-0002")).click();
     await page.getByTestId("history-peek-full").click();
@@ -175,7 +178,7 @@ test.describe("history (spawned server, hermetic temp project)", () => {
   });
 
   test("the timeline runs a screen past now and opens with now in view", async ({ page }) => {
-    await page.goto(`${p.base}/HST/history`);
+    await page.goto(`${p.base}/HST/timeline`);
     const chart = page.getByTestId("history-chart");
     await expect(chart).toBeVisible();
     const geometry = await chart.evaluate((el) => {
@@ -194,27 +197,31 @@ test.describe("history (spawned server, hermetic temp project)", () => {
   });
 
   test("the forecast row shows by default; the toggle hides it and rides the URL", async ({ page }) => {
-    await page.goto(`${p.base}/HST/history`);
-    await expect(page.getByTestId("history-forecast-toggle")).toHaveAttribute("aria-pressed", "true");
+    await page.goto(`${p.base}/HST/timeline`);
+    const toggle = page.getByTestId("history-forecast-toggle");
+    await page.getByTestId("history-display").click();
+    await expect(toggle).toBeChecked();
+    await expect(page.getByTestId("history-legend")).toContainText("Canceled");
     // One doing ticket to finish; one done in the window (HST-0001).
     await expect(page.getByTestId("history-forecast-text")).toHaveText("1 to go · 0.6/wk");
     await expect(page.getByTestId("history-forecast-p50")).toHaveCount(1);
     await expect(page.getByTestId("history-forecast-p85")).toHaveCount(1);
     await expect(page.getByTestId("history-summary")).toContainText("forecast p50");
     // Not a narrowing filter: no count, no Clear.
-    await expect(page.getByTestId("history-filter-count")).toHaveCount(0);
-    await page.getByTestId("history-forecast-toggle").click();
+    await expect(page.getByTestId("filter-count")).toHaveCount(0);
+    await toggle.click();
     await expect(page.getByTestId("history-forecast")).toHaveCount(0);
-    await expect(page).toHaveURL(`${p.base}/HST/history?forecast=0`);
+    await expect(page).toHaveURL(`${p.base}/HST/timeline?forecast=0`);
     await page.reload();
     await expect(page.getByTestId("history-forecast")).toHaveCount(0);
-    await page.getByTestId("history-forecast-toggle").click();
+    await page.getByTestId("history-display").click();
+    await toggle.click();
     await expect(page.getByTestId("history-forecast")).toBeVisible();
-    await expect(page).toHaveURL(`${p.base}/HST/history`);
+    await expect(page).toHaveURL(`${p.base}/HST/timeline`);
   });
 
   test("a CLI move lands on the open page (SSE)", async ({ page }) => {
-    await page.goto(`${p.base}/HST/history`);
+    await page.goto(`${p.base}/HST/timeline`);
     await expect(track(page, r("HST-0002")).locator('[data-testid="history-close"]')).toHaveCount(0);
     cli(["task", r("HST-0002"), "move", "done"]);
     await expect(track(page, r("HST-0002")).locator('[data-testid="history-close"][data-status="done"]')).toHaveCount(1, {

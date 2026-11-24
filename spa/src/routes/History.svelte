@@ -1,9 +1,12 @@
 <script lang="ts">
-  // History route (/:code/history, TCK-0119) — the status timeline: one row
+  // Timeline route (/:code/timeline, TCK-0119; the API and this file keep
+  // the name History) — the status timeline: one row
   // per ticket on a shared time axis, each status the ticket entered drawn
   // as a bar in its status color (a gantt of how work actually flowed).
   // The rendering rules live in lib/history.ts (pure + unit-tested); this
-  // component owns the fetch, the URL-synced filters and the drawing.
+  // component owns the fetch and the drawing. The filters and options are
+  // the views' shared state (TCK-jg75: lib/ticketViews.svelte.ts), their
+  // row the host's (TicketViews.svelte, TimelineOptions.svelte).
   //
   // - One fetch (`GET /api/history`): every live ticket with its history;
   //   every filter is client-side, so changing one never refetches. SSE
@@ -20,30 +23,24 @@
   //   pins under the axis: when the in-scope todo + doing queue clears at the project's
   //   recent throughput — solid to p50, faded to p85.
   import { untrack } from "svelte";
-  import { DropdownMenu } from "bits-ui";
   import PeekDrawer from "../components/PeekDrawer.svelte";
   import { createPeek } from "../lib/peek.svelte.ts";
   import type { ProjectFeed } from "../events/feed.svelte.ts";
   import { historyList } from "../api/history.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
-  import { isPlainClick } from "../lib/router.svelte.ts";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { absoluteStamp } from "../lib/questions.ts";
-  import { statusColor, STATUS_ORDER } from "../lib/statusColor.ts";
+  import { statusColor } from "../lib/statusColor.ts";
+  import { views } from "../lib/ticketViews.svelte.ts";
   import {
-    ALL_STATUSES,
     axisTicks,
     buildTimeline,
-    clearHistoryFilters,
     DAY_MS,
     forecastQueue,
     formatDay,
     formatRate,
     formatDuration,
     groupTimelines,
-    historyFilterCount,
-    historyFiltersSearch,
-    isDefaultStatuses,
-    parseHistoryFilters,
     rangeFrom,
     rowInScope,
     rowStart,
@@ -51,7 +48,6 @@
     summarize,
     timelineMatches,
     ZOOM_PX_PER_DAY,
-    type HistoryFilters,
     type Segment,
     type Timeline,
   } from "../lib/history.ts";
@@ -75,23 +71,16 @@
     return () => clearInterval(timer);
   });
 
-  // --- filters (URL-synced, the board's pattern) -----------------------------------
+  // --- filters (shared, URL-synced: lib/ticketViews.svelte.ts) ------------------------
 
-  const filters = $state<HistoryFilters>(parseHistoryFilters(location.search));
+  const filters = $derived(views.timeline);
   // The peeked ticket rides the URL beside the filters (the board's shape).
-  const peek = createPeek({ url: (id) => historyUrl(id) });
+  const peek = createPeek({ url: (id) => views.url(id) });
   const peekId = $derived(peek.id);
-
-  function historyUrl(id: string | null = peek.id): string {
-    const params = new URLSearchParams(historyFiltersSearch(filters));
-    if (id !== null) params.set("peek", id);
-    const search = params.toString();
-    return `/${projectCode}/history${search ? `?${search}` : ""}`;
-  }
-
-  function syncUrl(): void {
-    window.history.replaceState(null, "", historyUrl());
-  }
+  $effect(() => {
+    void router.route;
+    untrack(() => peek.sync());
+  });
 
   // --- peek drawer (the board's TCK-0111 pattern, lib/peek.svelte.ts) ------------
   // Opening from closed PUSHES (Back closes it); swapping REPLACES; both
@@ -111,45 +100,20 @@
     showPeek(id);
   }
 
-  function toggleStatus(status: string, on: boolean): void {
-    const next = on
-      ? [...filters.statuses.filter((s) => s !== status), status]
-      : filters.statuses.filter((s) => s !== status);
-    setFilter("statuses", next);
-  }
-
-  const statusSummary = $derived(
-    filters.statuses.length === 0
-      ? "No statuses"
-      : filters.statuses.length === ALL_STATUSES.length
-        ? "All statuses"
-        : ALL_STATUSES.filter((s) => filters.statuses.includes(s)).map((s) => statusLabel(s)).join(", "),
-  );
-
-  function setFilter<K extends keyof HistoryFilters>(key: K, value: HistoryFilters[K]): void {
-    filters[key] = value;
-    syncUrl();
-  }
-
-  function clearFilters(): void {
-    Object.assign(filters, clearHistoryFilters(filters));
-    syncUrl();
-  }
-
-  const filterCount = $derived(historyFilterCount(filters));
-
   // --- the model --------------------------------------------------------------------
 
   const rows = $derived(feed.data?.rows ?? []);
   const titleById = $derived(new Map(rows.map((row) => [row.id, row.title])));
-  const themesInUse = $derived(
-    [...new Set(rows.map((row) => row.theme).filter((theme): theme is string => !!theme))].sort(),
-  );
   const releases = $derived(
     [...new Set(rows.map((row) => row.release).filter((release): release is number => release !== null))].sort(
       (a, b) => a - b,
     ),
   );
+  // What the filter row offers (TCK-jg75).
+  $effect(() => {
+    views.releases = releases;
+    views.parentTitle = filters.parent ? (titleById.get(filters.parent) ?? null) : null;
+  });
   const timelines = $derived(rows.map((row) => buildTimeline(row, now)));
   const shown = $derived(
     sortTimelines(
@@ -287,189 +251,20 @@
 <svelte:window onpopstate={peek.onPopState} onkeydown={onKeydown} />
 
 <section class="history" data-testid="history">
-  <header class="head">
-    <h1 class="tk-page-title">History</h1>
-    {#if feed.data}
-      <p class="summary" data-testid="history-summary">
-        {summary.count}
-        {summary.count === 1 ? "ticket" : "tickets"} · {summary.closed} closed
-        {#if summary.medianCycleMs !== null}
-          · cycle time median <strong>{formatDuration(summary.medianCycleMs)}</strong>, p85
-          <strong>{formatDuration(summary.p85CycleMs ?? summary.medianCycleMs)}</strong>
-        {/if}
-        {#if forecast && forecast.remaining > 0 && forecast.p50 !== null && forecast.p85 !== null}
-          · forecast p50 <strong>{formatDay(forecast.p50, now)}</strong>, p85
-          <strong>{formatDay(forecast.p85, now)}</strong>
-        {/if}
-      </p>
-    {/if}
-  </header>
-
-  <div class="filters" role="group" aria-label="History filters" data-testid="history-filters">
-    <input
-      data-testid="history-filter-text"
-      type="search"
-      aria-label="Find"
-      placeholder="Filter titles or IDs…"
-      class:active={filters.q.length > 0}
-      value={filters.q}
-      oninput={(event) => setFilter("q", event.currentTarget.value)}
-    />
-    <!-- The current-status filter: a checkbox menu (stays open while
-         picking). Default: todo and later. -->
-    <span class="statuspick">
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger
-          type="button"
-          class={`status-trigger${isDefaultStatuses(filters.statuses) ? "" : " active"}`}
-          data-testid="history-filter-status"
-          aria-label={`Status: ${statusSummary}`}
-          title="Show tickets currently in these statuses"
-        >
-          <span class="status-trigger-text">{statusSummary}</span>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content
-          class="status-menu"
-          data-testid="history-status-menu"
-          align="start"
-          sideOffset={4}
-          loop
-        >
-          {#each ALL_STATUSES as status (status)}
-            <DropdownMenu.CheckboxItem
-              class="status-item"
-              closeOnSelect={false}
-              checked={filters.statuses.includes(status)}
-              onCheckedChange={(on) => toggleStatus(status, on)}
-              data-testid={`history-status-${status}`}
-            >
-              {#snippet children({ checked })}
-                <span class="check" aria-hidden="true">{checked ? "✓" : ""}</span>
-                <span class="swatch" style:background={statusColor(status)}></span>
-                {statusLabel(status)}
-              {/snippet}
-            </DropdownMenu.CheckboxItem>
-          {/each}
-        </DropdownMenu.Content>
-      </DropdownMenu.Root>
-    </span>
-    <select
-      data-testid="history-filter-theme"
-      aria-label="Theme"
-      class:active={filters.theme !== null}
-      value={filters.theme ?? ""}
-      onchange={(event) => setFilter("theme", event.currentTarget.value || null)}
-    >
-      <option value="">All themes</option>
-      {#each themesInUse as theme (theme)}
-        <option value={theme}>{theme}</option>
-      {/each}
-    </select>
-    <select
-      data-testid="history-filter-release"
-      aria-label="Release"
-      class:active={filters.release !== null}
-      value={filters.release === null ? "" : String(filters.release)}
-      onchange={(event) =>
-        setFilter("release", event.currentTarget.value === "" ? null : Number(event.currentTarget.value))}
-    >
-      <option value="">All releases</option>
-      {#each releases as release (release)}
-        <option value={String(release)}>{`R${release}`}</option>
-      {/each}
-    </select>
-    <select
-      data-testid="history-filter-range"
-      aria-label="Time range"
-      class:active={filters.range !== "90d"}
-      value={filters.range}
-      onchange={(event) => setFilter("range", event.currentTarget.value as HistoryFilters["range"])}
-    >
-      <option value="7d">Last 7 days</option>
-      <option value="30d">Last 30 days</option>
-      <option value="90d">Last 90 days</option>
-      <option value="365d">Last year</option>
-      <option value="all">All time</option>
-    </select>
-    <select
-      data-testid="history-filter-mode"
-      aria-label="Which tickets"
-      class:active={filters.mode !== "active"}
-      value={filters.mode}
-      onchange={(event) => setFilter("mode", event.currentTarget.value as HistoryFilters["mode"])}
-    >
-      <option value="active">Active in range</option>
-      <option value="closed">Closed in range</option>
-    </select>
-    {#if filters.parent}
-      <span class="parent-filter" data-testid="history-filter-parent">
-        <span title={titleById.get(filters.parent) ?? filters.parent}>Children of {filters.parent}</span>
-        <button
-          type="button"
-          aria-label={`Remove the children-of-${filters.parent} filter`}
-          title="Remove this filter"
-          onclick={() => setFilter("parent", null)}>×</button
-        >
-      </span>
-    {/if}
-    {#if filterCount > 0}
-      <span class="filter-count" data-testid="history-filter-count">
-        {filterCount}
-        {filterCount === 1 ? "filter" : "filters"}
-      </span>
-      <button type="button" class="tk-btn tk-btn-ghost tk-btn-sm" data-testid="history-filter-clear" onclick={clearFilters}>
-        Clear
-      </button>
-    {/if}
-    <span class="spacer"></span>
-    <select
-      data-testid="history-sort"
-      aria-label="Sort"
-      value={filters.sort}
-      onchange={(event) => setFilter("sort", event.currentTarget.value as HistoryFilters["sort"])}
-    >
-      <option value="start">Sort by start</option>
-      <option value="closed">Sort by close</option>
-      <option value="id">Sort by ID</option>
-    </select>
-    <select
-      data-testid="history-group"
-      aria-label="Group"
-      value={filters.group}
-      onchange={(event) => setFilter("group", event.currentTarget.value as HistoryFilters["group"])}
-    >
-      <option value="none">No grouping</option>
-      <option value="theme">Group by theme</option>
-      <option value="parent">Group by parent</option>
-    </select>
-    <button
-      type="button"
-      class="tk-btn tk-btn-ghost tk-btn-sm forecast-toggle"
-      data-testid="history-forecast-toggle"
-      aria-pressed={filters.forecast}
-      title="Project when the todo + doing queue clears, from recent throughput"
-      onclick={() => setFilter("forecast", !filters.forecast)}>Forecast</button
-    >
-    <span class="viewswitch" role="group" aria-label="Zoom">
-      {#each ["hour", "day", "week", "month"] as const as level (level)}
-        <button
-          type="button"
-          class="tk-btn tk-btn-ghost tk-btn-sm"
-          data-testid={`history-zoom-${level}`}
-          aria-pressed={filters.zoom === level}
-          onclick={() => setFilter("zoom", level)}>{statusLabel(level)}</button
-        >
-      {/each}
-    </span>
-  </div>
-
-  <ul class="legend" aria-label="Legend" data-testid="history-legend">
-    {#each STATUS_ORDER as status (status)}
-      <li><span class="swatch" style:background={statusColor(status)}></span>{statusLabel(status)}</li>
-    {/each}
-    <li><span class="swatch unknown"></span>Unknown</li>
-    <li><span class="diamond" style:background={statusColor("done")}></span>Closed</li>
-  </ul>
+  {#if feed.data}
+    <p class="summary" data-testid="history-summary">
+      {summary.count}
+      {summary.count === 1 ? "ticket" : "tickets"} · {summary.closed} closed
+      {#if summary.medianCycleMs !== null}
+        · cycle time median <strong>{formatDuration(summary.medianCycleMs)}</strong>, p85
+        <strong>{formatDuration(summary.p85CycleMs ?? summary.medianCycleMs)}</strong>
+      {/if}
+      {#if forecast && forecast.remaining > 0 && forecast.p50 !== null && forecast.p85 !== null}
+        · forecast p50 <strong>{formatDay(forecast.p50, now)}</strong>, p85
+        <strong>{formatDay(forecast.p85, now)}</strong>
+      {/if}
+    </p>
+  {/if}
 
   {#if feed.error && !feed.data}
     <p class="error" data-testid="history-error">{(feed.error as Error).message}</p>
@@ -485,8 +280,8 @@
   {:else if shown.length === 0}
     <div class="empty" data-testid="history-empty">
       <p>Nothing matches these filters.</p>
-      {#if filterCount > 0}
-        <button type="button" class="tk-btn tk-btn-secondary tk-btn-sm" onclick={clearFilters}>Clear filters</button>
+      {#if views.count > 0}
+        <button type="button" class="tk-btn tk-btn-secondary tk-btn-sm" onclick={() => views.clear()}>Clear filters</button>
       {/if}
     </div>
   {:else}
@@ -606,17 +401,8 @@
     --label-w: 22rem;
     display: flex;
     flex-direction: column;
-    gap: var(--tk-space-3);
+    gap: var(--tk-space-2);
     min-height: 0;
-  }
-  .head {
-    align-items: baseline;
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--tk-space-3);
-  }
-  .head h1 {
-    margin: 0;
   }
   .summary {
     color: var(--tk-text-muted);
@@ -627,145 +413,6 @@
     color: var(--tk-text);
     font-weight: 600;
   }
-  .filters {
-    align-items: center;
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--tk-space-2);
-  }
-  .filters select,
-  .filters input[type="search"] {
-    background-color: var(--tk-surface);
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: var(--tk-space-1) var(--tk-space-2);
-  }
-  .filters input[type="search"] {
-    width: 13rem;
-  }
-  .filters select {
-    padding-right: var(--tk-select-pad-end);
-  }
-  .filters .active {
-    border-color: var(--tk-accent);
-  }
-  .filter-count {
-    color: var(--tk-text-muted);
-    font-size: var(--tk-font-size-sm);
-    white-space: nowrap;
-  }
-  .spacer {
-    flex: 1 1 0;
-  }
-  .viewswitch {
-    display: inline-flex;
-    gap: 2px;
-  }
-  .viewswitch [aria-pressed="true"] {
-    background: var(--tk-surface);
-    border-color: var(--tk-border);
-    color: var(--tk-text);
-  }
-  /* The status trigger reads like the selects beside it. */
-  .statuspick :global(.status-trigger) {
-    background-color: var(--tk-surface);
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    max-width: 16rem;
-    padding: var(--tk-space-1) var(--tk-select-pad-end) var(--tk-space-1) var(--tk-space-2);
-    text-align: left;
-    /* The selects' drawn chevron (tokens.css), so the row reads as one. */
-    background-image:
-      linear-gradient(45deg, transparent 50%, var(--tk-text-muted) 50%),
-      linear-gradient(135deg, var(--tk-text-muted) 50%, transparent 50%);
-    background-position:
-      calc(100% - 15px) calc(50% + 1px),
-      calc(100% - 10px) calc(50% + 1px);
-    background-repeat: no-repeat;
-    background-size: 5px 5px;
-  }
-  .statuspick :global(.status-trigger.active) {
-    border-color: var(--tk-accent);
-  }
-  .status-trigger-text {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  :global(.status-menu) {
-    background: var(--tk-surface-raised);
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    box-shadow: var(--tk-shadow-pop);
-    display: flex;
-    flex-direction: column;
-    min-width: 10rem;
-    padding: var(--tk-space-1);
-    z-index: 30;
-  }
-  :global(.status-menu .status-item) {
-    align-items: center;
-    border-radius: var(--tk-radius);
-    cursor: pointer;
-    display: flex;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-2);
-    padding: var(--tk-space-1) var(--tk-space-2);
-  }
-  :global(.status-menu .status-item[data-highlighted]) {
-    background: var(--tk-bg);
-  }
-  :global(.status-menu .check) {
-    color: var(--tk-accent);
-    display: inline-block;
-    text-align: center;
-    width: 1em;
-  }
-  .parent-filter {
-    align-items: center;
-    border: 1px solid var(--tk-accent);
-    border-radius: var(--tk-radius);
-    display: inline-flex;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-1);
-    padding: 2px var(--tk-space-2);
-  }
-  .parent-filter button {
-    background: none;
-    border: 0;
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    padding: 0 2px;
-  }
-  .legend {
-    color: var(--tk-text-muted);
-    display: flex;
-    flex-wrap: wrap;
-    font-size: var(--tk-font-size-xs);
-    gap: var(--tk-space-3);
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .legend li {
-    align-items: center;
-    display: inline-flex;
-    gap: var(--tk-space-1);
-  }
-  .swatch {
-    border-radius: 2px;
-    display: inline-block;
-    height: 10px;
-    width: 18px;
-  }
-  .swatch.unknown,
   .bar.unknown {
     background: repeating-linear-gradient(135deg, var(--tk-border) 0 3px, transparent 3px 7px);
     box-shadow: inset 0 0 0 1px var(--tk-border);
@@ -783,7 +430,6 @@
     background: var(--tk-surface);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
-    max-height: calc(100vh - 15rem);
     min-height: 12rem;
     overflow: auto;
   }
@@ -978,11 +624,6 @@
     position: absolute;
     white-space: nowrap;
   }
-  .forecast-toggle[aria-pressed="true"] {
-    background: var(--tk-surface);
-    border-color: var(--tk-accent);
-    color: var(--tk-text);
-  }
   .today {
     border-left: 1px dashed var(--tk-accent);
     bottom: 0;
@@ -1026,9 +667,6 @@
     }
     .label .title,
     .label .metric {
-      display: none;
-    }
-    .spacer {
       display: none;
     }
   }
