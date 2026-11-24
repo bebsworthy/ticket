@@ -3,9 +3,9 @@ id: TCK-a1hx
 
 title: 'Sidebar navigation — ticket views in a sidebar, with shared filters'
 
-status: doing
-closed:
-status_changed: 2026-11-24T03:47:54Z
+status: done
+closed: 2026-11-24T04:53:19Z
+status_changed: 2026-11-24T04:53:19Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-6bqf, TCK-9trw, TCK-p3gf, TCK-q1fd, TCK-r08t, TCK-y734]
 
 parent:
 
-rank: 131072
+rank:
 ---
 
 # Description
