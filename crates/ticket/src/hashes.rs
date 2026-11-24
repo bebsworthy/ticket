@@ -10,7 +10,8 @@
 //!
 //! ## Canonicalization
 //!
-//! Before hashing — and before *storing* — a document (description or spec),
+//! Before hashing — and before *storing* — a document (description, spec or
+//! report),
 //! [`canonicalize_document`] applies three rules:
 //!
 //! 1. `\r\n` and lone `\r` become `\n` (same content hashes identically on
@@ -37,6 +38,7 @@
 //!   release-or-`-` ‖ `0x1f` ‖ closed_at-or-`-` ‖ `0x1f` ‖
 //!   status_changed_at ‖ `0x1f` ‖ status_history-or-`-` ‖ `0x1f` ‖ id
 //!   [‖ `0x1f` ‖ assignee, only when assigned]
+//!   [‖ `0x1e` ‖ report_hash, only when the report is not empty]
 //!   (`status_history` = the space-separated `status@at[@actor]` tokens).
 //!
 //! TCK-0041 widened `meta` by inserting a `priority` slot between `release`
@@ -61,7 +63,9 @@
 //! with `status` or an imported history edit). TCK-0137 appends the
 //! `assignee` (mirrored, importable) only when it is set, so no unassigned
 //! ticket's revision moves; an actor-stamped history token changes the
-//! bytes of new entries only.
+//! bytes of new entries only. TCK-z7vr appends the `report_hash` only when
+//! the report is not empty, so no ticket without one moves; `0x1e` (record
+//! separator) tells it apart from an assignee.
 //!
 //! `0x1f` (ASCII unit separator) delimits fields, so no concatenation of
 //! adjacent values can collide with a single longer value.
@@ -109,7 +113,7 @@ pub fn canonicalize_document(content: &str) -> String {
     }
 }
 
-/// Content hash of one document (description or spec): sha256 of the
+/// Content hash of one document (description, spec or report): sha256 of the
 /// canonicalized bytes, lowercase hex, truncated to [`HASH_LEN`] chars.
 /// Comment anchors reference this value (SPEC §4.2 `target_revision` =
 /// `anchor.target_doc_hash`).
@@ -124,7 +128,8 @@ pub fn doc_hash(content: &str) -> String {
 /// see the module docs (TCK-0041 inserted a `priority` slot; TCK-0080
 /// removed it again; TCK-0108 added `status_changed_at` — each change
 /// self-heals stored revisions on next write; TCK-0137 appends
-/// `\x1f<assignee>` only when assigned).
+/// `\x1f<assignee>` only when assigned; TCK-z7vr `\x1e<report_hash>` only when
+/// there is a report).
 pub fn revision(ticket: &Ticket) -> String {
     let mut meta = format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
@@ -148,6 +153,12 @@ pub fn revision(ticket: &Ticket) -> String {
         meta.push('\u{1f}');
         meta.push_str(assignee);
     }
+    // TCK-z7vr: the same rule for the report. A different separator, so an
+    // assignee that looks like a hash never collides with it.
+    if !ticket.report.is_empty() {
+        meta.push('\u{1e}');
+        meta.push_str(&ticket.report_hash);
+    }
     let mut hasher = Sha256::new();
     hasher.update(ticket.desc_hash.as_bytes());
     hasher.update(b"\x1f"); // 0x1f unit separator
@@ -157,25 +168,27 @@ pub fn revision(ticket: &Ticket) -> String {
     hex(&hasher.finalize())[..HASH_LEN].to_string()
 }
 
-/// Recompute all three hash columns of `ticket` from its current state —
+/// Recompute all four hash columns of `ticket` from its current state —
 /// the single write-path helper (TCK-0005): every ticket mutation calls this
 /// before persisting. Documents are canonicalized *in place* first, so the
 /// struct, the database and the hash input hold the same bytes; then
-/// `desc_hash`/`spec_hash` are recomputed from them, and `revision` from the
+/// `desc_hash`/`spec_hash`/`report_hash` are recomputed from them, and `revision` from the
 /// hashes plus metadata. Deterministic: unchanged inputs reproduce the
 /// previous values (which is also how pre-TCK-0005 sentinel rows self-heal
 /// on their next write — no migration ships).
 pub fn recompute_hashes(ticket: &mut Ticket) {
     ticket.description = canonicalize_document(&ticket.description);
     ticket.spec = canonicalize_document(&ticket.spec);
+    ticket.report = canonicalize_document(&ticket.report);
     ticket.desc_hash = doc_hash(&ticket.description);
     ticket.spec_hash = doc_hash(&ticket.spec);
+    ticket.report_hash = doc_hash(&ticket.report);
     let revision = revision(ticket);
     ticket.revision = revision;
 }
 
 /// Recompute **only** [`Ticket::revision`], from the ticket's *current*
-/// `desc_hash`/`spec_hash` fields and metadata — those fields are left
+/// document hash fields and metadata — those fields are left
 /// byte-identical. The seam for comment (TCK-0013) and question (TCK-0015)
 /// flows: after touching a ticket row without changing its documents, the
 /// content hashes — which anchors pin — must never move, while `modified_at`

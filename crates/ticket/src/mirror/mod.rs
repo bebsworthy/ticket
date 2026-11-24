@@ -9,7 +9,7 @@
 //!   DB mutation, *before* the file write lands — after a crash in between
 //!   the file still matches the recorded hash and the ordinary regenerate
 //!   wins.
-//! - **hand-edited `ticket.md`/`spec.md`/`history.log`** → the [`import`]
+//! - **hand-edited `ticket.md`/`spec.md`/`report.md`/`history.log`** → the [`import`]
 //!   decision (`ticket.md` + `history.log` as ONE unit, TCK-0130): when
 //!   the DB has not changed since the file was generated the edit is
 //!   parsed and applied (auto-import, reported as `imported: …`); otherwise
@@ -63,7 +63,8 @@
 //! [`rank_line`]); the project-level `_board.md` TCK-0080 generated is
 //! retired (see [`board`]). `blocked-by` is never
 //! written (derived on read, SPEC §4.4). `spec.md` is the stored spec
-//! bytes verbatim; `questions.md` is a generated read-only view (Q-034)
+//! bytes verbatim, and so is `report.md` (TCK-z7vr) — which a ticket gets
+//! with its first report ([`report_expected`]); `questions.md` is a generated read-only view (Q-034)
 //! that renders the real per-question sections since TCK-0015 — a
 //! ticket with NO questions keeps the exact pre-TCK-0015 placeholder
 //! bytes (`# Questions` + `_None._`), so every existing mirror hash and
@@ -124,7 +125,7 @@ use crate::hashes::file_hash;
 use crate::model::{MirrorState, Ticket};
 use crate::project::resolution::ResolvedProject;
 use crate::render;
-use crate::store::{QuestionFilter, QuestionView};
+use crate::store::{ContentTarget, QuestionFilter, QuestionView};
 
 pub use crate::asset_log::ASSET_LOG;
 pub use crate::discussion::DISCUSSION_LOG;
@@ -143,18 +144,43 @@ pub use crate::consts::QUESTIONS_MD;
 /// `.gitattributes` block, [`crate::project::gitattributes`]).
 pub const HISTORY_LOG: &str = "history.log";
 
+/// The implementation report's file (TCK-z7vr).
+pub const REPORT_MD: &str = "report.md";
+
 /// The files of one ticket's mirror directory, in logical order — the
 /// unit the drift guard, the sync audit and repair all iterate. Since
-/// TCK-0130 `history.log` is the fourth (last, so the first three keep
-/// their indices); it is OPTIONAL per ticket: absent with no recorded
-/// hash while the ticket's history is empty (a legacy ticket) is normal,
-/// never "missing" ([`history_log_expected`]).
-pub const MIRROR_FILES: [&str; 4] = ["ticket.md", "spec.md", QUESTIONS_MD, HISTORY_LOG];
+/// TCK-0130 `history.log` is the fourth and since TCK-z7vr `report.md` the
+/// fifth (last, so the earlier ones keep their indices). Both are OPTIONAL
+/// per ticket: absent with no recorded hash is normal, never "missing",
+/// while the ticket's history ([`history_log_expected`]) or report is empty.
+pub const MIRROR_FILES: [&str; 5] = ["ticket.md", "spec.md", QUESTIONS_MD, HISTORY_LOG, REPORT_MD];
+
+/// The mirror files that hold one whole document, each importing on its own.
+pub const DOCUMENT_FILES: [(&str, ContentTarget); 2] = [
+    ("spec.md", ContentTarget::Spec),
+    (REPORT_MD, ContentTarget::Report),
+];
+
+/// The document a mirror file holds whole, if it is a [`DOCUMENT_FILES`] one.
+pub(crate) fn document_target(name: &str) -> Option<ContentTarget> {
+    DOCUMENT_FILES
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map(|(_, target)| *target)
+}
+
+/// Is the `mirror_state` row at `path` the ticket's own file `name`? Not an
+/// asset that happens to have that name (`…/assets/report.md`).
+pub(crate) fn is_ticket_file(path: &str, name: &str) -> bool {
+    path.strip_suffix(name)
+        .and_then(|dir| dir.strip_suffix('/'))
+        .is_some_and(|dir| dir.rsplit('/').next() != Some(crate::assets::ASSET_DIR))
+}
 
 /// The mirror files whose generations `mirror_history` remembers
 /// (TCK-0134): the importable ones. `questions.md` is a generated view
 /// (never imported) and the event logs are judged by their event sets.
-pub const REGRESSION_TRACKED: [&str; 3] = ["ticket.md", "spec.md", HISTORY_LOG];
+pub const REGRESSION_TRACKED: [&str; 4] = ["ticket.md", "spec.md", HISTORY_LOG, REPORT_MD];
 
 /// Is `name` a file this ticket's mirror carries? Everything but
 /// `history.log` always; the log only while the history is non-empty
@@ -162,6 +188,22 @@ pub const REGRESSION_TRACKED: [&str; 3] = ["ticket.md", "spec.md", HISTORY_LOG];
 /// wrote no `history:` block before).
 pub fn history_log_expected(ticket: &Ticket) -> bool {
     !ticket.status_history.is_empty()
+}
+
+/// Does the mirror directory `rel_dir` carry a `report.md` (TCK-z7vr)? With a
+/// report, or once it had one: a cleared report leaves an empty file, so a
+/// pull of the clearing is a change of the file and not its deletion.
+pub(crate) fn report_expected(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    states: &[MirrorState],
+    rel_dir: &str,
+) -> bool {
+    !ticket.report.is_empty()
+        || states
+            .iter()
+            .any(|state| is_ticket_file(&state.path, REPORT_MD))
+        || resolved.root.join(rel_dir).join(REPORT_MD).exists()
 }
 
 /// One ticket's `ticket.md` + `history.log` import unit as read from disk
@@ -254,6 +296,7 @@ pub(crate) fn current_render(
             Some(render_ticket_md_links(ticket, &links))
         }
         "spec.md" => Some(render_spec_md(ticket)),
+        REPORT_MD => Some(render_report_md(ticket)),
         HISTORY_LOG if history_log_expected(ticket) => Some(render_history_log(ticket)),
         _ => None,
     })
@@ -440,7 +483,7 @@ pub fn locate_tickets(
 /// hashes — the classification the pre-write guard and the sync audit run
 /// (hand-edit → drifted; delete a mirror file → drifted; delete the whole
 /// dir → missing at ticket level). Since TCK-0017 the guard resolves a
-/// drifted `ticket.md`/`spec.md` into an import or a conflict
+/// drifted `ticket.md`, `spec.md` or `report.md` into an import or a conflict
 /// (see [`import`]); `Drifted` remains the audit's honest file-level
 /// classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,11 +533,10 @@ pub fn classify_mirror_file_at(
     mirror: &TicketMirror,
     name: &str,
 ) -> Result<FileAudit, TicketError> {
-    let suffix = format!("/{name}");
     let recorded: Vec<&str> = mirror
         .states
         .iter()
-        .filter(|state| state.path.ends_with(&suffix))
+        .filter(|state| is_ticket_file(&state.path, name))
         .map(|state| state.hash.as_str())
         .collect();
     let Some(rel_dir) = &mirror.rel_dir else {
@@ -911,6 +953,11 @@ pub fn render_spec_md(ticket: &Ticket) -> String {
     ticket.spec.clone()
 }
 
+/// Render `report.md` (TCK-z7vr): the stored report bytes verbatim.
+pub fn render_report_md(ticket: &Ticket) -> String {
+    ticket.report.clone()
+}
+
 /// Render `questions.md` (generated read-only view, Q-034; real since
 /// TCK-0015): the spec-exact header comment, `# Questions · <ID>`, then
 /// one [`render::question_block`] per open question (id-ascending) and
@@ -1205,8 +1252,8 @@ pub fn regenerate_ticket(resolved: &ResolvedProject, id: &str) -> Result<RegenRe
 /// very bytes this pass just canonicalized).
 ///
 /// Cheap no-op when nothing importable is drifted: the pass classifies
-/// first and only regenerates when a PRESENT `ticket.md`/`spec.md` is
-/// hand-edited (a `questions.md` edit or a deleted file is a conflict the
+/// first and only regenerates when a PRESENT `ticket.md`, `spec.md`,
+/// `report.md` or `history.log` is hand-edited (a `questions.md` edit or a deleted file is a conflict the
 /// command's own post-op regeneration reports — this pass has nothing to
 /// import). Returns the report for the command's notes/warnings channels.
 pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, TicketError> {
@@ -1231,7 +1278,7 @@ pub fn import_pass(resolved: &ResolvedProject, id: &str) -> Result<RegenReport, 
     }
     let mirror = locate_ticket(resolved, id)?;
     if let Some(rel_dir) = &mirror.rel_dir {
-        let importable = ["ticket.md", "spec.md", HISTORY_LOG].iter().any(|name| {
+        let importable = REGRESSION_TRACKED.iter().any(|name| {
             classify_mirror_file(resolved, &mirror, name)
                 .is_ok_and(|state| state == FileAudit::Drifted)
                 && resolved.root.join(format!("{rel_dir}/{name}")).exists()
@@ -1322,6 +1369,7 @@ pub fn regenerate_file_forced(
             render_ticket_md_links(&ticket, &links)
         }
         "spec.md" => render_spec_md(&ticket),
+        REPORT_MD => render_report_md(&ticket),
         "questions.md" => render_questions_md(&ticket.id, &questions_for_render(resolved, id)?),
         HISTORY_LOG if !history_log_expected(&ticket) => {
             // TCK-0130: an empty history has no log — the database side of
@@ -1457,8 +1505,8 @@ fn regenerate_ticket_impl(
         }
     }
 
-    // The guard's import arm (TCK-0017): a drifted, PRESENT ticket.md or
-    // spec.md is imported when the DB has not moved since generation —
+    // The guard's import arm (TCK-0017): a drifted, PRESENT ticket.md,
+    // spec.md or report.md is imported when the DB has not moved since generation —
     // the DB absorbs the edit here, before any rendering, so the renders
     // below land the canonical bytes in the same pass. questions.md never
     // imports (Q-034); deleted-with-recorded-hash files never resurrect;
@@ -1492,9 +1540,9 @@ fn regenerate_ticket_impl(
             states: states.clone(),
         };
         // TCK-0130: `ticket.md` and `history.log` import as ONE unit
-        // (either drifted → one decision over both); `spec.md` alone.
+        // (either drifted → one decision over both); each document alone.
         let mut unit_drift = false;
-        let mut spec_drift = false;
+        let mut document_drift: Vec<&'static str> = Vec::new();
         for name in MIRROR_FILES {
             if classify_mirror_file(resolved, &mirror, name)? != FileAudit::Drifted {
                 continue;
@@ -1504,13 +1552,18 @@ fn regenerate_ticket_impl(
             if !abs.exists() {
                 // Deleted externally while we still hold its hash — the
                 // named conflict case TCK-0018 owns (never resurrect).
+                // TCK-z7vr: while paused it is held like any other drift —
+                // a branch from before the ticket's report has no report.md,
+                // and that may be all that differs.
                 report.conflicts.push(ConflictRecord {
                     path: rel_path,
                     file_hash: import::recorded_hash(&mirror, name),
                     db_rev: ticket.revision.clone(),
-                    reason: "deleted while its generated hash is recorded — never resurrected; \
-                             --keep-db regenerates it"
-                        .to_string(),
+                    reason: hold_reason.clone().unwrap_or_else(|| {
+                        "deleted while its generated hash is recorded — never resurrected; \
+                         --keep-db regenerates it"
+                            .to_string()
+                    }),
                     duplicate: None,
                     regressed: None,
                 });
@@ -1552,7 +1605,7 @@ fn regenerate_ticket_impl(
                     });
                     blocked.push(name);
                 }
-                "spec.md" => spec_drift = true,
+                name if document_target(name).is_some() => document_drift.push(name),
                 _ => unit_drift = true,
             }
         }
@@ -1594,18 +1647,18 @@ fn regenerate_ticket_impl(
                 }
             }
         }
-        if spec_drift {
+        for name in document_drift {
             match import::import_drifted_file(
                 resolved,
                 &ticket,
                 &states,
                 &current_rel,
-                "spec.md",
+                name,
                 &base_revision,
                 hold_reason.as_deref(),
             )? {
                 import::ImportOutcome::Imported(note) => {
-                    imported_names.push("spec.md");
+                    imported_names.push(name);
                     report.imported.push(note);
                     ticket = resolved
                         .store
@@ -1616,13 +1669,13 @@ fn regenerate_ticket_impl(
                 }
                 import::ImportOutcome::Conflict(record) => {
                     report.conflicts.push(record);
-                    blocked.push("spec.md");
+                    blocked.push(name);
                 }
             }
         }
     }
 
-    // TCK-0131: the event logs replay AFTER ticket.md/spec.md (a comment
+    // TCK-0131: the event logs replay AFTER the documents (a comment
     // anchored to a pulled document then lands exactly) and BEFORE the
     // renders (questions.md must show replayed questions). Forced mode
     // (adoption) replays too — a fresh clone's discussion and assets arrive
@@ -1780,6 +1833,9 @@ fn regenerate_ticket_impl(
         files.push((HISTORY_LOG, render_history_log(&ticket)));
     }
     files.push(("spec.md", render_spec_md(&ticket)));
+    if report_expected(resolved, &ticket, &states, &rel_dir) {
+        files.push((REPORT_MD, render_report_md(&ticket)));
+    }
     files.push(("questions.md", render_questions_md(&ticket.id, &questions)));
     // TCK-0130: an empty history carries no log. One still on disk (and
     // not a blocked conflict) is ours to drop — clean bytes we generated
@@ -2105,6 +2161,9 @@ pub fn repair_missing_files(
             // TCK-0130: no log for an empty history (nothing is missing).
             HISTORY_LOG if !history_log_expected(&ticket) => continue,
             HISTORY_LOG => render_history_log(&ticket),
+            // TCK-z7vr: nor a report.md for an empty report.
+            REPORT_MD if ticket.report.is_empty() => continue,
+            REPORT_MD => render_report_md(&ticket),
             _ => render_questions_md(&ticket.id, &questions),
         };
         write_mirror_file(

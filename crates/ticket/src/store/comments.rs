@@ -78,10 +78,7 @@ impl Store {
         src_hint: Option<&str>,
         text: &str,
     ) -> Result<(Comment, bool), TicketError> {
-        let doc_name = match target {
-            ContentTarget::Desc => "description",
-            ContentTarget::Spec => "spec",
-        };
+        let doc_name = target.doc_name();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
@@ -110,7 +107,7 @@ impl Store {
                 self.actor().as_deref(),
                 Op::CommentAdd {
                     target: target.as_str().to_string(),
-                    rev: content_hash(target, &ticket).to_string(),
+                    rev: target.hash(&ticket).to_string(),
                     from: from.to_string(),
                     to: to.to_string(),
                     src: extracted,
@@ -420,14 +417,6 @@ fn map_comment(row: &Row<'_>) -> rusqlite::Result<Comment> {
         deleted_at: row.get("deleted_at")?,
         actor: row.get("actor")?,
     })
-}
-
-/// The document-hash column `target` names on `ticket` (what anchors pin).
-fn content_hash(target: ContentTarget, ticket: &crate::model::Ticket) -> &str {
-    match target {
-        ContentTarget::Desc => ticket.desc_hash.as_str(),
-        ContentTarget::Spec => ticket.spec_hash.as_str(),
-    }
 }
 
 /// Bump `tickets.modified_at` for one comment or question op — strictly

@@ -566,6 +566,16 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   );",
             post_fn: None,
         },
+        Migration {
+            // TCK-z7vr: the implementation report. Every existing ticket has
+            // an empty one, so the hash default is `doc_hash("")` (pinned by
+            // a test) and no stored revision moves (hashes.rs).
+            version: 27,
+            sql: "ALTER TABLE tickets ADD COLUMN report TEXT NOT NULL DEFAULT '';\n\
+                  ALTER TABLE tickets ADD COLUMN report_hash TEXT NOT NULL \
+                  DEFAULT 'e3b0c44298fc1c14';",
+            post_fn: None,
+        },
     ]
 }
 
@@ -1138,10 +1148,22 @@ mod tests {
         }
     }
 
+    /// v27: every existing ticket has the hash of its empty report, so the
+    /// migration moves no revision (an empty report is not in it).
+    #[test]
+    fn the_report_hash_default_is_the_hash_of_an_empty_report() {
+        let step = migrations()
+            .iter()
+            .find(|step| step.version == 27)
+            .expect("v27");
+        let default = format!("DEFAULT '{}'", crate::hashes::doc_hash(""));
+        assert!(step.sql.contains(&default), "{}", step.sql);
+    }
+
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 26);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 27);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

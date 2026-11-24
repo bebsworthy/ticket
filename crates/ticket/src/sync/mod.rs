@@ -8,7 +8,7 @@
 //!    writing a missing file cannot destroy a hand edit (SPEC §5.2.1);
 //!    conflicts are resolved only through [`resolve`];
 //! 3. **imports**: walks every ticket in scope; a hand-edited
-//!    `ticket.md`/`spec.md`/`history.log` (the log imports together with
+//!    `ticket.md`/`spec.md`/`report.md`/`history.log` (the log imports together with
 //!    `ticket.md`, TCK-0130) whose database side has not moved since
 //!    generation is imported through the normal mutation helpers (the
 //!    guard inside [`mirror::regenerate_ticket`] does the work — the same
@@ -217,7 +217,7 @@ pub fn sync_with(
 /// The READ-ONLY audit core (TCK-0020 `GET /api/sync`): classify the
 /// world exactly like [`sync_full`] would, but never import, adopt,
 /// repair, reindex or resolve anything — a GET has no side effects. A
-/// present drifted `ticket.md`/`spec.md` runs the SAME import decision
+/// present drifted importable file runs the SAME import decision
 /// the mutating pass would (through the shared read-only
 /// [`mirror::import::decide_drifted_file`]): a would-be conflict reports
 /// the exact record `ticket sync` reports on the same world, and a
@@ -283,7 +283,7 @@ fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Previe
         let verdicts = file_verdicts(entry);
         // The static set first — `questions.md` edits and
         // deleted-with-recorded-hash files, the same records the mutating
-        // pass's walk reports (a present drifted ticket.md/spec.md never
+        // pass's walk reports (a present drifted importable file never
         // comes out of it; the decision below owns those).
         conflicts.extend(mirror::import::static_conflicts(
             &resolved.root,
@@ -388,8 +388,15 @@ fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Previe
             }
             conflicts.extend(plan.conflicts);
         }
-        if present_drift(1) {
-            let rel_path = format!("{dir}/spec.md");
+        for (name, _) in mirror::DOCUMENT_FILES {
+            let drifted = MIRROR_FILES
+                .iter()
+                .position(|file| *file == name)
+                .is_some_and(present_drift);
+            if !drifted {
+                continue;
+            }
+            let rel_path = format!("{dir}/{name}");
             let bytes = std::fs::read(resolved.root.join(&rel_path)).map_err(|err| {
                 TicketError::new(
                     ErrorKind::Io,
@@ -398,18 +405,18 @@ fn preview_conflicts(resolved: &ResolvedProject, audit: &Audit) -> Result<Previe
             })?;
             // base_revision is the ticket's CURRENT revision: the audit is
             // a single-shot pass, so nothing can have moved since its start.
-            let prior = mirror::import::prior_generations(resolved, &entry.ticket, "spec.md")?;
+            let prior = mirror::import::prior_generations(resolved, &entry.ticket, name)?;
             match decide_drifted_file(
                 &entry.ticket,
                 &mirror.states,
                 dir,
-                "spec.md",
+                name,
                 &bytes,
                 &entry.ticket.revision,
                 &prior,
             )? {
                 DriftDecision::Conflict(record) => conflicts.push(record),
-                DriftDecision::ImportSpecMd(_) => {
+                DriftDecision::ImportDocument(..) => {
                     conflicts.push(not_imported_yet(rel_path, &bytes, &entry.ticket));
                     settled = false;
                 }
@@ -1244,7 +1251,7 @@ fn run_imports_and_adoptions(
                     && resolved.root.join(format!("{rel_dir}/{name}")).exists()
             })
             // TCK-0131/5yyv: pulled events replay through the same
-            // regeneration (after ticket.md/spec.md); a broken log reports
+            // regeneration (after the documents); a broken log reports
             // its conflict from there.
             || entry.logs.iter().any(LogState::needs_import);
         if importable_drift {
@@ -1599,10 +1606,10 @@ fn not_imported_yet(path: String, bytes: &[u8], ticket: &Ticket) -> ConflictReco
 }
 
 /// One ticket's per-file verdicts in [`MIRROR_FILES`] order, looked up by
-/// name (TCK-0130: `history.log` is listed only when the ticket has or
-/// had one — an unlisted file reads as `Missing`, which no import, static
+/// name (TCK-0130: `history.log`, and since TCK-z7vr `report.md`, is listed only
+/// when the ticket has or had one — an unlisted file reads as `Missing`, which no import, static
 /// conflict or repair path acts on).
-fn file_verdicts(entry: &TicketAudit) -> [FileAudit; 4] {
+fn file_verdicts(entry: &TicketAudit) -> [FileAudit; MIRROR_FILES.len()] {
     MIRROR_FILES.map(|name| {
         let suffix = format!("/{name}");
         entry
@@ -1683,6 +1690,10 @@ fn audit_one_ticket(
             if name == mirror::HISTORY_LOG && !mirror::history_log_expected(ticket) {
                 continue;
             }
+            // TCK-z7vr: nor has an empty report a file.
+            if name == mirror::REPORT_MD && ticket.report.is_empty() {
+                continue;
+            }
             files.push((format!("{rel_dir}/{name}"), FileAudit::Missing));
         }
         let logs = classify_logs([None, None], mirror, eids);
@@ -1709,11 +1720,10 @@ fn audit_one_ticket(
     }
     for name in MIRROR_FILES {
         let rel_path = format!("{rel_dir}/{name}");
-        let suffix = format!("/{name}");
         let recorded: Vec<&str> = mirror
             .states
             .iter()
-            .filter(|state| state.path.ends_with(&suffix))
+            .filter(|state| mirror::is_ticket_file(&state.path, name))
             .map(|state| state.hash.as_str())
             .collect();
         let verdict = match std::fs::read(root.join(&rel_path)) {
@@ -1723,7 +1733,9 @@ fn audit_one_ticket(
                     let matching: Vec<&crate::model::MirrorState> = mirror
                         .states
                         .iter()
-                        .filter(|state| state.path.ends_with(&suffix) && state.hash == hash)
+                        .filter(|state| {
+                            mirror::is_ticket_file(&state.path, name) && state.hash == hash
+                        })
                         .collect();
                     if !matching.is_empty()
                         && matching
@@ -1763,6 +1775,15 @@ fn audit_one_ticket(
                     // crash window of a first log write — never attention
                     // (writing an absent file cannot destroy a hand edit).
                     if !mirror::history_log_expected(ticket) {
+                        continue;
+                    }
+                    outdated = true;
+                    FileAudit::Missing
+                } else if recorded.is_empty() && name == mirror::REPORT_MD {
+                    // TCK-z7vr: the same for the report — no file without
+                    // one, and the catch-up writes the first file a crash
+                    // kept back.
+                    if ticket.report.is_empty() {
                         continue;
                     }
                     outdated = true;
@@ -2098,11 +2119,12 @@ mod tests {
                 FileAudit::Clean,
                 FileAudit::Drifted,
                 FileAudit::Clean,
+                FileAudit::Missing,
                 FileAudit::Missing
             ]
         );
         let bare = entry(&t[0], "missing", &[]);
-        assert_eq!(file_verdicts(&bare), [FileAudit::Missing; 4]);
+        assert_eq!(file_verdicts(&bare), [FileAudit::Missing; 5]);
         // Matched by `/<name>` suffix: a longer name ending the same way
         // does not count.
         let lookalike = entry(&t[0], "clean", &[("not-spec.md", FileAudit::Drifted)]);

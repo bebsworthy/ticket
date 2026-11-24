@@ -22,7 +22,7 @@
 //! a content mutation.
 //!
 //! **Hashes:** every content-or-metadata mutation recomputes
-//! `desc_hash`/`spec_hash`/`revision` via [`crate::hashes::recompute_hashes`]
+//! `desc_hash`/`spec_hash`/`report_hash`/`revision` via [`crate::hashes::recompute_hashes`]
 //! before persisting (TCK-0005) — the single write-path helper. Documents
 //! are stored canonicalized, so the database, the hash input, and the future
 //! mirror file hold the same bytes. Rows written before TCK-0005 (test data
@@ -104,6 +104,8 @@ pub struct AdoptTicket {
     pub card_rank: Option<String>,
     pub description: String,
     pub spec: String,
+    /// TCK-z7vr: `report.md`, empty when the directory has none.
+    pub report: String,
     /// TCK-0132: the file's `deleted:` stamp (validated canonical by the
     /// caller) — the row is adopted tombstoned, never resurrected.
     pub deleted_at: Option<String>,
@@ -370,20 +372,23 @@ pub struct ListedTicket {
     pub board_position: Option<i64>,
 }
 
-/// Which markdown body a content write targets (`desc`/`spec` commands,
-/// TCK-0006; the same namespace comment anchors use, SPEC §4.2).
+/// Which markdown body a content write targets (`desc`/`spec`/`report`
+/// commands, TCK-0006, TCK-z7vr). Comment anchors use the same namespace
+/// (SPEC §4.2), without `report` so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentTarget {
     Desc,
     Spec,
+    Report,
 }
 
 impl ContentTarget {
-    /// The command/JSON spelling (`desc` | `spec`).
+    /// The command/JSON spelling (`desc` | `spec` | `report`).
     pub fn as_str(self) -> &'static str {
         match self {
             ContentTarget::Desc => "desc",
             ContentTarget::Spec => "spec",
+            ContentTarget::Report => "report",
         }
     }
 
@@ -393,6 +398,7 @@ impl ContentTarget {
         match raw {
             "desc" => Some(ContentTarget::Desc),
             "spec" => Some(ContentTarget::Spec),
+            "report" => Some(ContentTarget::Report),
             _ => None,
         }
     }
@@ -402,6 +408,24 @@ impl ContentTarget {
         match self {
             ContentTarget::Desc => &ticket.description,
             ContentTarget::Spec => &ticket.spec,
+            ContentTarget::Report => &ticket.report,
+        }
+    }
+
+    /// The stored hash of that document.
+    pub fn hash(self, ticket: &Ticket) -> &str {
+        match self {
+            ContentTarget::Desc => &ticket.desc_hash,
+            ContentTarget::Spec => &ticket.spec_hash,
+            ContentTarget::Report => &ticket.report_hash,
+        }
+    }
+
+    /// What messages call the document (`desc` is the `description`).
+    pub fn doc_name(self) -> &'static str {
+        match self {
+            ContentTarget::Desc => "description",
+            other => other.as_str(),
         }
     }
 }
@@ -824,16 +848,15 @@ impl Store {
         expect_revision: Option<&str>,
         edit: impl FnOnce(&str) -> Result<String, TicketError>,
     ) -> Result<ContentWrite, TicketError> {
-        let update_sql = match target {
-            ContentTarget::Desc => {
-                "UPDATE tickets SET description = ?1, modified_at = ?2, \
-                 desc_hash = ?3, spec_hash = ?4, revision = ?5 WHERE id = ?6"
-            }
-            ContentTarget::Spec => {
-                "UPDATE tickets SET spec = ?1, modified_at = ?2, \
-                 desc_hash = ?3, spec_hash = ?4, revision = ?5 WHERE id = ?6"
-            }
+        let column = match target {
+            ContentTarget::Desc => "description",
+            ContentTarget::Spec => "spec",
+            ContentTarget::Report => "report",
         };
+        let update_sql = format!(
+            "UPDATE tickets SET {column} = ?1, modified_at = ?2, desc_hash = ?3, spec_hash = ?4, \
+             report_hash = ?5, revision = ?6 WHERE id = ?7"
+        );
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let result = (|| {
@@ -859,16 +882,18 @@ impl Store {
             match target {
                 ContentTarget::Desc => next.description = canonical,
                 ContentTarget::Spec => next.spec = canonical,
+                ContentTarget::Report => next.report = canonical,
             }
             next.modified_at = monotonic_after(&old.modified_at, &now_utc());
             recompute_hashes(&mut next);
             conn.execute(
-                update_sql,
+                &update_sql,
                 params![
                     target.document(&next),
                     next.modified_at,
                     next.desc_hash,
                     next.spec_hash,
+                    next.report_hash,
                     next.revision,
                     id
                 ],
@@ -882,7 +907,7 @@ impl Store {
                 &old_doc,
                 target.document(&next),
             )?;
-            // TCK-0016: the ONE content write path reindexes — `desc`/`spec`
+            // TCK-0016: the ONE content write path reindexes — `desc`/`spec`/`report`
             // set/append/patch (and `edit`, which routes through here) stay
             // searchable. The canonical no-op above returns before this.
             super::fts::reindex_ticket_in_tx(conn, id)?;
@@ -1113,8 +1138,8 @@ impl Store {
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, \
-             description, spec, deleted_at, \
+             modified_at, closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, report_hash, revision, \
+             description, spec, report, deleted_at, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
         let mut sql = format!("SELECT {TICKET_COLUMNS} FROM tickets");
@@ -1151,8 +1176,8 @@ impl Store {
     ) -> Result<Vec<ListedTicket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, \
-             description, spec, deleted_at, \
+             modified_at, closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, report_hash, revision, \
+             description, spec, report, deleted_at, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
         // TCK-0122 two-phase shape: the `page` CTE picks the window's ids
@@ -1551,20 +1576,23 @@ fn create_ticket_tx(
         }],
         desc_hash: String::new(),
         spec_hash: String::new(),
+        report_hash: String::new(),
         revision: String::new(),
         assignee: None,
         claimed_at: None,
         lease: None,
         description: String::new(),
         spec: String::new(),
+        report: String::new(),
         deleted_at: None,
     };
     recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
          modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, \
-         revision, description, spec, deleted_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, ?15, ?10, ?11, ?12, ?13, ?14, NULL)",
+         revision, description, spec, report, report_hash, deleted_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, ?15, ?10, ?11, ?12, ?13, ?14, ?16, \
+         ?17, NULL)",
         params![
             draft.id,
             draft.num,
@@ -1580,7 +1608,9 @@ fn create_ticket_tx(
             draft.revision,
             draft.description,
             draft.spec,
-            encode_status_history(&draft.status_history)
+            encode_status_history(&draft.status_history),
+            draft.report,
+            draft.report_hash
         ],
     )?;
     // TCK-0016: the new ticket's title enters the search index in this same
@@ -1655,20 +1685,22 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         status_history: input.status_history,
         desc_hash: String::new(),
         spec_hash: String::new(),
+        report_hash: String::new(),
         revision: String::new(),
         lease: None,
         assignee: input.assignee,
         description: input.description,
         spec: input.spec,
+        report: input.report,
         deleted_at: input.deleted_at,
     };
     recompute_hashes(&mut draft);
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
          modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, \
-         revision, description, spec, deleted_at, assignee, claimed_at) \
+         revision, description, spec, deleted_at, assignee, claimed_at, report, report_hash) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?17, ?12, ?13, ?14, ?15, ?16, ?18, \
-         ?19, ?20)",
+         ?19, ?20, ?21, ?22)",
         params![
             draft.id,
             draft.num,
@@ -1689,7 +1721,9 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             encode_status_history(&draft.status_history),
             draft.deleted_at,
             draft.assignee,
-            draft.claimed_at
+            draft.claimed_at,
+            draft.report,
+            draft.report_hash
         ],
     )?;
     // TCK-0016: adopted tickets are searchable immediately — the index row
@@ -1987,9 +2021,9 @@ fn update_ticket_tx(
         "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, card_rank = ?5, \
          modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10, \
          status_changed_at = ?12, status_history = ?13, assignee = ?14, claimed_at = ?15, \
-         lease_ttl = ?16, lease_expires_at = ?17 WHERE id = ?11{}",
+         lease_ttl = ?16, lease_expires_at = ?17, report_hash = ?18 WHERE id = ?11{}",
         if guard.is_some() {
-            " AND assignee IS ?18"
+            " AND assignee IS ?19"
         } else {
             ""
         }
@@ -2015,6 +2049,7 @@ fn update_ticket_tx(
             .as_ref()
             .map(|lease| lease.expires_at.clone())
             .into(),
+        next.report_hash.clone().into(),
     ];
     if let Some(expected) = guard {
         values.push(expected.clone().into());
@@ -2041,7 +2076,7 @@ fn update_ticket_tx(
 pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, card_rank, created_at, modified_at, \
-         closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, description, spec, \
+         closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, report_hash, revision, description, spec, report, \
          deleted_at, (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) \
          AS was FROM tickets WHERE id = ?1",
         params![id],

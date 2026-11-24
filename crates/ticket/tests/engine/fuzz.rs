@@ -410,11 +410,13 @@ fn gen_ticket(rng: &mut Rng, vocab: &[&str]) -> GenTicket {
         status_history: gen_history(rng, vocab),
         desc_hash: "0123456789abcdef".to_string(),
         spec_hash: "fedcba9876543210".to_string(),
+        report_hash: ticket::hashes::doc_hash(""),
         revision: "0123456789abcdef".to_string(),
         claimed_at: None,
         lease: None,
         description: gen_description(rng),
         spec: String::new(),
+        report: String::new(),
         deleted_at: rng.chance(5).then(|| gen_ts(rng)),
         assignee: rng.chance(2).then(|| gen_actor(rng, vocab)),
     };
@@ -464,9 +466,11 @@ fn seed_ticket(index: u64) -> Vec<u8> {
         status_history: Vec::new(),
         desc_hash: "0123456789abcdef".to_string(),
         spec_hash: "fedcba9876543210".to_string(),
+        report_hash: ticket::hashes::doc_hash(""),
         revision: "0123456789abcdef".to_string(),
         description: format!("Seed description {index}.\nSecond line.\n"),
         spec: String::new(),
+        report: String::new(),
         deleted_at: None,
         assignee: None,
         claimed_at: None,
@@ -866,9 +870,11 @@ fn ticket_md_round_trip_regressions() {
         status_history: Vec::new(),
         desc_hash: String::new(),
         spec_hash: String::new(),
+        report_hash: ticket::hashes::doc_hash(""),
         revision: String::new(),
         description: String::new(),
         spec: String::new(),
+        report: String::new(),
         deleted_at: None,
         assignee: None,
         claimed_at: None,
@@ -1107,7 +1113,7 @@ fn merge_driver_properties() {
     }
 }
 
-/// `parse_spec_md`: UTF-8 or the offset-naming `Invalid` error, always;
+/// `parse_document_md`: UTF-8 or the offset-naming `Invalid` error, always;
 /// an accepted spec is canonical (a fixed point of the canonicalization).
 #[test]
 fn spec_md_offset_errors() {
@@ -1115,7 +1121,7 @@ fn spec_md_offset_errors() {
     let vocab = text_tokens();
     for index in 0..iterations() {
         let bytes = md_input(&mut rng, index, &vocab);
-        match ticket::mirror::import::parse_spec_md(&bytes) {
+        match ticket::mirror::import::parse_document_md(&bytes, "spec.md") {
             Ok(spec) => assert_eq!(
                 canonicalize_document(&spec),
                 spec,

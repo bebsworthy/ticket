@@ -109,6 +109,8 @@ pub struct Ticket {
     pub desc_hash: String,
     /// Content hash of `spec` ([`crate::hashes::doc_hash`]).
     pub spec_hash: String,
+    /// Content hash of `report` ([`crate::hashes::doc_hash`], TCK-z7vr).
+    pub report_hash: String,
     /// Composite revision hash ([`crate::hashes::revision`], TCK-0005).
     pub revision: String,
     /// Who holds the ticket (TCK-0137): set by `claim` (with `doing`, in
@@ -127,6 +129,10 @@ pub struct Ticket {
     pub lease: Option<Lease>,
     pub description: String,
     pub spec: String,
+    /// The implementation report (TCK-z7vr): what came out and which
+    /// decisions were made on the way. Revision-covered only when non-empty
+    /// (a ticket without one keeps its revision).
+    pub report: String,
     /// Soft-delete tombstone.
     pub deleted_at: Option<String>,
 }

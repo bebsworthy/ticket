@@ -103,7 +103,11 @@ fn set_then_get_round_trips_tricky_content_byte_exactly() {
         ("unicode", unicode.to_string()),
         ("very long line", long_line),
     ];
-    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+    for target in [
+        ContentTarget::Desc,
+        ContentTarget::Spec,
+        ContentTarget::Report,
+    ] {
         for (name, raw) in &cases {
             let (sb, mut resolved) = with_ticket("Round trip");
             let expected = canonicalize_document(raw);
@@ -117,6 +121,7 @@ fn set_then_get_round_trips_tricky_content_byte_exactly() {
             let hash = match target {
                 ContentTarget::Desc => &row.desc_hash,
                 ContentTarget::Spec => &row.spec_hash,
+                ContentTarget::Report => &row.report_hash,
             };
             assert_eq!(hash, &doc_hash(&expected), "{name} via {target:?}");
             assert_eq!(row.revision, revision(&row));
@@ -166,7 +171,11 @@ fn get_json_envelope_is_target_hash_content() {
 #[test]
 fn set_rejects_empty_stdin_with_an_allow_empty_hint() {
     let (_sb, mut resolved) = with_ticket("Guarded");
-    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+    for target in [
+        ContentTarget::Desc,
+        ContentTarget::Spec,
+        ContentTarget::Report,
+    ] {
         for op in [ContentOp::Set, ContentOp::Append] {
             let err = content(&mut resolved, target, op, bytes(""), false).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Invalid, "{op:?}");
@@ -415,9 +424,11 @@ fn content_summary_format_is_pinned_by_the_spec_example() {
             status_history: Vec::new(),
             desc_hash: "0000000000000000".to_string(),
             spec_hash: spec_hash.to_string(),
+            report_hash: ticket::hashes::doc_hash(""),
             revision: revision.to_string(),
             description: String::new(),
             spec,
+            report: String::new(),
             deleted_at: None,
             assignee: None,
             claimed_at: None,
@@ -466,9 +477,11 @@ fn content_summary_with_comments_extends_the_frozen_line() {
             status_history: Vec::new(),
             desc_hash: "0000000000000000".to_string(),
             spec_hash: spec_hash.to_string(),
+            report_hash: ticket::hashes::doc_hash(""),
             revision: revision.to_string(),
             description: String::new(),
             spec,
+            report: String::new(),
             deleted_at: None,
             assignee: None,
             claimed_at: None,
@@ -577,15 +590,20 @@ fn patch(
     content(resolved, target, ContentOp::Patch, bytes(input), false)
 }
 
-/// Both documents go through the pipeline of `set`: hashes, revision, the
-/// summary line; the other document keeps its bytes.
+/// Every document goes through the pipeline of `set`: hashes, revision, the
+/// summary line; the other documents keep their bytes.
 #[test]
-fn patch_writes_like_set_on_either_document() {
-    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+fn patch_writes_like_set_on_every_document() {
+    for target in [
+        ContentTarget::Desc,
+        ContentTarget::Spec,
+        ContentTarget::Report,
+    ] {
         let (_sb, mut resolved) = with_ticket("Patched");
         for (other, raw) in [
             (ContentTarget::Desc, "# Desc\n\nsame line\n"),
             (ContentTarget::Spec, "# Spec\n\nsame line\n"),
+            (ContentTarget::Report, "# Report\n\nsame line\n"),
         ] {
             content(&mut resolved, other, ContentOp::Set, bytes(raw), false).unwrap();
         }
@@ -603,11 +621,15 @@ fn patch_writes_like_set_on_either_document() {
                 .document(&before)
                 .replace("same line", "new line\nmore")
         );
-        let untouched = match target {
-            ContentTarget::Desc => ContentTarget::Spec,
-            ContentTarget::Spec => ContentTarget::Desc,
-        };
-        assert_eq!(untouched.document(&after), untouched.document(&before));
+        for other in [
+            ContentTarget::Desc,
+            ContentTarget::Spec,
+            ContentTarget::Report,
+        ] {
+            if other != target {
+                assert_eq!(other.document(&after), other.document(&before));
+            }
+        }
         assert_eq!(after.revision, revision(&after));
         assert_ne!(after.revision, before.revision);
         assert_eq!(out.data["op"], "patch");

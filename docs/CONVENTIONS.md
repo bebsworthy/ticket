@@ -211,6 +211,9 @@ discover a new gotcha, add it here under its area.
   (`git_state::pulled_since`, from the reflog).
 - FTS correctness rides the store helpers; `sync --reindex` repairs a
   stale index.
+- A `mirror_state` path that ends in a mirror file's name may be an asset
+  of that name (`…/assets/report.md`): match rows with
+  `mirror::is_ticket_file`, never `ends_with` (TCK-z7vr).
 - `mirror_state` prefix queries lead with a primary-key range
   (`path >= ?1 AND path < ?2`, `prefix_upper_bound`) and keep `substr` as
   the exactness check. `substr` alone scans the table, `LIKE` mis-matches

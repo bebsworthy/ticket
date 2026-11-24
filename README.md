@@ -85,6 +85,7 @@ Always fresh; sync stays slow.
 EOF
 ticket task PRJ-k3v9 question list --status answered   # the human answered in the UI
 ticket task PRJ-k3v9 question resolve q-7k2m9xq        # acted on it — loop closed
+ticket task PRJ-k3v9 report template  # the report's sections: result, decisions, left out, checked
 ticket task PRJ-k3v9 move done
 ```
 
@@ -129,6 +130,7 @@ directory per ticket:
 docs/tasks/PRJ-k3v9-Ship_the_emitter/
   ticket.md          frontmatter (fields, links, rank) + description — hand-editable
   spec.md            the spec — hand-editable
+  report.md          the implementation report, once written — hand-editable
   history.log        status history (merge=union)
   discussion.jsonl   comment + question event log (merge=union)
   assets.jsonl       asset event log: ids, names, captions, versions (merge=union)

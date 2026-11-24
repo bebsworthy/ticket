@@ -395,6 +395,7 @@ fn import_note<O: LogOp>(rel_dir: &str, field: String) -> ImportNote {
         fields: vec![field],
         desc_lines: None,
         spec_lines: None,
+        report_lines: None,
         reanchored: 0,
         reanchor_fuzzy: 0,
         reanchor_drifted: 0,

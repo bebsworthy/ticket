@@ -42,10 +42,11 @@
 /// TCK-s19b (the status-note index over `discussion_events`, whose v3 lines
 /// an older binary cannot read); `25` since TCK-6whs (`tickets.claimed_at`,
 /// `lease_ttl`, `lease_expires_at` — the claim leases); `26` since TCK-sscm
-/// (`change_marks`, what a reader of `ticket changes` last saw);
+/// (`change_marks`, what a reader of `ticket changes` last saw); `27` since
+/// TCK-z7vr (`tickets.report`, `report_hash`, the implementation report);
 /// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 26;
+pub const STORAGE_SCHEMA_VERSION: u32 = 27;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

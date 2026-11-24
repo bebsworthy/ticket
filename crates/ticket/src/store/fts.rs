@@ -25,7 +25,7 @@
 //! - CJK: unicode61 treats a consecutive CJK run as ONE token (contrary to
 //!   the spec's "per-char" assumption — logged); matching part of a run
 //!   needs the prefix form (`中文*`). Documented in `ticket search --help`.
-//! - Chunking (spec): description/spec split on blank lines into paragraphs,
+//! - Chunking (spec): description/spec/report split on blank lines into paragraphs,
 //!   hard-split at ~2 KB; title is one row; each visible comment is one row
 //!   (open or closed — both render); each question is one row whose body is
 //!   the question text, then (TCK-97av) its context and each option's text
@@ -62,6 +62,7 @@ pub(crate) const SCHEMA_V2_DDL: &str =
 pub const SOURCE_TITLE: &str = "title";
 pub const SOURCE_DESC: &str = "desc";
 pub const SOURCE_SPEC: &str = "spec";
+pub const SOURCE_REPORT: &str = "report";
 pub const SOURCE_COMMENT: &str = "comment";
 pub const SOURCE_QUESTION: &str = "question";
 /// TCK-0086: one row per live asset — filename plus caption (searching
@@ -69,7 +70,7 @@ pub const SOURCE_QUESTION: &str = "question";
 /// caption exists, the bare filename otherwise.
 pub const SOURCE_ASSET: &str = "asset";
 
-/// Hard ceiling for one description/spec chunk (~2 KB, char-boundary safe).
+/// Hard ceiling for one description/spec/report chunk (~2 KB, char-boundary safe).
 const CHUNK_MAX_BYTES: usize = 2048;
 
 /// One search hit: a single matching `fts` row with its snippet and its
@@ -91,7 +92,7 @@ pub struct FtsRow {
     pub body: String,
 }
 
-/// Split a description/spec document into index chunks (spec): blank-line
+/// Split a description/spec/report document into index chunks (spec): blank-line
 /// paragraphs, each trimmed; paragraphs longer than [`CHUNK_MAX_BYTES`]
 /// bytes are hard-split at char boundaries. Deterministic — reindexing the
 /// same document always produces byte-identical chunks (the
@@ -123,16 +124,27 @@ pub fn chunk_body(doc: &str) -> Vec<String> {
 }
 
 /// The index rows for one ticket's current renderable content, in a fixed
-/// order (title, desc chunks, spec chunks, comments, questions, assets in
+/// order (title, desc chunks, spec chunks, report chunks, comments, questions, assets in
 /// creation order) — deterministic output keeps rebuild ≡ incremental.
 fn rows_for_ticket(
     conn: &Connection,
     ticket: &IndexedDoc,
 ) -> Result<Vec<(&'static str, String)>, TicketError> {
-    rows_at(conn, ticket, false)
+    rows_at(conn, ticket, Level::Current)
 }
 
-/// [`rows_for_ticket`]; `v2` = the frozen v2 backfill, which runs on a
+/// The schema an index write runs at. The two migration hooks read only the
+/// columns that exist at theirs; every other caller is at [`Level::Current`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    /// The v2 backfill.
+    V2,
+    /// The v19 hook.
+    V19,
+    Current,
+}
+
+/// [`rows_for_ticket`]; at [`Level::V2`] the frozen v2 backfill runs on a
 /// schema-1 database: no creation-order columns yet (v13) and no `assets`
 /// table (v6), so it orders the discussion rows by id and has no asset rows
 /// to index. The rows are the same set either way (TCK-zx2w: the prefix
@@ -140,7 +152,7 @@ fn rows_for_ticket(
 fn rows_at(
     conn: &Connection,
     ticket: &IndexedDoc,
-    v2: bool,
+    level: Level,
 ) -> Result<Vec<(&'static str, String)>, TicketError> {
     let mut rows = vec![(SOURCE_TITLE, ticket.title.clone())];
     for body in chunk_body(&ticket.description) {
@@ -149,7 +161,10 @@ fn rows_at(
     for body in chunk_body(&ticket.spec) {
         rows.push((SOURCE_SPEC, body));
     }
-    let mut stmt = conn.prepare(if v2 {
+    for body in chunk_body(&ticket.report) {
+        rows.push((SOURCE_REPORT, body));
+    }
+    let mut stmt = conn.prepare(if level == Level::V2 {
         "SELECT text FROM comments WHERE ticket = ?1 AND deleted_at IS NULL ORDER BY id"
     } else {
         "SELECT text FROM comments WHERE ticket = ?1 AND deleted_at IS NULL \
@@ -161,7 +176,7 @@ fn rows_at(
     for body in comments {
         rows.push((SOURCE_COMMENT, body));
     }
-    if v2 {
+    if level == Level::V2 {
         let mut stmt = conn.prepare(
             "SELECT question, answer_text FROM questions WHERE ticket = ?1 ORDER BY date, id",
         )?;
@@ -257,9 +272,9 @@ fn question_bodies(conn: &Connection, ticket: &str) -> Result<Vec<String>, Ticke
 
 /// The v19 post-migration hook (TCK-97av): re-index every live ticket with
 /// at least one question option, whose question row now carries the
-/// option texts. Runs at schema 19 through the current [`rows_at`]; a later
-/// migration that makes `rows_at` read a newer column must keep this hook
-/// valid at level 19 (the prefix matrix catches it).
+/// option texts. Runs at schema 19 ([`Level::V19`]); a later migration that
+/// makes the indexing read a newer column must keep this hook valid at
+/// level 19 (the prefix matrix catches it).
 pub(crate) fn reindex_option_texts_v19(conn: &Connection) -> Result<(), TicketError> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT q.ticket FROM questions q JOIN suggestions s ON s.question = q.id \
@@ -269,7 +284,7 @@ pub(crate) fn reindex_option_texts_v19(conn: &Connection) -> Result<(), TicketEr
         .query_map((), |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for id in &ids {
-        reindex_in_tx(conn, id, true)?;
+        reindex_in_tx(conn, id, Level::V19)?;
     }
     Ok(())
 }
@@ -279,26 +294,26 @@ pub(crate) fn reindex_option_texts_v19(conn: &Connection) -> Result<(), TicketEr
 /// missing id — defensive) ends with no rows. Must run inside the write's
 /// own transaction; every searchable-text write path calls this.
 pub(super) fn reindex_ticket_in_tx(conn: &Connection, id: &str) -> Result<(), TicketError> {
-    reindex_in_tx(conn, id, true)
+    reindex_in_tx(conn, id, Level::Current)
 }
 
-/// [`reindex_ticket_in_tx`]; `mapped` = schema 18+ (`fts_rows` exists).
-/// Only the frozen v2 backfill passes `false` (it runs before the map
-/// table exists; migration 18 backfills the map from its rows).
-fn reindex_in_tx(conn: &Connection, id: &str, mapped: bool) -> Result<(), TicketError> {
+/// [`reindex_ticket_in_tx`] at `level`. The frozen v2 backfill runs before
+/// `fts_rows` exists; migration 18 backfills the map from its rows.
+fn reindex_in_tx(conn: &Connection, id: &str, level: Level) -> Result<(), TicketError> {
+    let mapped = level != Level::V2;
     if mapped {
         remove_ticket_rows_in_tx(conn, id)?;
     } else {
         conn.execute("DELETE FROM fts WHERE ticket_id = ?1", params![id])?;
     }
-    let ticket = match doc_in_tx(conn, id)? {
+    let ticket = match doc_in_tx(conn, id, level)? {
         Some(ticket) => ticket,
         None => return Ok(()),
     };
     if ticket.deleted {
         return Ok(());
     }
-    for (source, body) in rows_at(conn, &ticket, !mapped)? {
+    for (source, body) in rows_at(conn, &ticket, level)? {
         conn.execute(
             "INSERT INTO fts (ticket_id, source, body) VALUES (?1, ?2, ?3)",
             params![id, source, body],
@@ -346,7 +361,7 @@ pub(crate) fn backfill_v2(conn: &Connection) -> Result<(), TicketError> {
         .query_map((), |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for id in &ids {
-        reindex_in_tx(conn, id, false)?;
+        reindex_in_tx(conn, id, Level::V2)?;
     }
     Ok(())
 }
@@ -357,6 +372,8 @@ struct IndexedDoc {
     title: String,
     description: String,
     spec: String,
+    /// Empty below [`Level::Current`]: the column is newer than the hooks.
+    report: String,
     deleted: bool,
 }
 
@@ -366,10 +383,15 @@ struct IndexedDoc {
 /// so a whole-row SELECT here would break the moment a later migration
 /// adds a column (TCK-0041's `priority` did exactly that). This projection
 /// is the stable indexing contract — id, title, description, spec,
-/// deleted_at — and new columns can't break it.
-fn doc_in_tx(conn: &Connection, id: &str) -> Result<Option<IndexedDoc>, TicketError> {
+/// deleted_at, and at [`Level::Current`] the report — and new columns can't
+/// break it.
+fn doc_in_tx(conn: &Connection, id: &str, level: Level) -> Result<Option<IndexedDoc>, TicketError> {
     match conn.query_row(
-        "SELECT id, title, description, spec, deleted_at FROM tickets WHERE id = ?1",
+        if level == Level::Current {
+            "SELECT id, title, description, spec, deleted_at, report FROM tickets WHERE id = ?1"
+        } else {
+            "SELECT id, title, description, spec, deleted_at, '' FROM tickets WHERE id = ?1"
+        },
         params![id],
         |row| {
             Ok(IndexedDoc {
@@ -378,6 +400,7 @@ fn doc_in_tx(conn: &Connection, id: &str) -> Result<Option<IndexedDoc>, TicketEr
                 description: row.get(2)?,
                 spec: row.get(3)?,
                 deleted: row.get::<_, Option<String>>(4)?.is_some(),
+                report: row.get(5)?,
             })
         },
     ) {
@@ -433,7 +456,7 @@ pub(super) fn consistency(conn: &Connection) -> Result<FtsConsistency, TicketErr
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut expected = Vec::new();
     for id in &ids {
-        if let Some(doc) = doc_in_tx(conn, id)? {
+        if let Some(doc) = doc_in_tx(conn, id, Level::Current)? {
             for (source, body) in rows_for_ticket(conn, &doc)? {
                 expected.push(FtsRow {
                     ticket_id: doc.id.clone(),

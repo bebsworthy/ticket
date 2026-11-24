@@ -39,9 +39,11 @@ fn base_ticket() -> Ticket {
         status_history: Vec::new(),
         desc_hash: "d0c0000000000001".to_string(),
         spec_hash: "5pec000000000002".to_string(),
+        report_hash: ticket::hashes::doc_hash(""),
         revision: "rev10000000000003".to_string(),
         description: String::new(),
         spec: String::new(),
+        report: String::new(),
         deleted_at: None,
         assignee: None,
         claimed_at: None,
@@ -296,6 +298,46 @@ fn revision_ignores_unrevised_fields() {
     }
 }
 
+/// TCK-z7vr: the report's hash enters the revision only when there is a
+/// report, after the assignee and behind its own separator — no ticket
+/// without one moves, and no assignee reads as a report.
+#[test]
+fn the_report_hash_is_appended_only_when_there_is_a_report() {
+    use ticket::hashes::{doc_hash, recompute_hashes, revision};
+    let mut plain = base_ticket();
+    recompute_hashes(&mut plain);
+    assert_eq!(plain.report_hash, doc_hash(""));
+    let mut other_hash = plain.clone();
+    other_hash.report_hash = "not the hash of nothing".to_string();
+    assert_eq!(revision(&other_hash), plain.revision, "empty: not in it");
+
+    let mut reported = plain.clone();
+    reported.report = "\u{feff}Done.\r\n\r\n".to_string();
+    recompute_hashes(&mut reported);
+    assert_eq!(reported.report, "Done.\n", "stored canonical");
+    assert_eq!(reported.report_hash, doc_hash("Done.\n"));
+    assert_ne!(reported.revision, plain.revision);
+    let mut reworded = reported.clone();
+    reworded.report = "Done, mostly.\n".to_string();
+    recompute_hashes(&mut reworded);
+    assert_ne!(reworded.revision, reported.revision);
+
+    // An assignee spelled like the hash is another revision, and the two
+    // together are a third.
+    let mut assigned = plain.clone();
+    assigned.assignee = Some(reported.report_hash.clone());
+    assert_ne!(revision(&assigned), reported.revision);
+    let mut both = reported.clone();
+    both.assignee = assigned.assignee.clone();
+    assert_ne!(revision(&both), revision(&assigned));
+    assert_ne!(revision(&both), reported.revision);
+
+    // Cleared, the ticket is back at the revision it had before.
+    reported.report = String::new();
+    recompute_hashes(&mut reported);
+    assert_eq!(reported.revision, plain.revision);
+}
+
 /// Property: 10k distinct tickets (varying title and id, plus assorted
 /// metadata) → 10k distinct revisions.
 #[test]
@@ -318,9 +360,11 @@ fn ten_thousand_distinct_tickets_yield_distinct_revisions() {
             status_history: Vec::new(),
             desc_hash: String::new(),
             spec_hash: String::new(),
+            report_hash: ticket::hashes::doc_hash(""),
             revision: String::new(),
             description: format!("body {i}\r\n"),
             spec: String::new(),
+            report: String::new(),
             deleted_at: None,
             assignee: None,
             claimed_at: None,
@@ -614,4 +658,21 @@ fn assignee_is_appended_only_when_set_and_actor_tokens_extend_history() {
         revision(&stamped),
         independent(&ticket, "todo@2026-08-24T11:00:00Z@Ada%20L", "")
     );
+    // TCK-z7vr: the report's hash, last and behind a separator of its own.
+    for (assignee, tail) in [
+        (None, "\u{1e}4e90472000000000"),
+        (
+            Some("alice".to_string()),
+            "\u{1f}alice\u{1e}4e90472000000000",
+        ),
+    ] {
+        let mut reported = ticket.clone();
+        reported.assignee = assignee;
+        reported.report = "Done.\n".to_string();
+        reported.report_hash = "4e90472000000000".to_string();
+        assert_eq!(
+            revision(&reported),
+            independent(&ticket, "todo@2026-08-24T11:00:00Z", tail)
+        );
+    }
 }

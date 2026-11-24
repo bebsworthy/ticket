@@ -28,7 +28,8 @@
 //!   16 hex.
 //! - `## Spec summary` body: `<N> lines · hash <8 hex>` (line count of the
 //!   canonical spec, 8-char prefix of `spec_hash`); the full body travels
-//!   via `ticket task <ID> spec get`.
+//!   via `ticket task <ID> spec get`. `## Report summary` (TCK-z7vr) is the
+//!   same line for the report, rendered ONLY when there is one.
 //! - `## Comments on description` / `## Comments on spec` sections (TCK-0013,
 //!   SPEC §4.2) render ONLY when the ticket has comments on that target
 //!   (comment-free tickets keep the exact pre-TCK-0013 bytes). Open comments
@@ -269,7 +270,12 @@ use crate::store::{
 /// changes-no-mark.md.
 /// TCK-0acv **adds `desc|spec patch`** (help-tree.txt). No render changes;
 /// MD_FMT_VERSION moves to `29` with the re-pinned golden.
-pub const MD_FMT_VERSION: u32 = 29;
+/// TCK-z7vr **adds `report`** (`get|set|append|patch|template`; help-tree.txt),
+/// the `## Report summary` section after the spec summary and the mirror file
+/// report.md. A ticket without a report renders the exact earlier bytes;
+/// MD_FMT_VERSION moves to `30` with the re-pinned golden and the new
+/// show-report.md, report-template.md and mirror/report.md.
+pub const MD_FMT_VERSION: u32 = 30;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -314,7 +320,8 @@ pub const LIST_DEFAULT_LIMIT: usize = 50;
 
 /// `task show` / every ticket-mutation render (SPEC §6 sketch, frozen
 /// order): header · meta · relations · counts+revision · `## Description`
-/// (raw markdown) · `## Spec summary` (line count + hash) · `## Assets`
+/// (raw markdown) · `## Spec summary` (line count + hash) ·
+/// `## Report summary` (TCK-z7vr, only when there is a report) · `## Assets`
 /// (TCK-0086, only when the ticket has live assets — the additive-section
 /// convention) · `## Comments on description` · `## Comments on spec`
 /// (TCK-0013: each comment section only when `comments` carries one for
@@ -433,6 +440,13 @@ pub fn ticket_show(
         ),
     ]
     .to_vec();
+    if !ticket.report.is_empty() {
+        blocks.push(format!(
+            "## Report summary\n\n{} lines · hash {}",
+            canonical_line_count(&ticket.report),
+            prefix(&ticket.report_hash, 8)
+        ));
+    }
     if !assets.is_empty() {
         blocks.push(assets_section(assets));
     }
@@ -538,7 +552,7 @@ pub fn comments_section(
     comments: &[Comment],
     ticket: &Ticket,
 ) -> Option<String> {
-    let doc_name = target_doc_name(target);
+    let doc_name = target.doc_name();
     let on_target = |comment: &Comment| comment.target == target.as_str();
     let open: Vec<&Comment> = comments
         .iter()
@@ -954,15 +968,6 @@ fn indent_continuation(text: &str) -> String {
         .join("\n")
 }
 
-/// The document name a comment target renders as in headings/summaries
-/// (`desc` → `description`; `spec` stays `spec` — this ticket's spec).
-pub fn target_doc_name(target: ContentTarget) -> &'static str {
-    match target {
-        ContentTarget::Desc => "description",
-        ContentTarget::Spec => "spec",
-    }
-}
-
 /// The `ticket search` output (TCK-0016 spec's sketch, frozen):
 ///
 /// ```text
@@ -1175,27 +1180,13 @@ pub fn content_summary(
     new: &Ticket,
     reanchor: &ReanchorReport,
 ) -> String {
-    let (old_doc, new_doc, old_hash, new_hash) = match target {
-        ContentTarget::Desc => (
-            old.description.as_str(),
-            new.description.as_str(),
-            old.desc_hash.as_str(),
-            new.desc_hash.as_str(),
-        ),
-        ContentTarget::Spec => (
-            old.spec.as_str(),
-            new.spec.as_str(),
-            old.spec_hash.as_str(),
-            new.spec_hash.as_str(),
-        ),
-    };
     let mut line = format!(
         "{}: {} → {} lines · hash {}→{} · rev {}→{}",
         target.as_str(),
-        canonical_line_count(old_doc),
-        canonical_line_count(new_doc),
-        prefix(old_hash, 4),
-        prefix(new_hash, 4),
+        canonical_line_count(target.document(old)),
+        canonical_line_count(target.document(new)),
+        prefix(target.hash(old), 4),
+        prefix(target.hash(new), 4),
         prefix(&old.revision, 8),
         prefix(&new.revision, 8),
     );
@@ -1514,6 +1505,29 @@ Prose, a list or a table, whichever explains it.
 /// [`QUESTION_TEMPLATE_BODY`], ending in a newline (emitted raw).
 pub fn question_template(id: &str) -> String {
     format!("ticket task {id} question add <<'EOF'\n{QUESTION_TEMPLATE_BODY}EOF\n")
+}
+
+/// The `report template` body (TCK-z7vr): the sections the web UI reads a
+/// report by. Byte for byte the format agreed on TCK-1re7.
+pub const REPORT_TEMPLATE_BODY: &str = "\
+## Result
+What changed, in a few lines.
+
+## Decisions
+### Old layouts stay readable
+Chose X over Y because Z. Undo cost: low. Source: my call
+
+## Left out
+
+## Checked
+What ran, and what was not covered.
+";
+
+/// The `report template` output (TCK-z7vr): the ready-to-paste quoted
+/// heredoc `ticket task <ID> report set <<'EOF'` … `EOF` around
+/// [`REPORT_TEMPLATE_BODY`], ending in a newline (emitted raw).
+pub fn report_template(id: &str) -> String {
+    format!("ticket task {id} report set <<'EOF'\n{REPORT_TEMPLATE_BODY}EOF\n")
 }
 
 /// The brief's `## Assets` section (TCK-5kha): where the files live, then

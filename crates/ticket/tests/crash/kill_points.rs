@@ -30,6 +30,7 @@
 //! | 9 | `asset replace`: file ↔ row (TCK-33rh) | old bytes in lost+found, the new file is importable drift → the next version, sync exit 0 |
 //! | 10 | `asset update --name`: file ↔ row (TCK-33rh) | row, record and log still the old name, the file under the new one with the recorded hash → sync finds the rename (TCK-8n07), exit 0 |
 //! | 11 | `task new --key`: DB commit ↔ mirror files, each file (TCK-218a) | the same command again finds the key, creates nothing and writes the mirror, sync exit 0 (after a file landed without its state row it is row 2's conflict) |
+//! | 12 | `report set`: DB commit ↔ `report.md` (first and later), file ↔ state row (TCK-z7vr) | the first file is written by the sync catch-up; a later one keeps its old bytes until the next write; file newer than record → conflict → `--keep-file`, sync exit 0 |
 //!
 //! Every crash row also asserts the TCK-0136 mirror lock is free afterwards
 //! (the kernel releases a dead holder's flock — never a stale lock).
@@ -602,6 +603,108 @@ fn row6_keep_db_crash_between_archive_and_overwrite_loses_nothing() {
             "every archive carries the hand bytes"
         );
     }
+    sync_clean(&w);
+    common::assert_fts_consistent_at(&w.root);
+}
+
+/// `report set` in the crash world, `stdin` as the report.
+fn set_report(w: &World, extra_env: &[(&str, &str)], stdin: &str) -> Output {
+    let mut command = w.base.ticket();
+    command
+        .current_dir(&w.root)
+        .args(["task", &w.ids.real("KPR-0001"), "report", "set"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("spawn");
+    {
+        use std::io::Write as _;
+        let mut pipe = child.stdin.take().expect("stdin");
+        pipe.write_all(stdin.as_bytes()).expect("write stdin");
+    }
+    child.wait_with_output().expect("ticket run finished")
+}
+
+/// Row 12 — `report set` dies around its file, at each point.
+#[test]
+fn report_crash_windows_heal() {
+    let w = world("KPR");
+    let out = run(&w, &[], &["task", "new", "Crash probe report"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let file = first_ticket_md(&w).with_file_name("report.md");
+    let stored = || -> String {
+        db(&w)
+            .query_row("SELECT report FROM tickets", [], |row| row.get(0))
+            .expect("db row")
+    };
+    let poison = [("TICKET_TEST_POISON_MIRROR", "report.md")];
+
+    // Before the first file: the database has it, and sync writes it.
+    let out = set_report(&w, &poison, "First.\n");
+    assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
+    assert!(!file.exists(), "no file yet");
+    assert_eq!(stored(), "First.\n");
+    sync_clean(&w);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "First.\n");
+
+    // Before a later one: the old whole bytes, then the next write lands.
+    let out = set_report(&w, &poison, "Second.\n");
+    assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "First.\n");
+    assert_eq!(stored(), "Second.\n");
+    let report = sync_clean(&w);
+    assert!(report.contains("stale:"), "{report}");
+    assert_eq!(stored(), "Second.\n", "the old file never imports");
+    let out = run(&w, &[], &["task", "KPR-0001", "move", "doing"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Second.\n");
+
+    // Between the file and its record: newer than the record, so a
+    // conflict with both sides holding the same bytes.
+    let out = set_report(
+        &w,
+        &[("TICKET_TEST_POISON_MIRROR_STATE", "report.md")],
+        "Third.\n",
+    );
+    assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Third.\n");
+    assert_eq!(stored(), "Third.\n");
+    let out = run(&w, &[], &["sync"]);
+    assert_eq!(out.status.code(), Some(2), "{}", both(&out));
+    let key = format!("{}:report.md", w.ids.real("KPR-0001"));
+    let out = run(&w, &[], &["sync", "--keep-file", &key]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(stored(), "Third.\n");
+    let report = sync_clean(&w);
+    assert!(!report.contains("stale:"), "converged: {report}");
+    common::assert_fts_consistent_at(&w.root);
+}
+
+/// Row 12, the first file: it landed, its record did not. The same bytes
+/// are in the database, so nothing is lost either way.
+#[test]
+fn a_first_report_without_its_record_heals() {
+    let w = world("KPR");
+    let out = run(&w, &[], &["task", "new", "Crash probe report"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    let file = first_ticket_md(&w).with_file_name("report.md");
+    let out = set_report(
+        &w,
+        &[("TICKET_TEST_POISON_MIRROR_STATE", "report.md")],
+        "First.\n",
+    );
+    assert_aborted(&out, "poisoned run must abort");
+    assert_lock_free(&w);
+    let key = format!("{}:report.md", w.ids.real("KPR-0001"));
+    let out = run(&w, &[], &["sync", "--keep-file", &key]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "First.\n");
     sync_clean(&w);
     common::assert_fts_consistent_at(&w.root);
 }

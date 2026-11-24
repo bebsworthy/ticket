@@ -108,7 +108,7 @@ pub enum Commands {
     /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
     /// (SPEC §6): update · edit · move <status> · claim · heartbeat ·
     /// reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] ·
-    /// comment add|list|close|reopen|edit|remove ·
+    /// report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
     /// link add|remove · links ·
     /// asset add|list|get|replace|update|versions|remove · brief
@@ -275,7 +275,7 @@ pub enum Commands {
 
     /// Full-text search across tickets (FTS5)
     ///
-    /// Searchable: title, description, spec, comments, questions (open and
+    /// Searchable: title, description, spec, report, comments, questions (open and
     /// closed), asset filenames and captions; deleted tickets never match. The query is FTS5 syntax:
     /// bare words (implicit AND), "exact phrase", OR / AND / NOT operators
     /// (a bare -term is NOT), prefix `foo*`, column filters (`spec:foo`,
@@ -290,7 +290,10 @@ pub enum Commands {
         /// -term, col:term)
         query: String,
         /// Where to search (default: all sources)
-        #[arg(long, value_name = "title|desc|spec|comments|questions|assets|all")]
+        #[arg(
+            long,
+            value_name = "title|desc|spec|report|comments|questions|assets|all"
+        )]
         scope: Option<String>,
     },
 
@@ -331,7 +334,7 @@ pub enum Commands {
     },
 
     /// Sync the markdown mirror (TCK-0011/0017/0018): hand-edited
-    /// ticket.md or spec.md files whose database side has not moved are
+    /// ticket.md, spec.md or report.md files whose database side has not moved are
     /// auto-imported, hand-authored directories with no ticket row are
     /// adopted, and what remains is reported — conflicts (both sides
     /// changed, unparsable files, questions.md edits, deleted files),
@@ -578,7 +581,7 @@ pub enum TaskCommand {
 /// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
 /// update · edit · move <status> · claim · heartbeat · reclaim · unclaim ·
 /// delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] ·
-/// comment add|list|close|reopen|edit|remove ·
+/// report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
 /// link add|remove · links ·
 /// asset add|list|get|replace|update|versions|remove · brief
@@ -721,6 +724,12 @@ pub enum TaskIdCommand {
     Spec {
         #[command(subcommand)]
         command: Option<SpecCommand>,
+    },
+    /// Implementation report markdown (`get` is the default): the result and
+    /// the decisions made on the way
+    Report {
+        #[command(subcommand)]
+        command: Option<ReportCommand>,
     },
 
     /// Anchored comments on the description or spec (SPEC §4.2)
@@ -875,6 +884,34 @@ pub enum SpecCommand {
         #[arg(long)]
         allow_empty: bool,
     },
+}
+
+/// `ticket task <ID> report …` subcommands (TCK-z7vr, SPEC §6).
+#[derive(Debug, Subcommand)]
+pub enum ReportCommand {
+    /// Print the raw report markdown (default)
+    Get,
+    /// Replace the report from stdin (prints the one-line summary)
+    Set {
+        /// Store the empty document without the empty-input guard
+        #[arg(long)]
+        allow_empty: bool,
+    },
+    /// Append to the report from stdin (one blank line between blocks)
+    Append {
+        /// Allow empty input (appending nothing is then a no-op)
+        #[arg(long)]
+        allow_empty: bool,
+    },
+    /// Change part of the report: search/replace blocks from stdin
+    #[command(after_long_help = PATCH_HELP)]
+    Patch {
+        /// Allow the patch to leave the document empty
+        #[arg(long)]
+        allow_empty: bool,
+    },
+    /// Print the report format as a ready-to-paste `report set` heredoc
+    Template,
 }
 
 /// `ticket task <ID> comment …` subcommands (SPEC §4.2; TCK-0013's spec

@@ -1,5 +1,5 @@
 //! `ticket search` (TCK-0016, SPEC §6): FTS5 search over title,
-//! description, spec, comments, and questions — deleted tickets never match
+//! description, spec, report, comments, and questions — deleted tickets never match
 //! (they have no index rows, structurally). The query SQL and index live in
 //! `store::fts`; this module owns the CLI surface: scope parsing, the
 //! documented query translation, grouping (one row per ticket, best hit
@@ -11,7 +11,7 @@
 //! forces on us (verified against the bundled build — the parser does
 //! NOT honor the tokenizer's `tokenchars`):
 //!
-//! - Domain column filters — `title:`/`desc:`/`spec:`/`comment:`/
+//! - Domain column filters — `title:`/`desc:`/`spec:`/`report:`/`comment:`/
 //!   `comments:`/`question:`/`questions:` immediately followed by a term —
 //!   become `body:` (the only indexed column) plus an app-side
 //!   `source IN (…)` constraint. Several column filters UNION their
@@ -57,7 +57,8 @@ use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render::{self, cell, inline_title};
 use crate::store::{
-    FtsHit, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
+    FtsHit, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC, SOURCE_QUESTION, SOURCE_REPORT, SOURCE_SPEC,
+    SOURCE_TITLE,
 };
 
 /// Rows `ticket search` prints per run — fixed (the frozen CLI tree has no
@@ -90,6 +91,7 @@ pub enum SearchScope {
     Title,
     Desc,
     Spec,
+    Report,
     Comments,
     Questions,
     Assets,
@@ -104,6 +106,7 @@ impl SearchScope {
             "title" => Ok(SearchScope::Title),
             "desc" => Ok(SearchScope::Desc),
             "spec" => Ok(SearchScope::Spec),
+            "report" => Ok(SearchScope::Report),
             "comments" => Ok(SearchScope::Comments),
             "questions" => Ok(SearchScope::Questions),
             "assets" | "asset" => Ok(SearchScope::Assets),
@@ -112,12 +115,12 @@ impl SearchScope {
                 ErrorKind::Invalid,
                 format!(
                     "invalid scope {other:?}: must be one of \
-                     title|desc|spec|comments|questions|assets|all"
+                     title|desc|spec|report|comments|questions|assets|all"
                 ),
             )
             .with_details(json!({
                 "scope": other,
-                "valid": ["title", "desc", "spec", "comments", "questions", "assets", "all"],
+                "valid": ["title", "desc", "spec", "report", "comments", "questions", "assets", "all"],
             }))),
         }
     }
@@ -128,6 +131,7 @@ impl SearchScope {
             SearchScope::Title => &[SOURCE_TITLE],
             SearchScope::Desc => &[SOURCE_DESC],
             SearchScope::Spec => &[SOURCE_SPEC],
+            SearchScope::Report => &[SOURCE_REPORT],
             SearchScope::Comments => &[SOURCE_COMMENT],
             SearchScope::Questions => &[SOURCE_QUESTION],
             SearchScope::Assets => &[SOURCE_ASSET],
@@ -530,6 +534,7 @@ fn domain_source(name: &str) -> Option<&'static str> {
         "title" => Some(SOURCE_TITLE),
         "desc" => Some(SOURCE_DESC),
         "spec" => Some(SOURCE_SPEC),
+        "report" => Some(SOURCE_REPORT),
         "comment" | "comments" => Some(SOURCE_COMMENT),
         "question" | "questions" => Some(SOURCE_QUESTION),
         "asset" | "assets" => Some(SOURCE_ASSET),

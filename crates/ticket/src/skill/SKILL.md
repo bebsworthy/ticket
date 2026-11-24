@@ -47,6 +47,12 @@ ticket task <ID> spec get
 ticket task <ID> spec set
 ticket task <ID> spec append
 ticket task <ID> spec patch
+ticket task <ID> report
+ticket task <ID> report get
+ticket task <ID> report set
+ticket task <ID> report append
+ticket task <ID> report patch
+ticket task <ID> report template
 ticket task <ID> comment add
 ticket task <ID> comment list
 ticket task <ID> comment close

@@ -779,9 +779,11 @@ fn changed_lines_are_pinned() {
             status_history: Vec::new(),
             desc_hash: "d1".to_string(),
             spec_hash: "s1".to_string(),
+            report_hash: ticket::hashes::doc_hash(""),
             revision: "r9".to_string(),
             description: "The zorglub needs a smurf because…".to_string(),
             spec: "## Plan".to_string(),
+            report: String::new(),
             deleted_at: None,
             assignee: None,
             claimed_at: None,
@@ -870,9 +872,11 @@ fn show_relation_titles_truncate_at_40_chars() {
         status_history: Vec::new(),
         desc_hash: "d".to_string(),
         spec_hash: "s".to_string(),
+        report_hash: ticket::hashes::doc_hash(""),
         revision: "r".to_string(),
         description: String::new(),
         spec: String::new(),
+        report: String::new(),
         deleted_at: None,
         assignee: None,
         claimed_at: None,
@@ -994,14 +998,38 @@ fn actor_ticket() -> Ticket {
         status_history: Vec::new(),
         desc_hash: ticket::hashes::doc_hash("Line one.\n"),
         spec_hash: ticket::hashes::doc_hash(""),
+        report_hash: ticket::hashes::doc_hash(""),
         revision: "0123456789abcdef".to_string(),
         assignee: Some("agent-auth (wt-auth)".to_string()),
         claimed_at: None,
         lease: None,
         description: "Line one.\n".to_string(),
         spec: String::new(),
+        report: String::new(),
         deleted_at: None,
     }
+}
+
+/// A ticket with a report shows its summary after the spec's (TCK-z7vr); one
+/// without shows no such section (every other show golden).
+#[test]
+fn show_with_a_report_golden() {
+    let render = |ticket: &Ticket| {
+        render::ticket_show(
+            ticket,
+            &Default::default(),
+            &Default::default(),
+            &[],
+            &[],
+            &[],
+        )
+    };
+    let mut ticket = actor_ticket();
+    let without = render(&ticket);
+    assert!(!without.contains("Report"), "{without}");
+    ticket.report = "## Result\nIt works.\n\n## Decisions\n".to_string();
+    ticket.report_hash = ticket::hashes::doc_hash(&ticket.report);
+    check_or_bless("show-report.md", &render(&ticket));
 }
 
 /// The show meta line of an assigned ticket gains ` · assignee: <name>`
@@ -1738,6 +1766,19 @@ fn question_template_golden() {
     assert!(rendered.ends_with("EOF\n"));
     check_or_bless(
         "question-template.md",
+        rendered.strip_suffix('\n').unwrap_or(&rendered),
+    );
+}
+
+/// The report template (TCK-z7vr): the sections agreed on TCK-1re7, in order,
+/// in a quoted heredoc.
+#[test]
+fn report_template_golden() {
+    let rendered = render::report_template("PRJ-k3v9");
+    assert!(rendered.starts_with("ticket task PRJ-k3v9 report set <<'EOF'\n## Result\n"));
+    assert!(rendered.ends_with("\nEOF\n"));
+    check_or_bless(
+        "report-template.md",
         rendered.strip_suffix('\n').unwrap_or(&rendered),
     );
 }

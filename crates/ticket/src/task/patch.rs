@@ -6,7 +6,6 @@
 use serde_json::json;
 
 use crate::error::{ErrorKind, TicketError};
-use crate::render::target_doc_name;
 use crate::store::ContentTarget;
 
 /// The block form, as the refusals show it.
@@ -301,7 +300,7 @@ impl Patch {
         target: ContentTarget,
     ) -> TicketError {
         let (unit, n, total) = (self.unit, index + 1, self.edits.len());
-        let doc = target_doc_name(target);
+        let doc = target.doc_name();
         let applied = if index > 0 {
             format!(", with the {unit}s before it applied")
         } else {

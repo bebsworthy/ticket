@@ -15,7 +15,7 @@ Commands:
   plan     The parallel work plan: streams of tickets for several implementers
   search   Full-text search across tickets (FTS5)
   theme    Manage the theme registry (SPEC §4.5)
-  sync     Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md or spec.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0
+  sync     Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md, spec.md or report.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0
   skill    Install the Ticket skill for coding agents (SPEC §9)
   version  Print version information (CLI semver, storage schema, markdown format)
 

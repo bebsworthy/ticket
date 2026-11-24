@@ -1,8 +1,8 @@
 //! `ticket task …` command implementations (TCK-0004/0006/0007): `new`,
 //! show (bare `task <ID>`), `update` (stdin JSON merge-patch), `move`,
 //! `edit` (TTY-gated `$EDITOR`), `delete` (soft / `--purge` behind typed
-//! confirmation), `restore`, the content commands `desc`/`spec`
-//! `[get] / set / append` (markdown bodies over stdin — SPEC §6), and the
+//! confirmation), `restore`, the content commands `desc`/`spec`/`report`
+//! `[get] / set / append / patch` (markdown bodies over stdin — SPEC §6), and the
 //! link commands `link add|remove <kind> <OTHER-ID>` + `links` (SPEC §4.4).
 //! `ticket list` (TCK-0009) lives here too: it is ticket-domain query
 //! logic over the same [`ResolvedProject`] surface.
@@ -16,8 +16,8 @@
 //! ONLY (the TCK-0006 carve-out, extended to links by TCK-0007 — links
 //! never touch the ticket row, so there is no updated entity to print).
 //! Every mutation also regenerates the ticket's mirror (TCK-0010) through
-//! the pre-write guard (TCK-0011/0017): a hand-edited `ticket.md`/`spec.md`
-//! whose database side has not moved is IMPORTED first (the `imported: …`
+//! the pre-write guard (TCK-0011/0017): a hand-edited `ticket.md`,
+//! `spec.md` or `report.md` whose database side has not moved is IMPORTED first (the `imported: …`
 //! line rides stderr / `data.notes`, exit-neutral); anything the guard
 //! cannot import is a conflict whose warning rides the output's
 //! needs-attention channel (stderr in markdown mode, `data.warnings` in
@@ -1094,7 +1094,7 @@ impl ContentOp {
     }
 }
 
-/// `task <ID> desc|spec [get|set|append|patch] [--allow-empty]` (env
+/// `task <ID> desc|spec|report [get|set|append|patch] [--allow-empty]` (env
 /// wrapper). Stdin is read for the writes only — `get` never touches it.
 pub fn cmd_content(
     id: &str,
@@ -1110,6 +1110,29 @@ pub fn cmd_content(
     };
     let mut resolved = resolve(ctx)?;
     content_with(&mut resolved, id, target, op, raw.as_slice(), allow_empty)
+}
+
+/// `task <ID> report template` (TCK-z7vr; read-only env wrapper).
+pub fn cmd_report_template(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+    let resolved = resolve(ctx)?;
+    report_template_with(&resolved, id)
+}
+
+/// The `report template` core (TCK-z7vr), the twin of
+/// [`crate::questions::template_with`]: the canonical id, then the
+/// ready-to-paste `report set` heredoc raw. No lock, no import pass, no
+/// write. `--json` carries `{ticket, template}`, the template being the
+/// heredoc body.
+pub fn report_template_with(resolved: &ResolvedProject, id: &str) -> Result<Output, TicketError> {
+    let id = resolved.store.resolve_ticket_id(id)?;
+    let ticket = require(resolved, &id)?;
+    Ok(Output::raw(
+        render::report_template(&ticket.id),
+        json!({
+            "ticket": ticket.id,
+            "template": render::REPORT_TEMPLATE_BODY,
+        }),
+    ))
 }
 
 /// The shared content core (TCK-0006 spec: one path, desc/spec differ only
@@ -1154,10 +1177,7 @@ pub fn content_expecting_with(
         ContentOp::Get => {
             let ticket = require(resolved, id)?;
             let content = target.document(&ticket).to_string();
-            let hash = match target {
-                ContentTarget::Desc => ticket.desc_hash.clone(),
-                ContentTarget::Spec => ticket.spec_hash.clone(),
-            };
+            let hash = target.hash(&ticket).to_string();
             Ok(Output::raw(
                 content.clone(),
                 json!({
@@ -1248,8 +1268,8 @@ pub fn content_expecting_with(
                 "op": op.as_str(),
                 "old_lines": render::canonical_line_count(target.document(&old)),
                 "new_lines": render::canonical_line_count(target.document(&new)),
-                "old_hash": content_hash(target, &old),
-                "new_hash": content_hash(target, &new),
+                "old_hash": target.hash(&old),
+                "new_hash": target.hash(&new),
                 "old_revision": old.revision,
                 "new_revision": new.revision,
             });
@@ -1343,21 +1363,10 @@ pub fn content_artifact_hint(
         return None;
     }
     let word = artifact_word(doc)?;
-    let document = match target {
-        ContentTarget::Desc => "description",
-        ContentTarget::Spec => "spec",
-    };
+    let document = target.doc_name();
     Some(format!(
         "the {document} mentions a {word} but {id} has no assets — attach the agreed artifact: ticket task {id} asset add <file> --caption \"<what was agreed, when>\""
     ))
-}
-
-/// The document hash column `target` names on `ticket`.
-fn content_hash(target: ContentTarget, ticket: &Ticket) -> &str {
-    match target {
-        ContentTarget::Desc => ticket.desc_hash.as_str(),
-        ContentTarget::Spec => ticket.spec_hash.as_str(),
-    }
 }
 
 /// Raw stdin bytes for a content write (read to EOF; markdown may
@@ -1402,7 +1411,7 @@ fn emptied_error(id: &str, target: ContentTarget) -> TicketError {
         ErrorKind::Invalid,
         format!(
             "the patch leaves the {} of {id} empty — pass --allow-empty to clear it deliberately",
-            render::target_doc_name(target),
+            target.doc_name(),
         ),
     )
 }

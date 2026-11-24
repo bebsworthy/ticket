@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-z7vr — Implementation report.** A third document per ticket beside the
+  description and the spec: `task <ID> report get|set|append|patch`, with
+  `report template` printing its sections (result, decisions, left out,
+  checked). It travels through git as `report.md`, which exists once a report
+  is written, and is searched (`--scope report`). Storage schema 27, markdown
+  format 30; tickets without a report keep every byte and revision. A
+  `report.md` someone put into a ticket's directory by hand becomes its report
+  at the next `ticket sync`.
 - **TCK-1qaa — Similarity search from a typed query in the web UI.** ⌘K lists
   the tickets closest to a phrase under "By meaning", after everything else.
   Without the model or the index it lists ranked word matches and says why, as

@@ -571,11 +571,8 @@ pub fn extract_anchor_text(doc: &str, from: Anchor, to: Anchor) -> String {
 /// longer equals the ticket's current hash for that document. Never an error
 /// — a visible state (TCK-0014 will re-anchor and clear it).
 pub fn is_drifted(comment: &Comment, ticket: &Ticket) -> bool {
-    let current = match comment.target.as_str() {
-        "spec" => &ticket.spec_hash,
-        _ => &ticket.desc_hash,
-    };
-    comment.target_revision != *current
+    let target = ContentTarget::parse(&comment.target).unwrap_or(ContentTarget::Desc);
+    comment.target_revision != target.hash(ticket)
 }
 
 // --- CLI ------------------------------------------------------------------------
@@ -927,13 +924,15 @@ pub fn comment_json(comment: &Comment, ticket: &Ticket) -> Value {
 
 /// `--target desc|spec` (shared parsing + error).
 fn parse_target(raw: &str) -> Result<ContentTarget, TicketError> {
-    ContentTarget::parse(raw).ok_or_else(|| {
-        TicketError::new(
+    match ContentTarget::parse(raw) {
+        Some(target @ (ContentTarget::Desc | ContentTarget::Spec)) => Ok(target),
+        // A report takes no comments (TCK-z7vr).
+        Some(ContentTarget::Report) | None => Err(TicketError::new(
             ErrorKind::Invalid,
             format!("invalid target {raw:?}: must be one of desc|spec"),
         )
-        .with_details(json!({ "target": raw, "valid": ["desc", "spec"] }))
-    })
+        .with_details(json!({ "target": raw, "valid": ["desc", "spec"] }))),
+    }
 }
 
 /// Empty/whitespace-only comment text: refused (the same stance as the

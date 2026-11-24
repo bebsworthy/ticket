@@ -134,6 +134,33 @@ fn task_crud_and_content_routes() {
     assert_eq!(spec["target"], json!("spec"));
     assert_eq!(spec["content"], json!("Spec body.\n"));
 
+    // the report (TCK-z7vr): empty until written, then set and append
+    let report_route = r("/api/projects/TCK/tasks/TCK-0001/report");
+    let empty = ok(port, "GET", &report_route, None);
+    assert_eq!(empty["target"], json!("report"));
+    assert_eq!(empty["content"], json!(""));
+    ok(
+        port,
+        "PUT",
+        &report_route,
+        Some(r###"{"content":"## Result\nDone.\n"}"###),
+    );
+    ok(
+        port,
+        "POST",
+        &format!("{report_route}/append"),
+        Some(r#"{"content":"One more line.\n"}"#),
+    );
+    let report = ok(port, "GET", &report_route, None);
+    let text = "## Result\nDone.\n\nOne more line.\n";
+    assert_eq!(report["content"], json!(text));
+    let shown = ok(port, "GET", &r("/api/projects/TCK/tasks/TCK-0001"), None);
+    assert_eq!(shown["ticket"]["report"], json!(text));
+    assert_eq!(shown["ticket"]["report_hash"], report["hash"]);
+    let (code, body) = status(port, "PUT", &report_route, Some(r#"{"content":""}"#));
+    assert_eq!(code, 422);
+    assert_eq!(error_code(&body), "invalid");
+
     // empty set is refused (no --allow-empty on the API; the empty guard
     // is on canonicalized bytes — "" canonicalizes to "")
     let (code, body) = status(

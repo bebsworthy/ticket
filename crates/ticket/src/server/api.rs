@@ -120,12 +120,20 @@ fn project_router() -> axum::Router<AppState> {
             axum::routing::get(task_spec_get).put(task_spec_set),
         )
         .route(
+            "/tasks/{id}/report",
+            axum::routing::get(task_report_get).put(task_report_set),
+        )
+        .route(
             "/tasks/{id}/desc/append",
             axum::routing::post(task_desc_append),
         )
         .route(
             "/tasks/{id}/spec/append",
             axum::routing::post(task_spec_append),
+        )
+        .route(
+            "/tasks/{id}/report/append",
+            axum::routing::post(task_report_append),
         )
         .route(
             "/tasks/{id}/comments",
@@ -1283,9 +1291,9 @@ async fn task_unclaim(
     respond_with(project, move |resolved| task::unclaim_with(resolved, &id)).await
 }
 
-// --- content (desc / spec) ------------------------------------------------------------
+// --- content (desc / spec / report) ------------------------------------------------------------
 
-/// `GET /api/projects/{code}/tasks/{id}/desc|spec` — `{target,hash,content}` (the `get`
+/// `GET /api/projects/{code}/tasks/{id}/desc|spec|report` — `{target,hash,content}` (the `get`
 /// payload: stored canonical bytes inside `content`).
 async fn task_desc_get(
     ProjectPath(project): ProjectPath,
@@ -1301,7 +1309,14 @@ async fn task_spec_get(
     content_run(project, id, ContentTarget::Spec, ContentOp::Get, None).await
 }
 
-/// `PUT /api/projects/{code}/tasks/{id}/desc|spec {content}` — the set op. The empty
+async fn task_report_get(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
+) -> Response {
+    content_run(project, id, ContentTarget::Report, ContentOp::Get, None).await
+}
+
+/// `PUT /api/projects/{code}/tasks/{id}/desc|spec|report {content}` — the set op. The empty
 /// guard stays on (the API has no `--allow-empty`; LOGGED).
 async fn task_desc_set(
     ProjectPath(project): ProjectPath,
@@ -1333,6 +1348,21 @@ async fn task_spec_set(
     .await
 }
 
+async fn task_report_set(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    content_run(
+        project,
+        id,
+        ContentTarget::Report,
+        ContentOp::Set,
+        Some(request),
+    )
+    .await
+}
+
 async fn task_desc_append(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
@@ -1357,6 +1387,21 @@ async fn task_spec_append(
         project,
         id,
         ContentTarget::Spec,
+        ContentOp::Append,
+        Some(request),
+    )
+    .await
+}
+
+async fn task_report_append(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    content_run(
+        project,
+        id,
+        ContentTarget::Report,
         ContentOp::Append,
         Some(request),
     )

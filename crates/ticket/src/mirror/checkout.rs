@@ -39,7 +39,7 @@
 //! this (decided: reads stay silent).
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,7 @@ use crate::project::resolution::ResolvedProject;
 
 use super::{
     dir_ticket_id, eventlog, import, is_event_log, RegenReport, HISTORY_LOG, MIRROR_FILES,
+    REPORT_MD,
 };
 
 /// The fingerprint when the mirror was last judged consistent.
@@ -523,7 +524,14 @@ struct Check {
 /// read and hashed.
 fn check_pass(resolved: &ResolvedProject, generations: bool) -> Result<Check, TicketError> {
     let mut check = Check::default();
-    for row in resolved.store.mirror_states()? {
+    let rows = resolved.store.mirror_states()?;
+    let with_report: HashSet<&str> = rows
+        .iter()
+        .filter_map(|row| row.path.rsplit_once('/'))
+        .filter(|(_, name)| *name == REPORT_MD)
+        .map(|(dir, _)| dir)
+        .collect();
+    for row in &rows {
         let Some((dir, name)) = row.path.rsplit_once('/') else {
             continue;
         };
@@ -534,6 +542,18 @@ fn check_pass(resolved: &ResolvedProject, generations: bool) -> Result<Check, Ti
         let Some(id) = dir_ticket_id(dir_name, &resolved.shortcode) else {
             continue;
         };
+        // TCK-z7vr: a report.md we never wrote has no row to stat, so it is
+        // looked for beside the ticket's other files.
+        if name == "ticket.md" && !with_report.contains(dir) {
+            if let Ok(bytes) = std::fs::read(resolved.root.join(dir).join(REPORT_MD)) {
+                check.files += 1;
+                check.tickets.insert(id.to_string());
+                let hash = file_hash(&bytes);
+                if regressed(resolved, id, REPORT_MD, &hash, &bytes, generations)? {
+                    check.regressed += 1;
+                }
+            }
+        }
         let abs = resolved.root.join(&row.path);
         let meta = match std::fs::metadata(&abs) {
             Ok(meta) => meta,

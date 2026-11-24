@@ -475,12 +475,14 @@ mod tests {
             status_history: Vec::new(),
             desc_hash: String::new(),
             spec_hash: String::new(),
+            report_hash: String::new(),
             revision: String::new(),
             assignee: None,
             claimed_at: None,
             lease: None,
             description: String::new(),
             spec: String::new(),
+            report: String::new(),
             deleted_at: None,
         };
         let both = Candidate {

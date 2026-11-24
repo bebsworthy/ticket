@@ -749,6 +749,7 @@ fn references(
     Ok(References {
         description: count(&ticket.description),
         spec: count(&ticket.spec),
+        report: count(&ticket.report),
         comments,
         questions,
     })
@@ -758,15 +759,17 @@ fn references(
 struct References {
     description: usize,
     spec: usize,
+    report: usize,
     comments: usize,
     questions: usize,
 }
 
 impl References {
-    fn places(&self) -> [(&'static str, usize); 4] {
+    fn places(&self) -> [(&'static str, usize); 5] {
         [
             ("description", self.description),
             ("spec", self.spec),
+            ("report", self.report),
             ("comments", self.comments),
             ("questions", self.questions),
         ]

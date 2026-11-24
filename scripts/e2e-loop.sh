@@ -749,6 +749,23 @@ B: $BVER"
     assert_in "$out" "$CZ-"
     out=$(t 0 TA task "$CZ")
     assert_in "$out" "# $CZ · Born in B"
+    # TCK-z7vr: the report file appears with the first report and imports
+    # in the other clone.
+    step "two clones: a report written in A is read in B"
+    ls "$CB"/docs/tasks/*/report.md >/dev/null 2>&1 && die "a report.md nobody wrote"
+    printf '## Result\nShipped from A.\n' | t 0 TA task "$CX" report set >/dev/null
+    G add -A
+    G commit -q -m "a: report"
+    G push -q origin HEAD:main
+    cd "$CB" || die "cannot enter $CB"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TB sync)
+    assert_in "$out" "conflicts: 0"
+    out=$(t 0 TB task "$CX" report)
+    assert_in "$out" "Shipped from A."
+    out=$(G status --porcelain)
+    [ -z "$out" ] || die "the import changed files: $out"
     cd "$PROJ" || die "cannot re-enter $PROJ"
 else
     [ -n "${CI:-}" ] && die "git leg needs git in CI"

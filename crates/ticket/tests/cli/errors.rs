@@ -580,7 +580,7 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "invalid",
             no_actor,
         ),
-        // desc / spec
+        // desc / spec / report
         row(
             "task <ID> desc get",
             &["task", "KITE-zzzz", "desc", "get"],
@@ -593,18 +593,35 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "not-found",
             not_found("KITE-zzzz"),
         ),
+        row(
+            "task <ID> report get",
+            &["task", "KITE-zzzz", "report", "get"],
+            "not-found",
+            not_found("KITE-zzzz"),
+        ),
+        row(
+            "task <ID> report template",
+            &["task", "KITE-zzzz", "report", "template"],
+            "not-found",
+            not_found("KITE-zzzz"),
+        ),
     ];
-    for target in ["desc", "spec"] {
+    for target in ["desc", "spec", "report"] {
         let (set, append, patch) = match target {
             "desc" => (
                 "task <ID> desc set",
                 "task <ID> desc append",
                 "task <ID> desc patch",
             ),
-            _ => (
+            "spec" => (
                 "task <ID> spec set",
                 "task <ID> spec append",
                 "task <ID> spec patch",
+            ),
+            _ => (
+                "task <ID> report set",
+                "task <ID> report append",
+                "task <ID> report patch",
             ),
         };
         rows.push(
@@ -667,6 +684,20 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "--from L99-C1: line 99 is out of range — the description has 1 line",
         )
         .stdin("hi"),
+        // TCK-z7vr: a report takes no comments.
+        row(
+            "task <ID> comment add",
+            &["task", t, "comment", "add", "--target", "report", "--from", "L1-C1", "--to", "L1-C2"],
+            "invalid",
+            "invalid target \"report\": must be one of desc|spec",
+        )
+        .stdin("hi"),
+        row(
+            "task <ID> comment list",
+            &["task", t, "comment", "list", "--target", "report"],
+            "invalid",
+            "invalid target \"report\": must be one of desc|spec",
+        ),
         row(
             "task <ID> comment list",
             &["task", t, "comment", "list", "--status", "bogus"],

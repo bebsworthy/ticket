@@ -25,7 +25,7 @@
 //! body's
 //! description is the content after the first exact `# Description` H1, or
 //! the whole body when the heading is absent (tolerant read).
-//! [`parse_spec_md`] canonicalizes and returns the entire bytes as the
+//! [`parse_document_md`] canonicalizes and returns the entire bytes as the
 //! spec. `questions.md` is never parsed or imported (Q-034).
 //!
 //! ## Decision (replaces TCK-0011's warn-only skip)
@@ -136,12 +136,14 @@ pub struct ImportNote {
     /// post-rename when the import itself retitled the ticket).
     pub path: String,
     /// Changed FRONTMATTER fields (`title`, `status`, `theme`, `release`);
-    /// document changes ride [`ImportNote::desc_lines`]/`spec_lines`.
+    /// document changes ride [`ImportNote::desc_lines`] and its siblings.
     pub fields: Vec<String>,
     /// `(old, new)` line counts when the description changed.
     pub desc_lines: Option<(usize, usize)>,
     /// `(old, new)` line counts when the spec changed.
     pub spec_lines: Option<(usize, usize)>,
+    /// `(old, new)` line counts when the report changed (TCK-z7vr).
+    pub report_lines: Option<(usize, usize)>,
     /// Comments re-anchored by an imported description change (0 = none
     /// considered; the fuzzy subset is `reanchor_fuzzy`).
     pub reanchored: usize,
@@ -222,6 +224,9 @@ impl ImportNote {
         if let Some((old, new)) = self.spec_lines {
             line.push_str(&format!(" · spec {old}→{new} lines"));
         }
+        if let Some((old, new)) = self.report_lines {
+            line.push_str(&format!(" · report {old}→{new} lines"));
+        }
         if self.reanchored > 0 || self.reanchor_drifted > 0 {
             // All three counts when the segment is present — the same shape
             // `render::content_summary` freezes for desc/spec writes.
@@ -246,6 +251,10 @@ impl ImportNote {
         if let Some((old, new)) = self.spec_lines {
             value["spec_old_lines"] = old.into();
             value["spec_new_lines"] = new.into();
+        }
+        if let Some((old, new)) = self.report_lines {
+            value["report_old_lines"] = old.into();
+            value["report_new_lines"] = new.into();
         }
         if self.reanchored > 0 || self.reanchor_drifted > 0 {
             value["reanchored"] = self.reanchored.into();
@@ -869,11 +878,12 @@ fn frontmatter_text(bytes: &[u8]) -> Option<&str> {
     Some(&front[..front.find("\n---\n").unwrap_or(front.len())])
 }
 
-/// Parse `spec.md` bytes: the entire file is the spec, canonicalized (the
-/// same normalization every store write applies, so only real content
-/// differences ever diff).
-pub fn parse_spec_md(bytes: &[u8]) -> Result<String, TicketError> {
-    let text = utf8_or_conflict(bytes, "spec.md")?;
+/// Parse the bytes of a whole-document file (`name` is `spec.md` or
+/// `report.md`): the entire file is the document, canonicalized (the same
+/// normalization every store write applies, so only real content differences
+/// ever diff).
+pub fn parse_document_md(bytes: &[u8], name: &str) -> Result<String, TicketError> {
+    let text = utf8_or_conflict(bytes, name)?;
     Ok(canonicalize_document(&text))
 }
 
@@ -970,19 +980,19 @@ pub(crate) enum ImportOutcome {
 }
 
 /// What [`decide_drifted_file`] concluded about one PRESENT, hash-changed
-/// `spec.md`: the edit is cleared to apply, or the conflict the mutating
+/// document file: the edit is cleared to apply, or the conflict the mutating
 /// pass would record for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DriftDecision {
-    /// Steps 1-3 passed; the canonicalized spec content.
-    ImportSpecMd(String),
+    /// Steps 1-3 passed; the document and its canonicalized content.
+    ImportDocument(ContentTarget, String),
     /// Not importable; the exact record the mutating pass produces on the
     /// same world (recorded for TCK-0018).
     Conflict(ConflictRecord),
 }
 
-/// The shared decision for one PRESENT, hash-changed `spec.md` (the
-/// caller has already classified it Drifted and confirmed it exists;
+/// The shared decision for one PRESENT, hash-changed `spec.md` or `report.md`
+/// (the caller has already classified it Drifted and confirmed it exists;
 /// `ticket.md` and `history.log` import together through
 /// [`decide_ticket_unit`], `questions.md` never reaches here) — steps 1-3
 /// of the order below, with NO store access and no writes, so the
@@ -996,7 +1006,10 @@ pub(crate) enum DriftDecision {
 ///    never import until a human fixes it (this also makes single-op
 ///    output stable: the pre-op import pass and the post-op regeneration
 ///    report the same reason for the same broken file);
-/// 2. no row naming the file → conflict (nothing to compare against);
+/// 2. no row naming the file → conflict (nothing to compare against) — but
+///    the first `report.md` of a ticket whose report is empty imports
+///    (TCK-z7vr): a pull brings the file before this clone ever wrote one,
+///    and there is no report it could replace;
 /// 3. DB moved since any recorded generation → conflict ("both sides
 ///    changed") — a parseable edit is still not imported on a stale basis.
 ///    `base_revision` is the ticket's revision at the START of the
@@ -1029,20 +1042,19 @@ pub(crate) fn decide_drifted_file(
             regressed: None,
         })
     };
-    if name != "spec.md" {
+    let Some(target) = super::document_target(name) else {
         // The caller routes; anything else is a programming slip.
         return Err(TicketError::new(
             ErrorKind::Invalid,
             format!("{name} is not importable on its own (ticket.md and history.log import as one unit)"),
         ));
-    }
-    let suffix = format!("/{name}");
+    };
     let rows: Vec<&MirrorState> = states
         .iter()
-        .filter(|s| s.path.ends_with(&suffix))
+        .filter(|state| super::is_ticket_file(&state.path, name))
         .collect();
-    let new_spec = match parse_spec_md(bytes) {
-        Ok(spec) => spec,
+    let document = match parse_document_md(bytes, name) {
+        Ok(document) => document,
         Err(err) => return Ok(record(err.message)),
     };
     // TCK-0134 R1: our own earlier output came back — regressed.
@@ -1057,6 +1069,9 @@ pub(crate) fn decide_drifted_file(
         }));
     }
     if rows.is_empty() {
+        if target == ContentTarget::Report && ticket.report.is_empty() {
+            return Ok(DriftDecision::ImportDocument(target, document));
+        }
         return Ok(record(
             "no recorded generation state for this file — nothing to compare against".to_string(),
         ));
@@ -1067,7 +1082,7 @@ pub(crate) fn decide_drifted_file(
             ticket.revision
         )));
     }
-    Ok(DriftDecision::ImportSpecMd(new_spec))
+    Ok(DriftDecision::ImportDocument(target, document))
 }
 
 /// R1 (TCK-0134): `hash` is one of the file's recorded earlier
@@ -1364,10 +1379,9 @@ pub(crate) fn decide_ticket_unit(
     // authorize a stale edit). A log with no row yet (the first log a
     // legacy ticket receives) leans on `ticket.md`'s rows.
     let rows_of = |name: &str| -> Vec<&MirrorState> {
-        let suffix = format!("/{name}");
         states
             .iter()
-            .filter(|s| s.path.ends_with(&suffix))
+            .filter(|state| super::is_ticket_file(&state.path, name))
             .collect()
     };
     let md_rows = rows_of("ticket.md");
@@ -1491,7 +1505,7 @@ pub(crate) fn import_ticket_unit(
     }
 }
 
-/// Attempt the import of one PRESENT, hash-changed `spec.md` (the caller
+/// Attempt the import of one PRESENT, hash-changed document file (the caller
 /// has already classified it Drifted and confirmed it exists): run the
 /// shared decision ([`decide_drifted_file`], steps 1-3 above) and, when it
 /// clears the edit, apply the diff through the normal mutation helpers
@@ -1518,7 +1532,7 @@ pub(crate) fn import_drifted_file(
     match decide_drifted_file(ticket, states, rel_dir, name, &bytes, base_revision, &prior)? {
         DriftDecision::Conflict(record) => Ok(ImportOutcome::Conflict(record)),
         // TCK-0134: the git pause holds an importable edit as a conflict.
-        DriftDecision::ImportSpecMd(_) if hold.is_some() => {
+        DriftDecision::ImportDocument(..) if hold.is_some() => {
             Ok(ImportOutcome::Conflict(ConflictRecord {
                 path: rel_path,
                 file_hash: hash_now,
@@ -1528,9 +1542,9 @@ pub(crate) fn import_drifted_file(
                 regressed: None,
             }))
         }
-        DriftDecision::ImportSpecMd(new_spec) => {
-            apply_spec_md(resolved, ticket, new_spec, &rel_path, hash_now, false)
-        }
+        DriftDecision::ImportDocument(target, document) => apply_document_md(
+            resolved, ticket, target, document, &rel_path, hash_now, false,
+        ),
     }
 }
 
@@ -1571,6 +1585,27 @@ pub(crate) fn force_import_file(
             "applied": false,
         }))
     };
+    if let Some(target) = super::document_target(name) {
+        let document = parse_document_md(&bytes, name).map_err(hard)?;
+        return match apply_document_md(
+            resolved,
+            ticket,
+            target,
+            document,
+            &rel_path,
+            crate::hashes::file_hash(&bytes),
+            true,
+        )? {
+            ImportOutcome::Imported(note) => Ok(note),
+            ImportOutcome::Conflict(record) => Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "{} cannot be force-imported: {}",
+                    record.path, record.reason
+                ),
+            )),
+        };
+    }
     match name {
         "ticket.md" | super::HISTORY_LOG => {
             // TCK-0130: the unit imports whole — whichever file was named,
@@ -1588,26 +1623,6 @@ pub(crate) fn force_import_file(
                 ImportOutcome::Imported(note) => Ok(note),
                 // Force mode converts every would-be conflict into an Err
                 // before returning; reaching here is a programming slip.
-                ImportOutcome::Conflict(record) => Err(TicketError::new(
-                    ErrorKind::Invalid,
-                    format!(
-                        "{} cannot be force-imported: {}",
-                        record.path, record.reason
-                    ),
-                )),
-            }
-        }
-        "spec.md" => {
-            let new_spec = parse_spec_md(&bytes).map_err(hard)?;
-            match apply_spec_md(
-                resolved,
-                ticket,
-                new_spec,
-                &rel_path,
-                crate::hashes::file_hash(&bytes),
-                true,
-            )? {
-                ImportOutcome::Imported(note) => Ok(note),
                 ImportOutcome::Conflict(record) => Err(TicketError::new(
                     ErrorKind::Invalid,
                     format!(
@@ -2036,11 +2051,12 @@ pub fn link_set_diff(
     (adds, removes)
 }
 
-/// Apply a parsed `spec.md` (content-only import).
-fn apply_spec_md(
+/// Apply a parsed document file (content-only import).
+fn apply_document_md(
     resolved: &ResolvedProject,
     ticket: &Ticket,
-    new_spec: String,
+    target: ContentTarget,
+    document: String,
     rel_path: &str,
     hash_now: String,
     force: bool,
@@ -2057,24 +2073,23 @@ fn apply_spec_md(
     };
     let mut note = ImportNote {
         path: rel_path.to_string(),
-        fields: Vec::new(),
-        desc_lines: None,
-        spec_lines: None,
-        reanchored: 0,
-        reanchor_fuzzy: 0,
-        reanchor_drifted: 0,
         ..ImportNote::default()
     };
-    if new_spec != ticket.spec {
+    if document != target.document(ticket) {
         match resolved
             .store
-            .set_ticket_content(&ticket.id, ContentTarget::Spec, &new_spec)
+            .set_ticket_content(&ticket.id, target, &document)
         {
             Ok(write) => {
-                note.spec_lines = Some((
-                    canonical_line_count(&ticket.spec),
-                    canonical_line_count(&write.new.spec),
+                let lines = Some((
+                    canonical_line_count(target.document(ticket)),
+                    canonical_line_count(target.document(&write.new)),
                 ));
+                match target {
+                    ContentTarget::Desc => note.desc_lines = lines,
+                    ContentTarget::Spec => note.spec_lines = lines,
+                    ContentTarget::Report => note.report_lines = lines,
+                }
                 note.reanchored = write.reanchor.reanchored();
                 note.reanchor_fuzzy = write.reanchor.fuzzy;
                 note.reanchor_drifted = write.reanchor.drifted;
@@ -2109,17 +2124,17 @@ fn map_store_error(
 
 /// The conflict reasons for drifted files that no import attempt covers —
 /// the `ticket sync` walk calls this for tickets it does NOT regenerate
-/// (no present drifted `ticket.md`/`spec.md`): a hand-edited
+/// (no present drifted importable file): a hand-edited
 /// `questions.md` (never imported, Q-034) and files deleted while their
 /// hash is recorded (never resurrected — TCK-0018 owns resolution). A
-/// PRESENT drifted `ticket.md`/`spec.md` never reaches here: the mutating
+/// PRESENT drifted importable file never reaches here: the mutating
 /// pass attempts its import ([`import_drifted_file`]) and the read-only
 /// audit previews the same decision ([`decide_drifted_file`]).
 pub(crate) fn static_conflicts(
     root: &std::path::Path,
     mirror: &super::TicketMirror,
     ticket: &Ticket,
-    verdicts: [super::FileAudit; 4],
+    verdicts: [super::FileAudit; super::MIRROR_FILES.len()],
 ) -> Result<Vec<ConflictRecord>, TicketError> {
     let Some(rel_dir) = &mirror.rel_dir else {
         return Ok(Vec::new());
@@ -2145,7 +2160,7 @@ pub(crate) fn static_conflicts(
             continue;
         }
         if *name != "questions.md" {
-            // Present drifted ticket.md/spec.md/history.log: the import
+            // A present drifted importable file: the import
             // decision owns these (see the doc comment) — nothing to
             // record here.
             continue;
@@ -2172,11 +2187,10 @@ pub(crate) fn static_conflicts(
 /// The recorded hash of one file name (any row — they describe the same
 /// generated bytes), or the empty string when none exists.
 pub(crate) fn recorded_hash(mirror: &super::TicketMirror, name: &str) -> String {
-    let suffix = format!("/{name}");
     mirror
         .states
         .iter()
-        .find(|state| state.path.ends_with(&suffix))
+        .find(|state| super::is_ticket_file(&state.path, name))
         .map(|state| state.hash.clone())
         .unwrap_or_default()
 }
@@ -2458,20 +2472,23 @@ pub(crate) fn adopt_dir(
         legacy_modified.as_deref(),
     );
 
-    // The spec rides along when the directory carries one.
-    let spec = match std::fs::read(abs_dir.join("spec.md")) {
-        Ok(bytes) => match parse_spec_md(&bytes) {
-            Ok(spec) => spec,
-            Err(err) => return Ok(conflict(err.message)),
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => {
-            return Err(TicketError::new(
-                ErrorKind::Io,
-                format!("cannot read {rel_dir}/spec.md: {err}"),
-            ))
+    // The spec and the report ride along when the directory carries them.
+    let (mut spec, mut report) = (String::new(), String::new());
+    for (name, document) in [("spec.md", &mut spec), (super::REPORT_MD, &mut report)] {
+        match std::fs::read(abs_dir.join(name)) {
+            Ok(bytes) => match parse_document_md(&bytes, name) {
+                Ok(parsed) => *document = parsed,
+                Err(err) => return Ok(conflict(err.message)),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(TicketError::new(
+                    ErrorKind::Io,
+                    format!("cannot read {rel_dir}/{name}: {err}"),
+                ))
+            }
         }
-    };
+    }
 
     // Create through the normal pipeline shape (validation, hashes, FTS in
     // one transaction) preserving the file's identity.
@@ -2487,6 +2504,7 @@ pub(crate) fn adopt_dir(
         closed_at,
         status_changed_at,
         status_history,
+        report,
         // TCK-0133: the file's rank (range-checked by the parser) — the
         // column order a fresh clone restores from the files alone.
         card_rank: parsed.rank.map(crate::store::rank::key),
@@ -2623,6 +2641,10 @@ pub(crate) fn finish_adoption(
                 // never surface as unattributed drift.
                 for name in ["spec.md", "questions.md", super::HISTORY_LOG] {
                     super::regenerate_file_forced(resolved, &note.id, name)?;
+                }
+                let dir = note.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                if resolved.root.join(dir).join(super::REPORT_MD).exists() {
+                    super::regenerate_file_forced(resolved, &note.id, super::REPORT_MD)?;
                 }
                 // TCK-0131/5yyv: the adopted logs replay and land like on a
                 // clean adoption.
@@ -2769,7 +2791,7 @@ mod tests {
             &[prior(older, "2026-11-13T00:00:00Z")],
         )
         .unwrap();
-        assert!(matches!(decision, DriftDecision::ImportSpecMd(_)));
+        assert!(matches!(decision, DriftDecision::ImportDocument(..)));
     }
 
     #[test]
@@ -2898,6 +2920,69 @@ mod tests {
         assert!(records[0].holds());
     }
 
+    /// TCK-z7vr: a pull brings the first report.md before this clone wrote
+    /// one. With an empty report there is nothing it could replace; with a
+    /// report there is, and so it stays a conflict.
+    #[test]
+    fn the_first_report_imports_only_into_an_empty_one() {
+        let (_tmp, mut ticket) = ticket();
+        let rel_dir = format!("docs/tasks/{}-Regressions", ticket.id);
+        // Other rows of the ticket, an asset named report.md among them, are
+        // not the report's.
+        let states = [
+            row(&ticket, "ticket.md", b"generated\n"),
+            row(&ticket, "assets/report.md", b"an asset\n"),
+        ];
+        let decide = |ticket: &Ticket, prior: &[PriorGeneration]| {
+            decide_drifted_file(
+                ticket,
+                &states,
+                &rel_dir,
+                "report.md",
+                b"## Result\r\nDone",
+                "any revision",
+                prior,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            decide(&ticket, &[]),
+            DriftDecision::ImportDocument(ContentTarget::Report, "## Result\nDone\n".into())
+        );
+        // Our own earlier bytes stay a regression.
+        let DriftDecision::Conflict(record) = decide(
+            &ticket,
+            &[prior(b"## Result\r\nDone", "2026-11-13T00:00:00Z")],
+        ) else {
+            panic!("expected a regressed conflict");
+        };
+        assert!(record.regressed.is_some());
+
+        ticket.report = "Ours.\n".into();
+        let DriftDecision::Conflict(record) = decide(&ticket, &[]) else {
+            panic!("expected a conflict");
+        };
+        assert!(
+            record.reason.contains("no recorded generation state"),
+            "{}",
+            record.reason
+        );
+        assert!(record.path.ends_with("/report.md"));
+    }
+
+    #[test]
+    fn an_asset_of_the_same_name_is_not_the_ticket_file() {
+        for (path, name, want) in [
+            ("docs/tasks/PRJ-k3v9-A/report.md", "report.md", true),
+            ("docs/tasks/PRJ-k3v9-A/assets/report.md", "report.md", false),
+            ("docs/tasks/PRJ-k3v9-A/my-report.md", "report.md", false),
+            ("docs/tasks/PRJ-k3v9-A/report.md", "spec.md", false),
+            ("docs/assets/PRJ-k3v9-A/spec.md", "spec.md", true),
+        ] {
+            assert_eq!(super::super::is_ticket_file(path, name), want, "{path}");
+        }
+    }
+
     /// TCK-r5p0: steps 1-3 of [`decide_drifted_file`] (R1 is above).
     #[test]
     fn steps_1_to_3_matrix() {
@@ -2995,7 +3080,7 @@ mod tests {
                     assert_eq!(record.db_rev, ticket.revision, "{name}");
                     assert_eq!(record.regressed, None, "{name}");
                 }
-                (DriftDecision::ImportSpecMd(text), Want::Import(expected)) => {
+                (DriftDecision::ImportDocument(_, text), Want::Import(expected)) => {
                     assert_eq!(text, expected, "{name}");
                 }
                 (decision, _) => panic!("{name}: unexpected {decision:?}"),

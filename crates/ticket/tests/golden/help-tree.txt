@@ -111,7 +111,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -155,7 +155,7 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
@@ -171,6 +171,7 @@ Commands:
   unclaim    Release your claim (clears the assignee; the status is unchanged)
   desc       Description markdown (`get` is the default)
   spec       Technical spec markdown (`get` is the default)
+  report     Implementation report markdown (`get` is the default): the result and the decisions made on the way
   comment    Anchored comments on the description or spec (SPEC §4.2)
   question   Agent↔human question loop (SPEC §4.3)
   link       Links to other tickets (SPEC §4.4)
@@ -525,6 +526,104 @@ line, lengthen all three markers of the block (`<<<<<<<< SEARCH`, `========`,
 
 A unified diff of one file works too: line numbers are ignored, and each hunk
 must match exactly one run of whole lines.
+
+===== ticket task <ID> report --help =====
+Implementation report markdown (`get` is the default): the result and the decisions made on the way
+
+Usage: ticket task <ID> report [OPTIONS] [COMMAND]
+
+Commands:
+  get       Print the raw report markdown (default)
+  set       Replace the report from stdin (prints the one-line summary)
+  append    Append to the report from stdin (one blank line between blocks)
+  patch     Change part of the report: search/replace blocks from stdin
+  template  Print the report format as a ready-to-paste `report set` heredoc
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> report get --help =====
+Print the raw report markdown (default)
+
+Usage: ticket task <ID> report get [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> report set --help =====
+Replace the report from stdin (prints the one-line summary)
+
+Usage: ticket task <ID> report set [OPTIONS]
+
+Options:
+      --allow-empty     Store the empty document without the empty-input guard
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> report append --help =====
+Append to the report from stdin (one blank line between blocks)
+
+Usage: ticket task <ID> report append [OPTIONS]
+
+Options:
+      --allow-empty     Allow empty input (appending nothing is then a no-op)
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+
+===== ticket task <ID> report patch --help =====
+Change part of the report: search/replace blocks from stdin
+
+Usage: ticket task <ID> report patch [OPTIONS]
+
+Options:
+      --allow-empty
+          Allow the patch to leave the document empty
+
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Send the blocks as a quoted heredoc (`<<'EOF'`):
+
+<<<<<<< SEARCH
+text as it is now
+=======
+new text
+>>>>>>> REPLACE
+
+SEARCH must match exactly one place in the document, byte for byte; it may be
+part of a line. Add the text around it when it matches several. An empty
+REPLACE deletes (whole lines go with their line break); an empty SEARCH is an
+error. Several blocks apply in order, all or none: exit 1 names the block that
+does not match, and nothing is written. When the text itself has a marker
+line, lengthen all three markers of the block (`<<<<<<<< SEARCH`, `========`,
+`>>>>>>>> REPLACE`).
+
+A unified diff of one file works too: line numbers are ignored, and each hunk
+must match exactly one run of whole lines.
+
+===== ticket task <ID> report template --help =====
+Print the report format as a ready-to-paste `report set` heredoc
+
+Usage: ticket task <ID> report template [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
 
 ===== ticket task <ID> comment --help =====
 Anchored comments on the description or spec (SPEC §4.2)
@@ -1310,7 +1409,7 @@ Options:
 ===== ticket search --help =====
 Full-text search across tickets (FTS5)
 
-Searchable: title, description, spec, comments, questions (open and closed), asset filenames and captions; deleted tickets never match. The query is FTS5 syntax: bare words (implicit AND), "exact phrase", OR / AND / NOT operators (a bare -term is NOT), prefix `foo*`, column filters (`spec:foo`, `title:bar` — several filters union their sources, and the union ANDs with --scope). Hyphenated tokens (PRJ-k3v9, kebab-case) and snake_case match as single tokens; diacritics fold (cafe finds café). CJK runs are single tokens — match a prefix with 中文* (no bare-word split). Queries are capped at 32 FTS5 terms — over the cap exits 1 (narrow the query).
+Searchable: title, description, spec, report, comments, questions (open and closed), asset filenames and captions; deleted tickets never match. The query is FTS5 syntax: bare words (implicit AND), "exact phrase", OR / AND / NOT operators (a bare -term is NOT), prefix `foo*`, column filters (`spec:foo`, `title:bar` — several filters union their sources, and the union ANDs with --scope). Hyphenated tokens (PRJ-k3v9, kebab-case) and snake_case match as single tokens; diacritics fold (cafe finds café). CJK runs are single tokens — match a prefix with 中文* (no bare-word split). Queries are capped at 32 FTS5 terms — over the cap exits 1 (narrow the query).
 
 Usage: ticket search [OPTIONS] <QUERY>
 
@@ -1322,7 +1421,7 @@ Options:
       --json
           Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
 
-      --scope <title|desc|spec|comments|questions|assets|all>
+      --scope <title|desc|spec|report|comments|questions|assets|all>
           Where to search (default: all sources)
 
       --project <CODE>
@@ -1496,7 +1595,7 @@ Options:
           Print version
 
 ===== ticket sync --help =====
-Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md or spec.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0
+Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md, spec.md or report.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0
 
 Usage: ticket sync [OPTIONS]
 

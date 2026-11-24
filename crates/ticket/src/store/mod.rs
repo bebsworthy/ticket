@@ -62,7 +62,7 @@ pub use embeddings::{
 };
 pub use fts::{
     chunk_body, FtsConsistency, FtsHit, FtsRow, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC,
-    SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
+    SOURCE_QUESTION, SOURCE_REPORT, SOURCE_SPEC, SOURCE_TITLE,
 };
 pub(crate) use keys::validate_key;
 pub use leases::ExpiredLease;
@@ -366,7 +366,7 @@ impl Store {
     pub fn get_ticket(&self, id: &str) -> Result<Option<Ticket>, TicketError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, \
-             closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, description, spec, \
+             closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, report_hash, revision, description, spec, report, \
              deleted_at, card_rank, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was \
              FROM tickets WHERE id = ?1",
@@ -559,12 +559,14 @@ fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         ),
         desc_hash: row.get("desc_hash")?,
         spec_hash: row.get("spec_hash")?,
+        report_hash: row.get("report_hash")?,
         revision: row.get("revision")?,
         assignee: row.get("assignee")?,
         claimed_at: row.get("claimed_at")?,
         lease: leases::from_row(row)?,
         description: row.get("description")?,
         spec: row.get("spec")?,
+        report: row.get("report")?,
         deleted_at: row.get("deleted_at")?,
     })
 }

@@ -428,11 +428,8 @@ fn apply_comment(
         }
         None => {
             let target = ContentTarget::parse(&comment.target).unwrap_or(ContentTarget::Desc);
-            let (current_hash, doc) = match target {
-                ContentTarget::Desc => (&ticket.desc_hash, &ticket.description),
-                ContentTarget::Spec => (&ticket.spec_hash, &ticket.spec),
-            };
-            let (from, to, revision, drifted) = if comment.rev == *current_hash {
+            let (current_hash, doc) = (target.hash(ticket), target.document(ticket));
+            let (from, to, revision, drifted) = if comment.rev == current_hash {
                 (
                     comment.from.clone(),
                     comment.to.clone(),

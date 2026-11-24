@@ -392,11 +392,19 @@ fn empty_query_and_bad_scope_are_invalid() {
     assert_eq!(err.kind, ErrorKind::Invalid);
     assert!(
         err.message
-            .contains("title|desc|spec|comments|questions|assets|all"),
+            .contains("title|desc|spec|report|comments|questions|assets|all"),
         "{}",
         err.message
     );
-    for word in ["title", "desc", "spec", "comments", "questions", "all"] {
+    for word in [
+        "title",
+        "desc",
+        "spec",
+        "report",
+        "comments",
+        "questions",
+        "all",
+    ] {
         assert!(SearchScope::parse(word).is_ok(), "{word} must parse");
     }
 }

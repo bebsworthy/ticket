@@ -243,6 +243,41 @@ fn cli_and_api_produce_identical_worlds() {
             serde_json::to_string(spec).unwrap()
         )),
     );
+    // TCK-z7vr: report set + append (a new mirror file on both sides)
+    let report = "## Result\nreportneedle landed.\n";
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "report", "set"],
+        Some(report),
+        0,
+    );
+    expect_ok(
+        port,
+        "PUT",
+        "/api/projects/TCK/tasks/TCK-0001/report",
+        Some(&format!(
+            r#"{{"content":{}}}"#,
+            serde_json::to_string(report).unwrap()
+        )),
+    );
+    let checked = "## Checked\nBoth twins.\n";
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        ["task", "TCK-0001", "report", "append"],
+        Some(checked),
+        0,
+    );
+    expect_ok(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks/TCK-0001/report/append",
+        Some(&format!(
+            r#"{{"content":{}}}"#,
+            serde_json::to_string(checked).unwrap()
+        )),
+    );
     let desc = "Short description.\n";
     cli_expect(
         &cli.world,

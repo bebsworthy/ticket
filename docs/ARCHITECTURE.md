@@ -158,7 +158,7 @@ Rust, `crates/ticket/src/`:
 | `eventlog.rs` | the event-log core both logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
 | `discussion.rs` · `asset_log.rs` | the comment/question log · the asset log: their ops and folds, pure |
 | `model/` | typed entities, the status-history fold |
-| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`); `patch.rs` (`desc\|spec patch`: parses blocks or a diff, applies them to a text) |
+| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`); `patch.rs` (`desc\|spec\|report patch`: parses blocks or a diff, applies them to a text) |
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` · `lookup.rs` | FTS5 search · tickets and questions by the ids in a text (the rules behind `GET /api/lookup`) |
 | `changes.rs` | what changed since a point: the baselines, the one `diff`, the marks, the web panel's two calls |
@@ -166,7 +166,7 @@ Rust, `crates/ticket/src/`:
 | `theme/` | `theme …` commands |
 | `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` and `<task_dir>/.gitignore` blocks); `git_driver.rs` (merge-driver registration) |
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
-| `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`, decide import vs conflict |
+| `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`/`report.md`, decide import vs conflict |
 | `mirror/eventlog.rs` | `discussion.jsonl` and `assets.jsonl` on disk (one generic over the op type): set comparison, replay, append |
 | `mirror/themes.rs` · `mirror/purged.rs` · `mirror/assets.rs` | `_themes/<slug>.toml` · `_purged.log` · asset reconcile (`plan` reads, `reconcile_one` applies; `settle_names`: two live assets on one name) |
 | `mirror/checkout.rs` | branch switches and pulls: the pre-mutation check, the pause |
@@ -240,8 +240,8 @@ resolves it (`--keep-db` archives the file to `.ticket/lost+found/`).
 and `deleted:` import as a three-way merge against the values last
 generated (`mirror_lines`). `discussion.jsonl` and `assets.jsonl` are judged
 by their set of events: events only in the file are replayed, events only in
-the database are appended. They replay in that order after `ticket.md` and
-`spec.md`, and the asset byte reconcile runs last: it pairs `assets/` files
+the database are appended. They replay in that order after `ticket.md`,
+`spec.md` and `report.md`, and the asset byte reconcile runs last: it pairs `assets/` files
 with rows (a hand rename by version history), never invents bytes, and waits
 while `assets.jsonl` holds events it could not replay. `questions.md` is generated, never imported and local to
 each clone (git-ignored, never committed: absent is normal and regenerated
@@ -323,6 +323,7 @@ sends no `gap`. Nothing but `POST …/index` reaches the downloader.
 <root>/.ticket/ticket.db-mirror.lock  cross-process mirror lock; never deleted   (ignore)
 <root>/.ticket/lost+found/            files archived by --keep-db
 <task_dir>/<ID>-<Title_slug>/         ticket.md · spec.md · history.log ·
+                                      report.md (once there is a report) ·
                                       discussion.jsonl · assets.jsonl · assets/  (commit)
                                       questions.md — generated, local view       (ignore)
 <task_dir>/.gitignore                 managed block: ignore `questions.md`       (commit)

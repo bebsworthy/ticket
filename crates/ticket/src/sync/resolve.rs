@@ -521,7 +521,7 @@ fn keep_file_purged(
         mirror::ensure_unique_dir(resolved, id)?;
         let located = locate_ticket(resolved, id)?;
         if let Some(rel_dir) = &located.rel_dir {
-            for name in ["ticket.md", "spec.md"] {
+            for name in ["ticket.md", "spec.md", mirror::REPORT_MD] {
                 let present = resolved.root.join(rel_dir).join(name).exists();
                 if present
                     && mirror::classify_mirror_file(resolved, &located, name)?
@@ -674,6 +674,7 @@ pub fn conflict_diff(resolved: &ResolvedProject, record: &ConflictRecord) -> Str
             Err(_) => return format!("(cannot render the database side of {})", record.path),
         },
         "spec.md" => mirror::render_spec_md(&ticket),
+        mirror::REPORT_MD => mirror::render_report_md(&ticket),
         mirror::HISTORY_LOG => mirror::render_history_log(&ticket),
         log if mirror::is_event_log(log) => {
             match mirror::eventlog::render_named(&resolved.store, &id, log) {

@@ -29,7 +29,7 @@ fn create(store: &Store, title: &str) -> ticket::model::Ticket {
 }
 
 #[test]
-fn set_ticket_content_canonicalizes_and_recomputes_for_both_targets() {
+fn set_ticket_content_canonicalizes_and_recomputes_for_every_target() {
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let ticket = create(&store, "Content target");
@@ -43,7 +43,11 @@ fn set_ticket_content_canonicalizes_and_recomputes_for_both_targets() {
         "alpha line\nbeta line",
         "\u{feff}alpha line\nbeta line\n\n\n",
     ];
-    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+    for target in [
+        ContentTarget::Desc,
+        ContentTarget::Spec,
+        ContentTarget::Report,
+    ] {
         for (i, form) in forms.iter().enumerate() {
             store
                 .set_ticket_content(&ticket.id, target, &format!("seed {i}\n"))
@@ -59,21 +63,27 @@ fn set_ticket_content_canonicalizes_and_recomputes_for_both_targets() {
             // Hash columns equal the independent recomputation.
             assert_eq!(row.desc_hash, doc_hash(&row.description));
             assert_eq!(row.spec_hash, doc_hash(&row.spec));
+            assert_eq!(row.report_hash, doc_hash(&row.report));
             assert_eq!(row.revision, revision(&row));
             // The write moved that document's hash and the revision; the
-            // OTHER document's hash reproduces itself.
+            // OTHER documents' hashes reproduce themselves.
             let (old_hash, new_hash) = match target {
                 ContentTarget::Desc => (&old.desc_hash, &new.desc_hash),
                 ContentTarget::Spec => (&old.spec_hash, &new.spec_hash),
+                ContentTarget::Report => (&old.report_hash, &new.report_hash),
             };
             assert_eq!(new_hash, &doc_hash(stored));
             assert_ne!(old_hash, new_hash, "content changed → hash changed");
             assert_ne!(old.revision, new.revision);
-            let other_unchanged = match target {
-                ContentTarget::Desc => (&old.spec_hash, &new.spec_hash),
-                ContentTarget::Spec => (&old.desc_hash, &new.desc_hash),
-            };
-            assert_eq!(other_unchanged.0, other_unchanged.1);
+            for other in [
+                ContentTarget::Desc,
+                ContentTarget::Spec,
+                ContentTarget::Report,
+            ] {
+                if other != target {
+                    assert_eq!(other.hash(old), other.hash(new));
+                }
+            }
             // modified_at bumped, strictly monotonic.
             assert!(new.modified_at > old.modified_at);
         }
@@ -139,7 +149,11 @@ fn set_ticket_content_refuses_deleted_and_missing_ids() {
     let store = Store::open(tmp.path()).unwrap();
     let ticket = create(&store, "Doomed");
     store.soft_delete_ticket(&ticket.id).unwrap();
-    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+    for target in [
+        ContentTarget::Desc,
+        ContentTarget::Spec,
+        ContentTarget::Report,
+    ] {
         let err = store
             .set_ticket_content(&ticket.id, target, "late write\n")
             .unwrap_err();

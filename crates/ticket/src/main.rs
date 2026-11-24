@@ -13,8 +13,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use ticket::cli::{
-    self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, SkillCommand,
-    SpecCommand, TaskCommand, TaskIdCommand,
+    self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, ReportCommand,
+    SkillCommand, SpecCommand, TaskCommand, TaskIdCommand,
 };
 use ticket::cli::{AssetCommand, CommentCommand, OrderCommand, PlanCommand};
 use ticket::consts::STORAGE_SCHEMA_VERSION;
@@ -23,7 +23,10 @@ use ticket::error::TicketError;
 use ticket::render::MD_FMT_VERSION;
 use ticket::skill::InstallOptions;
 use ticket::store::ContentTarget;
-use ticket::task::{cmd_content, cmd_link, cmd_links, cmd_list, ContentOp, LinkAction, ListQuery};
+use ticket::task::{
+    cmd_content, cmd_link, cmd_links, cmd_list, cmd_report_template, ContentOp, LinkAction,
+    ListQuery,
+};
 
 fn main() -> ExitCode {
     cli::init_tracing();
@@ -430,6 +433,22 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                         }
                     };
                     cmd_content(&target.id, ContentTarget::Spec, op, allow_empty, ctx)
+                }
+                Some(TaskIdCommand::Report { command }) => {
+                    let (op, allow_empty) = match command {
+                        None | Some(ReportCommand::Get) => (ContentOp::Get, false),
+                        Some(ReportCommand::Set { allow_empty }) => (ContentOp::Set, *allow_empty),
+                        Some(ReportCommand::Append { allow_empty }) => {
+                            (ContentOp::Append, *allow_empty)
+                        }
+                        Some(ReportCommand::Patch { allow_empty }) => {
+                            (ContentOp::Patch, *allow_empty)
+                        }
+                        Some(ReportCommand::Template) => {
+                            return cmd_report_template(&target.id, ctx)
+                        }
+                    };
+                    cmd_content(&target.id, ContentTarget::Report, op, allow_empty, ctx)
                 }
             }
         }

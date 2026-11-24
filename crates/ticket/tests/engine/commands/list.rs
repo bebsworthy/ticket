@@ -295,9 +295,11 @@ fn json_rows_carry_full_ticket_fields() {
         "closed_at",
         "desc_hash",
         "spec_hash",
+        "report_hash",
         "revision",
         "description",
         "spec",
+        "report",
         "deleted_at",
     ] {
         assert!(row.get(field).is_some(), "row field {field} missing");

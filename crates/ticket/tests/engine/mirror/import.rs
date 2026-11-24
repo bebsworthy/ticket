@@ -1,5 +1,5 @@
 //! TCK-0017 lib-level tests: the strict parsers (`parse_ticket_md` /
-//! `parse_spec_md`), the import/conflict decision matrix (clean / import /
+//! `parse_document_md`), the import/conflict decision matrix (clean / import /
 //! both-changed conflict / unparsable conflict / stale-revision crash
 //! healing), the strictness quartet (unknown key with line, wrong types,
 //! unterminated frontmatter, id/dir mismatch), the apply rules (diffs
@@ -18,7 +18,7 @@ use common::{new_ticket, owned_dir, Sandbox};
 use std::path::PathBuf;
 
 use ticket::hashes::file_hash;
-use ticket::mirror::import::{parse_spec_md, parse_ticket_md};
+use ticket::mirror::import::{parse_document_md, parse_ticket_md};
 use ticket::mirror::{locate_ticket, regenerate_ticket, FileAudit};
 use ticket::model::TicketStatus;
 use ticket::project::resolution::ResolvedProject;
@@ -148,20 +148,23 @@ fn parser_rejects_id_dir_mismatch_non_utf8_and_missing_delimiter() {
     );
     let err = parse_ticket_md(b"not frontmatter at all\n", "TCK-0001").expect_err("no opener");
     assert!(err.message.contains("must start with a '---' line"));
-    let err = parse_spec_md(b"\xff\xfe binary").expect_err("non-utf8 spec");
+    let err = parse_document_md(b"\xff\xfe binary", "spec.md").expect_err("non-utf8 spec");
     assert!(err.message.contains("spec.md is not valid UTF-8"));
     assert!(err.message.contains("offset"));
 }
 
 #[test]
-fn parse_spec_md_canonicalizes_the_whole_file() {
+fn parse_document_md_canonicalizes_the_whole_file() {
     assert_eq!(
-        parse_spec_md(b"# Plan\r\n\r\nStep.\r\n").unwrap(),
+        parse_document_md(b"# Plan\r\n\r\nStep.\r\n", "spec.md").unwrap(),
         "# Plan\n\nStep.\n"
     );
-    assert_eq!(parse_spec_md(b"").unwrap(), "");
+    assert_eq!(parse_document_md(b"", "spec.md").unwrap(), "");
     // No trailing newline is normalized like any store write.
-    assert_eq!(parse_spec_md(b"one\ntwo").unwrap(), "one\ntwo\n");
+    assert_eq!(
+        parse_document_md(b"one\ntwo", "spec.md").unwrap(),
+        "one\ntwo\n"
+    );
 }
 
 // --- strictness quartet (through the import boundary) -------------------------------

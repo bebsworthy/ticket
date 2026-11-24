@@ -38,6 +38,7 @@ mod plan;
 mod project;
 mod questions;
 mod reanchor;
+mod report;
 mod resolve;
 mod search;
 #[cfg(feature = "embeddings")]

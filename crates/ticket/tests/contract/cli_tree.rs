@@ -5,8 +5,8 @@
 use clap::Parser;
 use ticket::cli::{
     try_parse_task_target, AssetCommand, Cli, Commands, CommentCommand, DescCommand, LinkCommand,
-    OrderCommand, PlanCommand, ProjectCommand, QuestionCommand, SkillCommand, SpecCommand,
-    TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
+    OrderCommand, PlanCommand, ProjectCommand, QuestionCommand, ReportCommand, SkillCommand,
+    SpecCommand, TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
 };
 
 fn parse(args: &[&str]) -> Cli {
@@ -269,7 +269,7 @@ fn task_id_crud_commands_parse() {
 }
 
 #[test]
-fn task_id_desc_and_spec_commands_parse() {
+fn task_id_document_commands_parse() {
     for tokens in [
         vec!["PRJ-0001", "desc"],
         vec!["PRJ-0001", "desc", "get"],
@@ -287,6 +287,10 @@ fn task_id_desc_and_spec_commands_parse() {
         // TCK-0acv.
         vec!["PRJ-0001", "desc", "patch"],
         vec!["PRJ-0001", "spec", "patch"],
+        // TCK-z7vr.
+        vec!["PRJ-0001", "report", "get"],
+        vec!["PRJ-0001", "report", "set"],
+        vec!["PRJ-0001", "report", "append", "--allow-empty"],
     ] {
         let target = parse_task(&tokens);
         assert_eq!(target.id, "PRJ-0001", "tokens: {tokens:?}");
@@ -336,6 +340,22 @@ fn task_id_desc_and_spec_commands_parse() {
         parse_task(&["PRJ-0001", "desc", "set", "--allow-empty"]).command,
         Some(TaskIdCommand::Desc {
             command: Some(DescCommand::Set { allow_empty: true })
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "report"]).command,
+        Some(TaskIdCommand::Report { command: None })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "report", "patch", "--allow-empty"]).command,
+        Some(TaskIdCommand::Report {
+            command: Some(ReportCommand::Patch { allow_empty: true })
+        })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "report", "template"]).command,
+        Some(TaskIdCommand::Report {
+            command: Some(ReportCommand::Template)
         })
     ));
 }

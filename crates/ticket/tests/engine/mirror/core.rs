@@ -81,7 +81,7 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, created_at, modified_at, closed_at, \
          desc_hash, spec_hash, revision, description, spec, deleted_at, card_rank, \
-         status_changed_at, status_history FROM tickets WHERE id = ?1",
+         status_changed_at, status_history, report, report_hash FROM tickets WHERE id = ?1",
         params![id],
         |row| {
             Ok(ticket::model::Ticket {
@@ -102,9 +102,11 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
                 ),
                 desc_hash: row.get(9)?,
                 spec_hash: row.get(10)?,
+                report_hash: row.get("report_hash")?,
                 revision: row.get(11)?,
                 description: row.get(12)?,
                 spec: row.get(13)?,
+                report: row.get("report")?,
                 deleted_at: row.get(14)?,
                 assignee: None,
                 claimed_at: None,
@@ -328,6 +330,40 @@ fn golden_ticket_md_full_fields_matches_spec_5_2_bytes() {
         "mirror/history-log.txt",
         &mirror_golden(&ids, &dir.join("history.log")),
     );
+    sb.assert_fts_consistent();
+}
+
+/// TCK-z7vr: `report.md` is written once there is a report and holds
+/// the document's bytes verbatim; emptying the report keeps the file.
+#[test]
+fn golden_report_md_exists_once_there_is_a_report() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let id = new_ticket(&mut resolved, "Reported work");
+    let path = owned_dir(&resolved, &id).join("report.md");
+    regenerate_ticket(&resolved, &id).expect("regen");
+    assert!(!path.exists(), "no file before the first report");
+
+    resolved
+        .store
+        .set_ticket_content(
+            &id,
+            ContentTarget::Report,
+            "## Result\nIt works.\n\n## Decisions\n",
+        )
+        .expect("report");
+    regenerate_ticket(&resolved, &id).expect("regen");
+    let ids = Ids::new();
+    ids.learn(&id);
+    check_or_bless("mirror/report.md", &mirror_golden(&ids, &path));
+
+    resolved
+        .store
+        .set_ticket_content(&id, ContentTarget::Report, "")
+        .expect("emptied");
+    regenerate_ticket(&resolved, &id).expect("regen");
+    let emptied = std::fs::read_to_string(&path).expect("the file stays");
+    assert!(!emptied.contains("Result"), "{emptied}");
     sb.assert_fts_consistent();
 }
 
