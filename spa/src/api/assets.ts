@@ -215,5 +215,15 @@ function unwrapEnvelope<T>(status: number, text: string): T {
 /** `url` with `download=1` added (TCK-4wqq: the byte route then answers
  * `Content-Disposition: attachment` for any kind). */
 export function assetDownloadUrl(url: string): string {
-  return `${url}${url.includes("?") ? "&" : "?"}download=1`;
+  return withFlag(url, "download");
+}
+
+/** `url` with `remote=1` added (TCK-a077: an HTML or SVG document may then
+ * load `https:` styles, fonts and images; every other kind ignores it). */
+export function assetRemoteUrl(url: string): string {
+  return withFlag(url, "remote");
+}
+
+function withFlag(url: string, flag: string): string {
+  return `${url}${url.includes("?") ? "&" : "?"}${flag}=1`;
 }

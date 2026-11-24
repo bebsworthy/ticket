@@ -4,11 +4,12 @@
 // viewer and opened in a new tab), the 1 MiB truncation of a 5 MiB text,
 // live dark re-theming, Rendered / Source, ←/→ with `?asset=` following,
 // the deep link, Download's `download=1`, no Referer on any viewer
-// request, and no horizontal scroll at phone width.
+// request, remote content on a click (TCK-a077), and no horizontal scroll
+// at phone width.
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page, type Request } from "@playwright/test";
 import { settle, trackWrites, useProject } from "./fixture.ts";
 import { writeKindFiles } from "./assetFiles.ts";
 
@@ -43,6 +44,48 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
     );
     cli(["task", r("AVW-0002"), "asset", "add", join(p.dir, "hostile.html")]);
     cli(["task", r("AVW-0002"), "asset", "add", join(p.dir, "hostile.svg")]);
+
+    // Remote content (TCK-a077): what a click loads, and what never loads.
+    cli(["task", "new", "Remote assets"]); // AVW-0004
+    const script = (tag: string) =>
+      `document.documentElement.dataset.ran="${tag}";fetch("https://cdn.example/never/${tag}-fetch");new Image().src="https://cdn.example/never/${tag}-img"`;
+    writeFileSync(
+      join(p.dir, "remote.html"),
+      `<!doctype html><html><head>` +
+        `<base href="https://cdn.example/never/base/">` +
+        `<meta name="referrer" content="unsafe-url">` +
+        `<meta http-equiv="refresh" content="0;url=https://cdn.example/never/refresh">` +
+        `<link rel="stylesheet" href="https://cdn.example/style.css">` +
+        `<link rel="stylesheet" href="http://cdn.example/never/plain.css">` +
+        `<link rel="preload" as="script" href="https://cdn.example/never/preload.js">` +
+        `<link rel="modulepreload" href="https://cdn.example/never/module.js">` +
+        `<link rel="manifest" href="https://cdn.example/never/manifest.json">` +
+        `<style>@font-face{font-family:Far;src:url(https://cdn.example/far.woff2)}h1{font-family:Far}</style>` +
+        `<script>${script("inline")}</script><script src="https://cdn.example/never/script.js"></script>` +
+        `<script type="module" src="https://cdn.example/never/script.mjs"></script></head>` +
+        `<body onload='${script("onload")}'><h1>remote</h1>` +
+        `<img id="far" src="https://cdn.example/far.png" referrerpolicy="unsafe-url" onload='${script("img-onload")}'>` +
+        `<img src="http://cdn.example/never/plain.png"><img src="relative.png">` +
+        `<iframe src="https://cdn.example/never/frame.html"></iframe><iframe srcdoc="<script>${script("srcdoc")}</script>"></iframe>` +
+        `<object data="https://cdn.example/never/object.svg"></object><embed src="https://cdn.example/never/embed.svg">` +
+        `<video autoplay muted src="https://cdn.example/never/video.mp4"></video><audio preload="auto" src="https://cdn.example/never/audio.mp3"></audio>` +
+        `<video><track default kind="captions" src="https://cdn.example/never/track.vtt"></video>` +
+        `<a id="js" href="javascript:${script("href").replaceAll('"', "&quot;")}">js</a>` +
+        `<form action="https://cdn.example/never/form"><button id="send">send</button></form>` +
+        `</body></html>\n`,
+    );
+    writeFileSync(
+      join(p.dir, "remote.svg"),
+      `<?xml-stylesheet type="text/css" href="https://cdn.example/style.css"?>` +
+        `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" onload='${script("svg-onload")}'>` +
+        `<script>${script("svg-script")}</script><script href="https://cdn.example/never/svg.js"/>` +
+        `<rect width="100" height="100" fill="red"/><image href="https://cdn.example/far.png" width="10" height="10"/>` +
+        `<use href="https://cdn.example/never/use.svg#x"/>` +
+        `<foreignObject width="9" height="9"><iframe xmlns="http://www.w3.org/1999/xhtml" src="https://cdn.example/never/svg-frame.html"/></foreignObject>` +
+        `</svg>\n`,
+    );
+    cli(["task", r("AVW-0004"), "asset", "add", join(p.dir, "remote.html")]);
+    cli(["task", r("AVW-0004"), "asset", "add", join(p.dir, "remote.svg")]);
 
     // 5 MiB of text lines.
     const line = "0123456789 the quick brown fox jumps over the lazy dog 0123456789\n";
@@ -281,6 +324,148 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
     expect(JSON.stringify(comments.data)).not.toMatch(/html|svg/);
   });
 
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  /** Answer for cdn.example (nothing leaves the machine) and log each request. */
+  async function serveRemote(context: BrowserContext) {
+    const asked: string[] = [];
+    const referers: string[] = [];
+    await context.route(/^https?:\/\/cdn\.example\//, async (route) => {
+      const url = route.request().url();
+      asked.push(url);
+      const referer = await route.request().headerValue("referer");
+      if (referer !== null) referers.push(`${url} <- ${referer}`);
+      const headers = { "access-control-allow-origin": "*" };
+      if (url.endsWith("style.css")) {
+        await route.fulfill({ contentType: "text/css", headers, body: "h1 { color: rgb(1, 2, 3) } rect { fill: rgb(4, 5, 6) }" });
+      } else if (url.endsWith(".png")) {
+        await route.fulfill({ contentType: "image/png", headers, body: PNG });
+      } else {
+        await route.fulfill({ status: 200, headers, body: "" });
+      }
+    });
+    return { asked, referers };
+  }
+  const frameOf = (page: Page) => page.frameLocator('[data-testid="asset-viewer-body"] iframe');
+  const colorOf = (page: Page, selector: string, property: "color" | "fill") =>
+    frameOf(page).locator(selector).first().evaluate((el, name) => getComputedStyle(el)[name], property);
+  const REMOTE_HTML = ["https://cdn.example/far.png", "https://cdn.example/far.woff2", "https://cdn.example/style.css"];
+  const REMOTE_SVG = ["https://cdn.example/far.png", "https://cdn.example/style.css"];
+
+  test("remote content loads on a click: no request before it, no script ever", async ({ page }) => {
+    const { asked, referers } = await serveRemote(page.context());
+    const htmlId = await idOf("AVW-0004", "remote.html");
+    const svgId = await idOf("AVW-0004", "remote.svg");
+    const byteRequests: string[] = [];
+    page.on("request", (request) => {
+      if (/\/assets\/a-/.test(request.url())) byteRequests.push(request.url());
+    });
+    await page.goto(r(`${p.base}/AVW/t/AVW-0004`));
+    await openRow(page, htmlId);
+    await expect(frameOf(page).locator("h1")).toHaveText("remote");
+    await settle(page);
+    await page.waitForTimeout(750);
+    expect(asked).toEqual([]);
+    expect(byteRequests.filter((url) => url.includes("remote=1"))).toEqual([]);
+
+    const button = viewer(page).getByTestId("av-load-remote");
+    await button.click();
+    await expect(viewer(page).getByTestId("av-sandbox-note")).toBeFocused(); // ←/→ still work
+    await expect.poll(() => colorOf(page, "h1", "color")).toBe("rgb(1, 2, 3)");
+    await expect.poll(() => frameOf(page).locator("#far").evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(1);
+    await expect.poll(() => [...new Set(asked)].sort()).toEqual(REMOTE_HTML);
+    await expect(button).toHaveCount(0);
+    await expect(body(page).locator("iframe")).toHaveAttribute("sandbox", "");
+
+    // A hostile form and a javascript: link, pressed: nothing.
+    await frameOf(page).locator("#send").click();
+    await frameOf(page).locator("#js").click();
+    await page.waitForTimeout(750);
+    expect([...new Set(asked)].sort()).toEqual(REMOTE_HTML);
+    expect(await frameOf(page).locator("html").getAttribute("data-ran")).toBeNull();
+    expect(referers).toEqual([]);
+
+    // SVG: an <img> before, the same sandboxed frame after. (The presses
+    // above left the focus in the frame.)
+    await viewer(page).getByTestId("av-sandbox-note").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("asset-viewer-dialog")).toHaveAttribute("data-asset", svgId);
+    const img = body(page).locator("img.av-svg");
+    await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(100);
+    asked.length = 0;
+    await page.waitForTimeout(750);
+    expect(asked).toEqual([]);
+    await viewer(page).getByTestId("av-load-remote").click();
+    await expect(img).toHaveCount(0);
+    await expect.poll(() => colorOf(page, "rect", "fill")).toBe("rgb(4, 5, 6)");
+    await page.waitForTimeout(750);
+    for (const url of asked) expect(REMOTE_SVG).toContain(url);
+    expect(asked).toContain("https://cdn.example/far.png");
+    expect(await frameOf(page).locator(":root").getAttribute("data-ran")).toBeNull();
+    expect(referers).toEqual([]);
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByTestId("asset-viewer-dialog")).toHaveAttribute("data-asset", htmlId);
+
+    // Back here the choice stands, and Back still closes in one step.
+    await expect(body(page).locator("iframe")).toHaveAttribute("src", /remote=1$/);
+    await page.goBack();
+    await expect(viewer(page)).toHaveCount(0);
+    await expect(page).toHaveURL(r(`${p.base}/AVW/t/AVW-0004`));
+
+    // A reload asks again.
+    await page.goto(r(`${p.base}/AVW/t/AVW-0004?asset=${htmlId}`));
+    await expect(viewer(page).getByTestId("av-load-remote")).toBeVisible();
+    await expect(body(page).locator("iframe")).not.toHaveAttribute("src", /remote=1/);
+  });
+
+  test("?remote=1 opened as a tab runs nothing and has no origin", async ({ page }) => {
+    const { asked, referers } = await serveRemote(page.context());
+    for (const [file, remote] of [["remote.html", REMOTE_HTML], ["remote.svg", REMOTE_SVG]] as const) {
+      const id = await idOf("AVW-0004", file);
+      const path = r(`/api/projects/AVW/tasks/AVW-0004/assets/${id}`);
+      asked.length = 0;
+      await page.goto(`${p.base}${path}`);
+      await page.waitForTimeout(750);
+      expect(asked, file).toEqual([]);
+
+      const violations: string[] = [];
+      const onConsole = (message: { text(): string }): void => void violations.push(message.text());
+      page.on("console", onConsole);
+      await page.goto(`${p.base}${path}?remote=1`);
+      await expect.poll(() => asked.includes("https://cdn.example/far.png"), file).toBe(true);
+      await page.waitForTimeout(750);
+      page.off("console", onConsole);
+      for (const url of asked) expect(remote, file).toContain(url);
+      expect(new URL(page.url()).pathname, file).toBe(path);
+      expect(await page.locator(":root").getAttribute("data-ran"), file).toBeNull();
+      expect(await page.evaluate(() => self.origin), file).toBe("null");
+      expect(violations.join("\n"), file).toContain("sandboxed");
+    }
+    expect(referers).toEqual([]);
+  });
+
+  test("a replaced asset asks again", async ({ page }) => {
+    const { asked } = await serveRemote(page.context());
+    const id = await idOf("AVW-0004", "remote.html");
+    await page.goto(r(`${p.base}/AVW/t/AVW-0004?asset=${id}`));
+    await viewer(page).getByTestId("av-load-remote").click();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    const reply = await fetch(r(`${p.base}/api/projects/AVW/tasks/AVW-0004/assets/${id}`), {
+      method: "PUT",
+      body: '<!doctype html><h1>second</h1><img src="https://cdn.example/second.png">',
+    });
+    expect(reply.status).toBe(200);
+    asked.length = 0;
+    await expect(frameOf(page).locator("h1")).toHaveText("second");
+    await expect(body(page).locator("iframe")).not.toHaveAttribute("src", /remote=1/);
+    await page.waitForTimeout(750);
+    expect(asked).toEqual([]);
+    await viewer(page).getByTestId("av-load-remote").click();
+    await expect.poll(() => asked).toEqual(["https://cdn.example/second.png"]);
+  });
+
   test("a 5 MiB text transfers about 1 MiB and shows the truncation notice", async ({ page }) => {
     const id = await idOf("AVW-0003", "big.log");
     const cdp = await page.context().newCDPSession(page);
@@ -356,7 +541,7 @@ test.describe("asset viewer (spawned server, hermetic temp project)", () => {
   test("phone width: the viewer is full-screen with no horizontal scroll", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const all = await rows("AVW-0001");
-    for (const kind of ["html", "text", "image", "json"]) {
+    for (const kind of ["html", "svg", "text", "image", "json"]) {
       const row = all.find((entry) => entry.kind === kind)!;
       await page.goto(r(`${p.base}/AVW/t/AVW-0001?asset=${row.id}`));
       await expect(page.getByTestId("asset-viewer-dialog")).toHaveAttribute("data-asset", row.id);

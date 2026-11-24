@@ -248,7 +248,7 @@ fn the_by_name_route_serves_what_the_id_route_does() {
     ];
     for (name, bytes) in cases {
         let (aid, sha) = api.upload(name, bytes);
-        for query in ["", "?download=1", "?v=deadbeef"] {
+        for query in ["", "?download=1", "?v=deadbeef", "?v=deadbeef&remote=1"] {
             let by_id = api.get(&format!("/{aid}{query}"));
             let by_name = api.get(&format!("/by-name/{name}{query}"));
             assert_eq!(by_name.status, 200, "{name}: {}", by_name.body_str());

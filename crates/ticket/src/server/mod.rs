@@ -31,7 +31,10 @@
 //! prints the *actual* bound address (parallel-safe tests + friendly).
 
 mod api;
-pub use api::{asset_response_headers, ASSET_CSP_DOCUMENT, ASSET_CSP_INERT, ASSET_CSP_PDF};
+pub use api::{
+    asset_response_headers, ASSET_CSP_DOCUMENT, ASSET_CSP_DOCUMENT_REMOTE, ASSET_CSP_INERT,
+    ASSET_CSP_PDF,
+};
 mod assets;
 /// The SSE change feed (TCK-0021). `pub(crate)` so the command cores
 /// (`task`, `comments`, `questions`, `theme`, `sync`) can call the

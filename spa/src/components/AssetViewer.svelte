@@ -1,3 +1,11 @@
+<script module lang="ts">
+  import { SvelteSet } from "svelte/reactivity";
+
+  /** Asset contents the viewer let load remote content this session. In
+   * memory only — a reload asks again, as lib/markdown/render.ts does. */
+  const loadedRemote = new SvelteSet<string>();
+</script>
+
 <script lang="ts">
   // AssetViewer (TCK-97s7) — the preview BODY for one asset, by its
   // server-assigned `kind` (lib/assetKind.ts). No chrome: the dialog
@@ -6,8 +14,11 @@
   // Security, client side (the server's per-kind CSP is TCK-4wqq's):
   // - No markup from an asset ever enters our DOM. HTML renders in an
   //   `<iframe sandbox="">` (no scripts, no same-origin, no forms, no
-  //   popups, no top navigation); SVG only as an `<img>`; markdown through
+  //   popups, no top navigation); SVG as an `<img>`; markdown through
   //   the by-construction renderer; text and JSON as text nodes.
+  // - Nothing remote loads until "Load remote content" (TCK-a077): HTML then
+  //   reloads from `?remote=1`, and SVG moves to the same sandboxed iframe.
+  //   Always offered: entities, escapes and encodings hide a URL from a scan.
   // - Every img, iframe and fetch here sends no Referer.
   // - PDF is the one unsandboxed frame (Chrome refuses to run its viewer
   //   in a sandboxed one); a touch device gets Open/Download instead
@@ -19,7 +30,7 @@
   // fetched, HTML goes into the frame as `srcdoc` under the byte route's CSP
   // and SVG into the <img> as a data URL.
   import { MediaQuery } from "svelte/reactivity";
-  import { assetBytesUrl, assetDownloadUrl } from "../api/assets.ts";
+  import { assetBytesUrl, assetDownloadUrl, assetRemoteUrl } from "../api/assets.ts";
   import type { AssetRow } from "../api/types.ts";
   import { hasSourceView, humanSize, KIND_META, kindOf } from "../lib/assetKind.ts";
   import {
@@ -151,6 +162,19 @@
     return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${csp}">${source}`;
   }
 
+  // Remembered per content: a replaced asset asks again.
+  const remoteKey = $derived(`${ticketId}/${asset.id}@${asset.sha256}`);
+  /** Never for unsaved text: typing must not send a request. */
+  const remote = $derived(given === undefined && loadedRemote.has(remoteKey));
+  const frameSrc = $derived(given !== undefined ? undefined : remote ? assetRemoteUrl(url) : url);
+
+  let noteEl: HTMLElement | undefined = $state();
+  function loadRemote(): void {
+    loadedRemote.add(remoteKey);
+    // The button goes; the focus stays in the dialog, where ←/→ work.
+    noteEl?.focus({ preventScroll: true });
+  }
+
   let zoomed = $state(false);
   $effect(() => {
     void url;
@@ -190,23 +214,44 @@
         <img class="av-img" class:zoomed src={url} alt={asset.caption ?? asset.filename} referrerpolicy="no-referrer" />
       </button>
     </div>
-  {:else if mode === "svg"}
-    <div class="av-scroll av-checker">
-      <img class="av-img av-svg" src={given === undefined ? url : diagramDataUrl(given)} alt={asset.caption ?? asset.filename} referrerpolicy="no-referrer" />
-    </div>
-  {:else if mode === "html"}
-    <p class="av-sandbox" data-testid="av-sandbox-note">
-      <AssetIcon name="lock" />Sandboxed preview — scripts, forms and same-origin access are off.
-    </p>
-    <iframe
-      class="av-frame av-html"
-      sandbox=""
-      src={given === undefined ? url : undefined}
-      srcdoc={given === undefined ? undefined : previewDocument(given)}
-      referrerpolicy="no-referrer"
-      loading="lazy"
-      title={asset.filename}
-    ></iframe>
+  {:else if mode === "html" || mode === "svg"}
+    {#if mode === "html" || given === undefined}
+      <div class="av-sandbox" data-testid="av-sandbox-note" tabindex="-1" bind:this={noteEl}>
+        <AssetIcon name="lock" />
+        <span class="av-sandbox-text">
+          {#if remote}
+            Sandboxed preview — remote styles, fonts and images are on; scripts, forms and same-origin access are off.
+          {:else if mode === "svg"}
+            Shown as an image — scripts and remote content are off.
+          {:else}
+            Sandboxed preview — scripts, forms, same-origin access and remote content are off.
+          {/if}
+        </span>
+        {#if given === undefined && !remote}
+          <button type="button" class="tk-btn tk-btn-secondary tk-btn-sm" data-testid="av-load-remote" onclick={loadRemote}
+            >Load remote content</button
+          >
+        {/if}
+      </div>
+    {/if}
+    {#if mode === "html" || remote}
+      <!-- A new element per URL: a changed src would add a history entry. -->
+      {#key frameSrc}
+        <iframe
+          class="av-frame av-html"
+          sandbox=""
+          src={frameSrc}
+          srcdoc={given === undefined ? undefined : previewDocument(given)}
+          referrerpolicy="no-referrer"
+          loading="lazy"
+          title={asset.filename}
+        ></iframe>
+      {/key}
+    {:else}
+      <div class="av-scroll av-checker">
+        <img class="av-img av-svg" src={given === undefined ? url : diagramDataUrl(given)} alt={asset.caption ?? asset.filename} referrerpolicy="no-referrer" />
+      </div>
+    {/if}
   {:else if mode === "pdf"}
     {#if coarse}
       {@render card("This device shows only the first page inline — open or download the PDF.")}
@@ -322,8 +367,13 @@
     display: flex;
     font-size: var(--tk-font-size-xs);
     gap: 6px;
-    margin: 0;
     padding: 5px 14px;
+  }
+  .av-sandbox-text {
+    flex: 1;
+  }
+  .av-sandbox button {
+    flex: none;
   }
   .av-doc {
     flex: 1;

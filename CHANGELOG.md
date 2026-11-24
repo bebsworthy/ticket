@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-a077 — Load remote content in an HTML or SVG preview.** The asset
+  viewer still loads nothing remote by itself; a `Load remote content` button
+  reloads the preview with the `https:` stylesheets, fonts and images it links.
+  Scripts never run, before or after. The choice is for that file's content and
+  that page session: a replaced file, or a reload, asks again.
 - **TCK-sscm — What changed since a point.** `ticket changes --since` lists
   what happened to the tickets since a commit, a date or your own last mark
   (`--mark`): created, closed and moved with their reasons, retitled, deleted,

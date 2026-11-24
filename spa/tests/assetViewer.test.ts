@@ -138,7 +138,7 @@ describe("AssetViewer by kind", () => {
     const img = host.querySelector<HTMLImageElement>("img.av-img")!;
     expect(img.getAttribute("src")).toBe(urlOf(asset));
     expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(host.querySelector("svg, object, embed, iframe")).toBeNull();
+    expect(host.querySelector(".av-scroll svg, object, embed, iframe")).toBeNull();
     expect(fetches).toEqual([]);
   });
 
@@ -153,6 +153,61 @@ describe("AssetViewer by kind", () => {
     expect(frame.getAttribute("title")).toBe(asset.filename);
     expect(host.querySelector('[data-testid="av-sandbox-note"]')).not.toBeNull();
     expect(fetches).toEqual([]);
+  });
+
+  it.each(["html", "svg"] as const)("%s: remote content on a click, per content, in the same sandbox", (kind) => {
+    const asset = row(kind, { id: `a-remote-${kind}`, sha256: "01".repeat(32) });
+    const q = <T extends Element>(host: HTMLElement, selector: string): T | null => host.querySelector<T>(selector);
+    const button = (host: HTMLElement) => q<HTMLButtonElement>(host, '[data-testid="av-load-remote"]');
+    const blocked = (host: HTMLElement): void => {
+      expect(button(host)?.textContent).toBe("Load remote content");
+      expect(host.innerHTML).not.toContain("remote=1");
+      expect(q(host, kind === "svg" ? "iframe" : "img")).toBeNull();
+    };
+    const loaded = (host: HTMLElement, src: string): void => {
+      const frame = q<HTMLIFrameElement>(host, "iframe")!;
+      expect(frame.getAttribute("src")).toBe(src);
+      expect(frame.getAttribute("sandbox")).toBe("");
+      expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+      expect(button(host)).toBeNull();
+      expect(q(host, "img")).toBeNull();
+    };
+
+    let host = view(asset);
+    blocked(host);
+    const before = q(host, "iframe");
+    button(host)!.click();
+    flushSync();
+    loaded(host, `${urlOf(asset)}?remote=1`);
+    expect(q(host, "iframe")).not.toBe(before); // no history entry
+    expect(document.activeElement).toBe(q(host, '[data-testid="av-sandbox-note"]'));
+
+    // Another mount of the same content keeps it; the source view and other
+    // content (a replaced file), another asset and the editor do not.
+    cleanup?.();
+    host = view(asset);
+    loaded(host, `${urlOf(asset)}?remote=1`);
+    cleanup?.();
+    host = view(asset, { view: "source" });
+    expect(host.innerHTML).not.toContain("remote");
+    for (const other of [{ ...asset, sha256: "02".repeat(32) }, { ...asset, id: `a-other-${kind}` }]) {
+      cleanup?.();
+      blocked(view(other));
+    }
+    cleanup?.();
+    const draft = mountInto(AssetViewer, { ticketId: ID, asset, assetUrls: urls(asset), scheme: "light" as const, text: "<svg/>" });
+    cleanup = draft.destroy;
+    expect(button(draft.target)).toBeNull();
+    expect(draft.target.innerHTML).not.toContain("remote=1");
+    expect(q(draft.target, "iframe")?.getAttribute("srcdoc") ?? "").not.toContain("https:");
+  });
+
+  it("remote content is offered for html and svg only", () => {
+    for (const kind of ["image", "markdown", "mermaid", "json", "text", "pdf", "other"] as const) {
+      const host = view(row(kind));
+      expect(host.querySelector('[data-testid="av-load-remote"]'), kind).toBeNull();
+      cleanup?.();
+    }
   });
 
   it("pdf: an unsandboxed iframe (Chrome refuses a sandboxed PDF viewer)", () => {

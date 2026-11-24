@@ -2182,6 +2182,14 @@ async fn asset_upload(
 /// TCK-97s7 and the tests assert it.
 pub const ASSET_CSP_DOCUMENT: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; \
                                       img-src data:; font-src data:; frame-ancestors 'self'";
+/// The HTML and SVG policy under `?remote=1` (TCK-a077): `https:`
+/// stylesheets, fonts and images as well, and nothing else — no scripts,
+/// frames, media or connections, and the same `sandbox`, so a tab that
+/// opens the URL directly runs nothing either. `base-uri` and `form-action`
+/// do not fall back to `default-src`: they are closed by name.
+pub const ASSET_CSP_DOCUMENT_REMOTE: &str =
+    "sandbox; default-src 'none'; style-src 'unsafe-inline' https:; img-src data: https:; \
+     font-src data: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 /// The CSP for raster images and `other` (nothing in them should load or
 /// run anything).
 pub const ASSET_CSP_INERT: &str = "sandbox; default-src 'none'";
@@ -2194,19 +2202,27 @@ pub const ASSET_CSP_PDF: &str = "frame-ancestors 'self'";
 /// `Content-Type`, `Content-Disposition` and `Content-Security-Policy` per
 /// kind, plus the headers every 200 carries (`nosniff`, `no-store`,
 /// `no-referrer`, same-origin CORP). The caller adds the `ETag`.
-/// `download` forces `attachment` for any kind (`?download=1`).
+/// `download` forces `attachment` for any kind (`?download=1`); `remote`
+/// (`?remote=1`) picks [`ASSET_CSP_DOCUMENT_REMOTE`] for HTML and SVG and
+/// changes nothing for any other kind.
 pub fn asset_response_headers(
     kind: AssetKind,
     mime: &str,
     filename: &str,
     download: bool,
+    remote: bool,
 ) -> HeaderMap {
+    let rich_document = if remote {
+        ASSET_CSP_DOCUMENT_REMOTE
+    } else {
+        ASSET_CSP_DOCUMENT
+    };
     let (content_type, inline, csp) = match kind {
         // `from_mime` maps only the four raster mimes to Image, so the
         // stored value is a known-safe type.
         AssetKind::Image => (mime, true, ASSET_CSP_INERT),
-        AssetKind::Svg => ("image/svg+xml", true, ASSET_CSP_DOCUMENT),
-        AssetKind::Html => ("text/html; charset=utf-8", true, ASSET_CSP_DOCUMENT),
+        AssetKind::Svg => ("image/svg+xml", true, rich_document),
+        AssetKind::Html => ("text/html; charset=utf-8", true, rich_document),
         AssetKind::Markdown | AssetKind::Mermaid | AssetKind::Json | AssetKind::Text => {
             ("text/plain; charset=utf-8", true, ASSET_CSP_DOCUMENT)
         }
@@ -2270,7 +2286,8 @@ fn disposition_filename(filename: &str) -> String {
 /// `GET /api/projects/{code}/tasks/{id}/assets/{aid}` — the bytes, streamed from the
 /// mirror file after the row's sha256 verifies them. `ETag: <sha256>` with
 /// `If-None-Match` → 304; the per-kind type, disposition and CSP from
-/// [`asset_response_headers`]; `?download=1` forces `attachment`.
+/// [`asset_response_headers`]; `?download=1` forces `attachment`, `?remote=1`
+/// lets an HTML or SVG document load `https:` styles, fonts and images.
 /// NOT the envelope — a raw-byte channel (the `desc get` philosophy).
 async fn asset_bytes(
     ProjectPath(project): ProjectPath,
@@ -2316,8 +2333,12 @@ async fn serve_asset(
     id: String,
     pick: AssetPick,
 ) -> Response {
-    let download = match parse_query(uri).and_then(|query| query.one("download")) {
-        Ok(value) => value.as_deref() == Some("1"),
+    let flags = parse_query(uri).and_then(|query| {
+        let on = |value: Option<String>| value.as_deref() == Some("1");
+        Ok((on(query.one("download")?), on(query.one("remote")?)))
+    });
+    let (download, remote) = match flags {
+        Ok(flags) => flags,
         Err(err) => return error_response(err),
     };
     #[derive(Debug)]
@@ -2395,7 +2416,7 @@ async fn serve_asset(
             .into_response();
     }
     let mut response_headers =
-        asset_response_headers(asset.kind, &asset.mime, &asset.filename, download);
+        asset_response_headers(asset.kind, &asset.mime, &asset.filename, download, remote);
     if let Ok(value) = HeaderValue::from_str(&etag) {
         response_headers.insert(header::ETAG, value);
     }

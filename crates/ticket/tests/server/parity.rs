@@ -915,9 +915,11 @@ fn asset_byte_route_serves_per_kind_headers_and_etag() {
     // TCK-4wqq: one upload-and-GET per kind, every header asserted. The
     // policy strings are byte-exact (TCK-97s7 relies on them).
     const DOCUMENT: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
+    const REMOTE: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
     const INERT: &str = "sandbox; default-src 'none'";
     const PDF: &str = "frame-ancestors 'self'";
     assert_eq!(ticket::server::ASSET_CSP_DOCUMENT, DOCUMENT);
+    assert_eq!(ticket::server::ASSET_CSP_DOCUMENT_REMOTE, REMOTE);
     assert_eq!(ticket::server::ASSET_CSP_INERT, INERT);
     assert_eq!(ticket::server::ASSET_CSP_PDF, PDF);
     let assert_common = |reply: &Reply| {
@@ -1036,6 +1038,31 @@ fn asset_byte_route_serves_per_kind_headers_and_etag() {
             "{name}"
         );
         assert_eq!(reply.body, *bytes, "{name}");
+        // TCK-a077: `?remote=1` changes one header of two kinds.
+        let with_flag = request(port, "GET", &format!("{path}?remote=1"), &[], None);
+        assert_eq!(with_flag.status, 200, "{name}");
+        let csp = if matches!(*kind, "html" | "svg") {
+            REMOTE
+        } else {
+            *csp
+        };
+        let but_csp = |reply: &Reply| {
+            let mut headers = reply.headers.clone();
+            headers.retain(|(name, _)| name != "date" && name != "content-security-policy");
+            headers
+        };
+        assert_eq!(with_flag.header("content-security-policy"), csp, "{name}");
+        assert_eq!(but_csp(&with_flag), but_csp(&reply), "{name}");
+        assert_eq!(with_flag.body, *bytes, "{name}");
+        // Only `1` is the flag.
+        for other in ["remote=0", "remote=true", "remote"] {
+            let off = request(port, "GET", &format!("{path}?{other}"), &[], None);
+            assert_eq!(
+                off.header("content-security-policy"),
+                reply.header("content-security-policy"),
+                "{name}?{other}"
+            );
+        }
         // `?download=1` forces attachment for any kind.
         let reply = request(port, "GET", &format!("{path}?download=1"), &[], None);
         assert_eq!(reply.status, 200, "{name}");
@@ -1049,7 +1076,10 @@ fn asset_byte_route_serves_per_kind_headers_and_etag() {
         assert_eq!(reply.header("content-type"), *content_type, "{name}");
     }
     // HTML served directly runs no script: a sandbox without allow-scripts.
-    assert!(DOCUMENT.starts_with("sandbox;") && !DOCUMENT.contains("allow-"));
+    for policy in [DOCUMENT, REMOTE] {
+        assert!(policy.starts_with("sandbox;") && !policy.contains("allow-"));
+        assert!(policy.contains("default-src 'none'") && !policy.contains("script-src"));
+    }
 
     // The list route and the task payload carry kind + reference.
     let reply = request(
