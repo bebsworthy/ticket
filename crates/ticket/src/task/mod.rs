@@ -229,18 +229,25 @@ pub fn new_with_parent(
     )
     .with_warnings(drift_warnings(std::slice::from_ref(&report)))
     .with_notes(import_notes(&[report]))
-    .with_advice(status_advice(None, &ticket));
+    .with_advice(status_advice(resolved, None, &ticket)?);
     Ok(parent::attach(out, hints))
 }
 
 /// The advice on the status `new` just entered (`old` is `None` on a
-/// creation): `todo_without_spec` (TCK-ma7j). Nothing when the status did
-/// not change.
-fn status_advice(old: Option<&Ticket>, new: &Ticket) -> Vec<Advice> {
-    let mut advice = Vec::new();
+/// creation): `todo_without_spec` (TCK-ma7j), `open_blockers` (TCK-8aa8).
+/// Nothing when the status did not change.
+fn status_advice(
+    resolved: &ResolvedProject,
+    old: Option<&Ticket>,
+    new: &Ticket,
+) -> Result<Vec<Advice>, TicketError> {
     if old.is_some_and(|old| old.status == new.status) {
-        return advice;
+        return Ok(Vec::new());
     }
+    if new.status == TicketStatus::Doing.as_str() {
+        return open_blockers(resolved, &new.id);
+    }
+    let mut advice = Vec::new();
     if new.todo_without_spec() {
         let id = &new.id;
         advice.push(todo_without_spec(
@@ -252,7 +259,28 @@ fn status_advice(old: Option<&Ticket>, new: &Ticket) -> Vec<Advice> {
             ),
         ));
     }
-    advice
+    Ok(advice)
+}
+
+/// The advice on a ticket that just started (TCK-8aa8): its open blockers,
+/// by the one readiness rule (its blocking questions are not part of it).
+fn open_blockers(resolved: &ResolvedProject, id: &str) -> Result<Vec<Advice>, TicketError> {
+    let reasons = resolved.store.not_ready_for(id)?;
+    let blockers = reasons.blockers();
+    let Some(first) = blockers.first() else {
+        return Ok(Vec::new());
+    };
+    let count = blockers.len();
+    Ok(vec![Advice {
+        kind: "open_blockers",
+        message: format!(
+            "{id} has {count} open blocker{}: {}.\n  \
+             Look first:     ticket task {first}",
+            if count == 1 { "" } else { "s" },
+            reasons.blocker_list()
+        ),
+        data: json!({ "id": id, "blockers": reasons.blocked_json() }),
+    }])
 }
 
 /// `next`'s advice on the ticket it hands out (TCK-ma7j): a todo ticket
@@ -432,11 +460,12 @@ pub fn update_with(
         report.merge(&mirror::regenerate_ticket(resolved, other)?);
     }
     let hints = status_hints(resolved, &old, &new, &before)?;
+    let advice = status_advice(resolved, Some(&old), &new)?;
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
             .with_notes(import_notes(&[report]))
-            .with_advice(status_advice(Some(&old), &new));
+            .with_advice(advice);
         parent::attach(out, hints)
     })
 }
@@ -505,11 +534,12 @@ pub fn move_positioned_with(
         report.merge(&mirror::regenerate_ticket(resolved, other)?);
     }
     let hints = status_hints(resolved, &old, &new, &before)?;
+    let advice = status_advice(resolved, Some(&old), &new)?;
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
             .with_notes(import_notes(&[report]))
-            .with_advice(status_advice(Some(&old), &new));
+            .with_advice(advice);
         parent::attach(out, hints)
     })
 }
@@ -559,11 +589,18 @@ pub(crate) fn claim_as(
         report.merge(&mirror::regenerate_ticket(resolved, other)?);
     }
     let hints = status_hints(resolved, &old, &new, &before)?;
+    // A claim starts the ticket whatever its status was; `must_be_ready`
+    // has just refused an open blocker.
+    let advice = if must_be_ready {
+        Vec::new()
+    } else {
+        open_blockers(resolved, id)?
+    };
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
             .with_notes(import_notes(&[report]))
-            .with_advice(status_advice(Some(&old), &new));
+            .with_advice(advice);
         parent::attach(out, hints)
     })
 }

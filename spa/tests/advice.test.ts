@@ -1,19 +1,36 @@
-// Todo without a spec (TCK-ma7j): the pure half of lib/advice.ts, and the
-// board wiring over jsdom against a fake server that answers a move into
-// todo the way the real one does (`data.warnings` gains an advice object).
+// Advice (todo without a spec, TCK-ma7j; open blockers, TCK-8aa8): the pure
+// half of lib/advice.ts, and the board wiring over jsdom against a fake
+// server that answers a move into todo or doing the way the real one does
+// (`data.warnings` gains an advice object).
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConflictError, request } from "../src/api/envelope.ts";
 import type { Ticket } from "../src/api/types.ts";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
-import { lacksSpec, noSpecLine, specEditHref, todoWithoutSpec, warningTexts } from "../src/lib/advice.ts";
+import {
+  blockedLine,
+  blockerAction,
+  lacksSpec,
+  noSpecLine,
+  openBlockers,
+  specEditHref,
+  todoWithoutSpec,
+  warningTexts,
+} from "../src/lib/advice.ts";
 import { hintTexts } from "../src/lib/parents.ts";
 import TicketViews from "../src/routes/TicketViews.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { apiUrl, jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 const advice = (id: string) => ({ kind: "todo_without_spec", message: `${id} is in todo …`, data: { id } });
+const started = (id: string, ...blockers: (string | [string, string])[]) => ({
+  id,
+  blockers: blockers.map((entry) => {
+    const [blocker, via] = typeof entry === "string" ? [entry, null] : entry;
+    return { kind: "blocked", blocker, via };
+  }),
+});
 
 describe("data.warnings (strings and advice objects)", () => {
   const hint = { parent: "TCK-1", parent_status: "todo", suggested_status: "doing", kind: "match", open_children: [] };
@@ -24,7 +41,14 @@ describe("data.warnings (strings and advice objects)", () => {
     expect(todoWithoutSpec(data)).toEqual(["TCK-2"]);
     expect(hintTexts(data)).toEqual(["note: parent"]);
     expect(todoWithoutSpec({ warnings: [{ kind: "other", message: "m", data: { id: "X" } }] })).toEqual([]);
-    for (const none of [null, undefined, {}, { warnings: [] }]) expect(todoWithoutSpec(none)).toEqual([]);
+    const blocked = { warnings: ["drift", { kind: "open_blockers", message: "m", data: started("TCK-2", "TCK-9") }] };
+    expect(openBlockers(blocked)).toEqual([started("TCK-2", "TCK-9")]);
+    expect(todoWithoutSpec(blocked)).toEqual([]);
+    expect(openBlockers(data)).toEqual([]);
+    for (const none of [null, undefined, {}, { warnings: [] }]) {
+      expect(todoWithoutSpec(none)).toEqual([]);
+      expect(openBlockers(none)).toEqual([]);
+    }
   });
 
   it("the 409 channel carries the strings only", async () => {
@@ -47,11 +71,25 @@ it("words, links and the badge rule", () => {
   expect(lacksSpec({ status: "backlog", spec: "" })).toBe(false);
 });
 
+it("the words and the action of open blockers", () => {
+  const one = started("TCK-2", "TCK-8");
+  const several = started("TCK-3", "TCK-8", ["TCK-9", "TCK-1"]);
+  expect(blockedLine([one])).toBe("Blocked by TCK-8.");
+  expect(blockedLine([one], true)).toBe("TCK-2 is blocked by TCK-8.");
+  expect(blockedLine([several])).toBe("Blocked by TCK-8, TCK-9 (via TCK-1).");
+  expect(blockedLine([started("TCK-2", "A", "B", "C", "D", "E")])).toBe("Blocked by A, B, C and 2 more.");
+  expect(blockedLine([one, several], true)).toBe("2 have open blockers.");
+  expect(blockerAction([])).toBeNull();
+  expect(blockerAction([one, started("TCK-4", "TCK-8")])).toEqual({ label: "Open blocker", id: "TCK-8" });
+  expect(blockerAction([several])).toEqual({ label: "Open TCK-8", id: "TCK-8" });
+});
+
 // --- the board ------------------------------------------------------------------------
 
 const IDS = ["TCK-0001", "TCK-0002", "TCK-0003"];
 let statusById: Record<string, string> = {};
 let specById: Record<string, string> = {};
+let blockersById: Record<string, string[]> = {};
 let patches: Array<{ id: string; status: string }> = [];
 
 const row = (id: string): Ticket => ({
@@ -90,10 +128,16 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     const { status } = JSON.parse(String(init.body)) as { status: string };
     patches.push({ id, status });
     const entered = status === "todo" && statusById[id] !== "todo" && !specById[id];
+    const blockers = status === "doing" && statusById[id] !== "doing" ? (blockersById[id] ?? []) : [];
+    const warnings = [
+      ...(entered ? [advice(id)] : []),
+      ...(blockers.length > 0 ? [{ kind: "open_blockers", message: "m", data: started(id, ...blockers) }] : []),
+    ];
     statusById[id] = status;
-    return Promise.resolve(ok({ ticket: row(id), changed: { status }, ...(entered ? { warnings: [advice(id)] } : {}) }));
+    return Promise.resolve(ok({ ticket: row(id), changed: { status }, ...(warnings.length > 0 ? { warnings } : {}) }));
   }
-  return Promise.resolve(ok({}));
+  if (id) return new Promise(() => {}); // the peek's ticket: opening is all this suite checks
+  return Promise.resolve(ok(pathname.endsWith("/comments") || pathname.endsWith("/questions") ? [] : {}));
 }
 
 describe("the board", () => {
@@ -103,6 +147,7 @@ describe("the board", () => {
   beforeEach(async () => {
     statusById = { "TCK-0001": "backlog", "TCK-0002": "backlog", "TCK-0003": "doing" };
     specById = {};
+    blockersById = {};
     patches = [];
     localStorage.clear();
     resetQueries();
@@ -205,5 +250,32 @@ describe("the board", () => {
     expect(labels(toast)).toEqual(["Undo", "Move 2 to backlog"]);
     click(toast, "toast-park");
     await until(() => patches.filter((p) => p.status === "backlog").length === 2);
+  });
+
+  it("starting a blocked ticket names its blocker and opens it in the peek", async () => {
+    blockersById["TCK-0001"] = ["TCK-0002"];
+    await menuMove("TCK-0001", "doing");
+    const toast = await toastWith("TCK-0001 → doing");
+    expect(toast.textContent).toContain("Blocked by TCK-0002.");
+    expect(labels(toast)).toEqual(["Undo", "Open blocker"]);
+    click(toast, "toast-open-blocker");
+    await until(() => new URLSearchParams(location.search).get("peek") === "TCK-0002");
+  });
+
+  it("starting a ticket nothing blocks moves in silence", async () => {
+    await menuMove("TCK-0001", "doing");
+    expect(labels(await toastWith("TCK-0001 → doing"))).toEqual(["Undo"]);
+  });
+
+  it("a bulk start counts the blocked ones", async () => {
+    blockersById = { "TCK-0001": ["TCK-0003"], "TCK-0002": ["TCK-0003"] };
+    await until(() => card("TCK-0002"));
+    for (const name of ["j", "x", "x", "4"]) {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+      flushSync();
+    }
+    const toast = await toastWith("moved 2 → doing");
+    expect(toast.textContent).toContain("2 have open blockers.");
+    expect(labels(toast)).toEqual(["Undo", "Open blocker"]);
   });
 });

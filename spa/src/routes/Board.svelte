@@ -48,7 +48,15 @@
     type FixAction,
     type ParentHint,
   } from "../lib/parents.ts";
-  import { noSpecLine, specEditHref, todoWithoutSpec } from "../lib/advice.ts";
+  import {
+    blockedLine,
+    blockerAction,
+    noSpecLine,
+    openBlockers,
+    specEditHref,
+    todoWithoutSpec,
+    type OpenBlockers,
+  } from "../lib/advice.ts";
   import { requestParentPicker } from "../lib/relationsCommands.svelte.ts";
   import { themesList } from "../api/registry.ts";
   import { invalidate, useQuery, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
@@ -274,7 +282,8 @@
   let conflict = $state<{ commands: string[]; reason: string } | null>(null);
   // G4 (TCK-0034): toasts may carry an UNDO action — a move's counter-move.
   // TCK-0116: Undo + the parent-hint fix; TCK-ma7j: a ticket that entered
-  // todo without a spec adds Write spec + Move to backlog.
+  // todo without a spec adds Write spec + Move to backlog; TCK-8aa8: one
+  // that started blocked adds Open blocker.
   type ToastAction = { label: string; run: () => void; testid?: string };
   let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
   let toastSeq = 0;
@@ -302,10 +311,26 @@
     return { label: fix.label, run: () => void applyFix(fix), testid: "toast-fix" };
   }
 
-  /** `label` + the response's no-spec and parent-hint lines (when any fired). */
+  /** `label` + the response's advice and parent-hint lines (when any fired). */
   function withHintText(label: string, data: unknown): string {
-    const bare = todoWithoutSpec(data);
-    return [label, ...(bare.length > 0 ? [noSpecLine(bare)] : []), ...hintTexts(data)].join("\n");
+    return [label, ...adviceLines(todoWithoutSpec(data), openBlockers(data)), ...hintTexts(data)].join("\n");
+  }
+
+  /** The advice lines; `named` when the toast is about more tickets. */
+  function adviceLines(bare: string[], started: OpenBlockers[], named = false): string[] {
+    return [
+      ...(bare.length > 0 ? [noSpecLine(bare, named)] : []),
+      ...(started.length > 0 ? [blockedLine(started, named)] : []),
+    ];
+  }
+
+  /** The actions of the advice on these tickets. */
+  function adviceActions(bare: string[], started: OpenBlockers[]): ToastAction[] {
+    const open = blockerAction(started);
+    return [
+      ...specActions(bare),
+      ...(open ? [{ label: open.label, run: () => openRelated(open.id), testid: "toast-open-blocker" }] : []),
+    ];
   }
 
   /** The two ways out of todo without a spec (TCK-ma7j): write it, or park
@@ -337,7 +362,7 @@
       invalidate(`/api/tasks/${fix.parent}`);
       toast(
         withHintText(`${fix.parent} → ${fix.to}`, result),
-        ...specActions(todoWithoutSpec(result)),
+        ...adviceActions(todoWithoutSpec(result), openBlockers(result)),
         fixAction(hintsOf(result)),
       );
     } catch (error) {
@@ -505,7 +530,7 @@
           bare.length > 0 && from === "backlog"
             ? undefined
             : { label: "Undo", run: () => void moveTicket(id, from) },
-          ...specActions(bare),
+          ...adviceActions(bare, openBlockers(result.data)),
           fixAction(hintsOf(result.data)),
         );
       }
@@ -557,6 +582,7 @@
     const undo: UndoStep[] = [];
     const hints: ParentHint[] = [];
     const bare: string[] = [];
+    const started: OpenBlockers[] = [];
     let failure: string | null = null;
     for (const id of ids) {
       const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
@@ -576,6 +602,7 @@
         if (result.kind === "applied") {
           hints.push(...hintsOf(result.data));
           bare.push(...todoWithoutSpec(result.data));
+          started.push(...openBlockers(result.data));
         }
       } else if (result.kind === "failed") {
         failure = (result.error as Error).message;
@@ -599,13 +626,13 @@
     const fixLabel = bulkFixLabel(settledHints);
     const text = [
       summary(undo.length),
-      ...(bare.length > 0 ? [noSpecLine(bare, undo.length > 1)] : []),
+      ...adviceLines(bare, started, undo.length > 1),
       ...settledHints.map(describeHint),
     ].join("\n");
     toast(
       text,
       undo.length > 0 ? { label: "Undo", run: () => void replayBulkUndo(undo) } : undefined,
-      ...specActions(bare),
+      ...adviceActions(bare, started),
       fixLabel
         ? { label: fixLabel, run: () => void applyFixes(settledHints.map(fixFor)), testid: "toast-fix" }
         : undefined,
@@ -898,13 +925,13 @@
     return map;
   });
 
-  /** Open a parent the way a card opens: peek on the board. */
-  function openParent(parentId: string): void {
-    if (rowById.has(parentId)) {
-      selectedId = parentId;
-      anchorId = parentId;
+  /** Open a parent or a blocker the way a card opens: peek on the board. */
+  function openRelated(id: string): void {
+    if (rowById.has(id)) {
+      selectedId = id;
+      anchorId = id;
     }
-    showPeek(parentId);
+    showPeek(id);
   }
 
   /** Set parent…: the peek's relations picker, preset to the Parent kind. */
@@ -939,7 +966,7 @@
           break;
         case "open-parent": {
           const parent = selectedId ? rowById.get(selectedId)?.parent : null;
-          if (parent) openParent(parent);
+          if (parent) openRelated(parent);
           break;
         }
       }
@@ -957,7 +984,7 @@
     // TCK-0116: a child created under a parent may fire the parent rule.
     toast(
       withHintText(`created ${id}`, data),
-      ...specActions(todoWithoutSpec(data)),
+      ...adviceActions(todoWithoutSpec(data), openBlockers(data)),
       fixAction(hintsOf(data)),
     );
   }
@@ -1340,7 +1367,7 @@
           onPeek={onCardPeek}
           {variant}
           parentTitle={ticket.parent ? (rowById.get(ticket.parent)?.title ?? null) : null}
-          onOpenParent={openParent}
+          onOpenParent={openRelated}
           onShowChildren={() => showChildren(ticket.id)}
           onSetParent={() => setParentFor(ticket)}
           onNewChild={() => openComposer(undefined, ticket.id)}

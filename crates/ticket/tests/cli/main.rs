@@ -31,6 +31,7 @@ mod list;
 mod merge_driver;
 mod mirror;
 mod no_spec;
+mod open_blockers;
 mod plan;
 mod project;
 mod questions;

@@ -3,9 +3,9 @@ id: TCK-8aa8
 
 title: Warn when starting a ticket that still has open blockers
 
-status: backlog
-closed:
-status_changed: 2026-11-24T04:24:16Z
+status: done
+closed: 2026-11-24T09:53:57Z
+status_changed: 2026-11-24T09:53:57Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-9kq8, TCK-f0k4]
 
 parent:
 
-rank: 4997120
+rank:
 ---
 
 # Description

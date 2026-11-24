@@ -92,7 +92,8 @@ Invariants:
 - **Readiness** — can this ticket start now: no open blocker (its own or
   an ancestor's), no open `blocking` question, no assignee. One rule
   (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `plan`
-  and `ready`; advisory, it never refuses a write. A todo ticket without
+  and `ready`; advisory, it never refuses a write (starting a blocked
+  ticket warns: `open_blockers`). A todo ticket without
   a spec is ready and flagged (`Ticket::todo_without_spec`).
 - **Board order** — `card_rank`, a lexicographic key per open column
   (`store/rank.rs`). It is the priority order (`list`, `next`, `order`) and

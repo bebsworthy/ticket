@@ -158,7 +158,8 @@ Exit codes:
    claims it first, it moves on to the next one; exit 1 only means every
    candidate was taken. Claim a specific ticket with
    `ticket task <ID> claim` (exit 1 = someone already holds it: pick
-   another, never take it over), and `ticket task <ID> unclaim` when you
+   another, never take it over; a `warning: … open blockers` means other work
+   comes first: read it before you go on), and `ticket task <ID> unclaim` when you
    stop without finishing (then `move todo`). Your identity is
    the detected agent plus your human's git name (`agent:claude for Ada`).
    **Set `TICKET_AGENT` to a name of your own** (e.g. `TICKET_AGENT=auth`,

@@ -97,7 +97,14 @@
     type MetaOverrides,
     type MetaValue,
   } from "../lib/editor.svelte.ts";
-  import { noSpecLine, specEditHref, todoWithoutSpec } from "../lib/advice.ts";
+  import {
+    blockedLine,
+    blockerAction,
+    noSpecLine,
+    openBlockers,
+    specEditHref,
+    todoWithoutSpec,
+  } from "../lib/advice.ts";
   import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
   import { newTicketIn, originOf, views } from "../lib/ticketViews.svelte.ts";
   import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
@@ -378,16 +385,17 @@
     toasts = toasts.filter((row) => row.id !== id);
   }
 
-  // --- advice (TCK-0116, TCK-ma7j) ----------------------------------------------------------
+  // --- advice (TCK-0116, TCK-ma7j, TCK-8aa8) ------------------------------------------------
 
-  /** A mutation response carried §4.4 parent hints or left a ticket in todo
-   * without a spec: toast the message, with a one-click fix built from the
-   * first hint and the two ways out of a missing spec. False when it
-   * carried neither. */
+  /** A mutation response carried §4.4 parent hints, left a ticket in todo
+   * without a spec or started a blocked one: toast the message, with a
+   * one-click fix built from the first hint, the two ways out of a missing
+   * spec and the way to the blocker. False when it carried none. */
   function showHints(data: unknown): boolean {
     const hints = hintsOf(data);
     const bare = todoWithoutSpec(data);
-    if (hints.length === 0 && bare.length === 0) return false;
+    const started = openBlockers(data);
+    if (hints.length === 0 && bare.length === 0 && started.length === 0) return false;
     const actions: ToastAction[] = [];
     const id = bare[0];
     if (id !== undefined) {
@@ -400,11 +408,24 @@
         },
       );
     }
+    const open = blockerAction(started);
+    if (open) {
+      actions.push({
+        label: open.label,
+        run: () => router.go(`/${projectCode}/t/${encodeURIComponent(open.id)}`),
+        testid: "toast-open-blocker",
+      });
+    }
     if (hints.length > 0) {
       const fix = fixFor(hints[0]!);
       actions.push({ label: fix.label, run: () => void applyFix(fix), testid: "toast-fix" });
     }
-    toast([...(bare.length > 0 ? [noSpecLine(bare)] : []), ...hintTexts(data)].join("\n"), actions);
+    const lines = [
+      ...(bare.length > 0 ? [noSpecLine(bare)] : []),
+      ...(started.length > 0 ? [blockedLine(started)] : []),
+      ...hintTexts(data),
+    ];
+    toast(lines.join("\n"), actions);
     return true;
   }
 

@@ -10,6 +10,13 @@ export interface Advice {
   data: { id: string };
 }
 
+/** The `open_blockers` data: a ticket that started, and what blocks it
+ * (`via`: the blocked ancestor, for an inherited blocker). */
+export interface OpenBlockers {
+  id: string;
+  blockers: { blocker: string; via: string | null }[];
+}
+
 /** `data.warnings` holds strings (drift, parent rule) and advice. */
 export type Warning = string | Advice;
 
@@ -28,6 +35,32 @@ export function todoWithoutSpec(data: unknown): string[] {
   return warnings(data).flatMap((entry) =>
     typeof entry === "object" && entry.kind === "todo_without_spec" ? [entry.data.id] : [],
   );
+}
+
+/** The tickets this mutation started with open blockers (TCK-8aa8). */
+export function openBlockers(data: unknown): OpenBlockers[] {
+  return warnings(data).flatMap((entry) =>
+    typeof entry === "object" && entry.kind === "open_blockers" ? [entry.data as OpenBlockers] : [],
+  );
+}
+
+/** The toast line for the tickets that started blocked; `named` when the
+ * toast is about more tickets than these. */
+export function blockedLine(started: OpenBlockers[], named = false): string {
+  if (started.length > 1) return `${started.length} have open blockers.`;
+  const { id, blockers } = started[0]!;
+  const names = blockers.slice(0, 3).map(({ blocker, via }) => (via ? `${blocker} (via ${via})` : blocker));
+  const more = blockers.length > 3 ? ` and ${blockers.length - 3} more` : "";
+  return `${named ? `${id} is blocked` : "Blocked"} by ${names.join(", ")}${more}.`;
+}
+
+/** The toast's "Open blocker" and the ticket it opens: the first of them,
+ * by its id when there are several. Null when nothing started blocked. */
+export function blockerAction(started: OpenBlockers[]): { label: string; id: string } | null {
+  const ids = [...new Set(started.flatMap((entry) => entry.blockers.map(({ blocker }) => blocker)))];
+  const id = ids[0];
+  if (id === undefined) return null;
+  return { label: ids.length === 1 ? "Open blocker" : `Open ${id}`, id };
 }
 
 /** The toast line for the tickets that entered todo without a spec; `named`

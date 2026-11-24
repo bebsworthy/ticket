@@ -1,5 +1,6 @@
 //! Readiness (TCK-sc5p, SPEC §4.4): the ONE rule for "can this ticket start
-//! now?", shared by `next`, `next --stream`, `plan` and `ready`.
+//! now?", shared by `next`, `next --stream`, `plan` and `ready`
+//! (and the advice on a ticket that starts blocked).
 //!
 //! A ticket is **ready** when it is open and live and [`NOT_READY_SQL`] has
 //! no row for it. Every row is one reason:
@@ -128,8 +129,17 @@ impl NotReadyReasons {
         })
     }
 
-    /// `blocked by A, B (via P)`, when blocked.
-    pub fn blocked_phrase(&self) -> Option<String> {
+    /// The blocked reasons alone (the `blockers` of the advice).
+    pub fn blocked_json(&self) -> Value {
+        self.0
+            .iter()
+            .filter(|reason| matches!(reason, NotReady::Blocked { .. }))
+            .map(NotReady::json)
+            .collect()
+    }
+
+    /// `A, B (via P)`: the open blockers, empty when not blocked.
+    pub fn blocker_list(&self) -> String {
         let blockers: Vec<String> = self
             .0
             .iter()
@@ -142,7 +152,13 @@ impl NotReadyReasons {
                 _ => None,
             })
             .collect();
-        (!blockers.is_empty()).then(|| format!("blocked by {}", blockers.join(", ")))
+        blockers.join(", ")
+    }
+
+    /// `blocked by A, B (via P)`, when blocked.
+    pub fn blocked_phrase(&self) -> Option<String> {
+        let blockers = self.blocker_list();
+        (!blockers.is_empty()).then(|| format!("blocked by {blockers}"))
     }
 
     /// `waiting on blocking question q-…`, when one is open.
@@ -182,6 +198,12 @@ impl Store {
     /// Why each open, live ticket is not ready; a ready ticket is absent.
     pub fn not_ready(&self) -> Result<HashMap<String, NotReadyReasons>, TicketError> {
         reasons(&self.conn, None)
+    }
+
+    /// [`Store::not_ready`] for one ticket (no reasons when it is ready,
+    /// closed, deleted or unknown).
+    pub fn not_ready_for(&self, id: &str) -> Result<NotReadyReasons, TicketError> {
+        not_ready_tx(&self.conn, id)
     }
 }
 

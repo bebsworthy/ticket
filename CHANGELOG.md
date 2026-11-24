@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-8aa8 — Starting a blocked ticket says so.** Moving a ticket to doing,
+  or claiming it, while something open blocks it (or a parent of it) still
+  works, and warns: `warning: PRJ-x has 2 open blockers: …` on the CLI, an
+  `open_blockers` object in `data.warnings`, a toast line with Open blocker in
+  the web UI.
 - **TCK-hhx3 — Asset help cites the right SPEC section.** `ticket task <ID>
   --help` and the `asset` page say SPEC §4.6, not §5.3 (the project registry).
 - **TCK-ma7j — New tickets start in backlog; todo wants a spec.** `task new`,

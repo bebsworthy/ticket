@@ -903,3 +903,33 @@ fn todo_without_a_spec_warns_with_http_200() {
     );
     assert!(warned(&born), "{born}");
 }
+
+/// TCK-8aa8: a PATCH into doing with an open blocker answers 200 with the
+/// CLI's warning object.
+#[test]
+fn starting_with_an_open_blocker_warns_with_http_200() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let id = |created: Value| created["id"].as_str().unwrap().to_string();
+    let (blocked, blocker) = (
+        id(create(port, "Blocked")),
+        id(create(port, "First things first")),
+    );
+    let path = format!("/api/projects/TCK/tasks/{blocked}");
+    ok(
+        port,
+        "POST",
+        &format!("{path}/links"),
+        Some(&json!({ "kind": "blocked-by", "other": blocker }).to_string()),
+    );
+    // `ok` asserts the 200.
+    let advice = json!({
+        "id": blocked,
+        "blockers": [{ "kind": "blocked", "blocker": blocker, "via": null }],
+    });
+    let moved = ok(port, "PATCH", &path, Some(r#"{"status":"doing"}"#));
+    assert_eq!(moved["warnings"][0]["kind"], "open_blockers", "{moved}");
+    assert_eq!(moved["warnings"][0]["data"], advice);
+    let moved = ok(port, "PATCH", &path, Some(r#"{"status":"backlog"}"#));
+    assert!(moved.get("warnings").is_none(), "{moved}");
+}
