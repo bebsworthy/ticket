@@ -154,6 +154,12 @@ engine fuzz::`). The private parsers carry in-crate `fuzz_props` modules
 - **SPA build** is byte-deterministic (CI builds twice and diffs); release
   builds set `TICKET_REQUIRE_SPA=1` so the placeholder is never embedded.
 
+## Claude Code mod
+
+`mods/ticket-links` (its README) is a Claude Code plugin with its own gate,
+`just mod-check`; nothing else needs `claude`. `.claude-plugin/marketplace.json`
+at the repo root lists it.
+
 ## macOS menubar app
 
 `macos/` is a SwiftPM package with its own gate; `cargo build` and `just

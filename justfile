@@ -132,3 +132,9 @@ install-menubar:
 # Remove the app and its launchd agent (stops the server it runs); logs stay
 uninstall-menubar:
 	@scripts/menubar.sh uninstall
+
+# Claude Code mod (mods/ticket-links, its README), apart from `check`: needs a
+# recent `claude`; `CLAUDE=<path>` picks another binary
+mod-check:
+	"${CLAUDE:-claude}" plugin validate mods/ticket-links
+	"${CLAUDE:-claude}" plugin test mods/ticket-links

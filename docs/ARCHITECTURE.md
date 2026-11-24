@@ -175,6 +175,9 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | `src/design/markdown-media.css` | markdown images, remote-image placeholders and diagrams, shared by every markdown host |
 | `e2e/` | Playwright specs (served from a hermetic seeded world) |
 
+Claude Code mod, `mods/ticket-links` (TCK-kzns; optional, its own gate). A
+plugin of hooks that links ids in replies; it reads the JSON API only.
+
 macOS menubar app, `macos/` (SwiftPM, TCK-s5yr; optional, its own gate). It
 runs the installed `ticket` and talks to it over HTTP only:
 

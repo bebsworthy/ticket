@@ -5,6 +5,9 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-kzns — Claude Code mod.** `mods/ticket-links` links the ticket and
+  question ids in Claude's replies to the local app and lists them above the
+  prompt. Install it from a clone (its README); `just mod-check` tests it.
 - **TCK-svpd — Plan folds finished work.** A stream still in progress shows its
   open tickets first and folds the finished ones into one line (`14 done · 1
   canceled`). The Done block lists one line per stream, its tickets on a click.

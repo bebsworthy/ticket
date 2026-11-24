@@ -1,0 +1,5 @@
+{
+  "name": "ticket",
+  "owner": { "name": "bebsworthy" },
+  "plugins": [{ "name": "ticket-links", "source": "./mods/ticket-links" }]
+}

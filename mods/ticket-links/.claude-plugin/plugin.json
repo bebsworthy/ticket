@@ -1,0 +1,1 @@
+{ "name": "ticket-links", "version": "0.1.0", "description": "Links ticket and question ids in replies to the local ticket app", "types": "./types/index.d.ts" }

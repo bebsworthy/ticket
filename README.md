@@ -177,6 +177,11 @@ projects, with a link to each. Nothing starts by itself until you choose so
 in its settings. Needs macOS 13 and Apple's Command Line Tools;
 `just uninstall-menubar` removes it. Details: [docs/build.md](docs/build.md).
 
+### Claude Code mod
+
+[mods/ticket-links](mods/ticket-links/README.md) links the ticket and question
+ids in Claude's replies to the local app.
+
 ## Agent skill
 
 `ticket skill install` writes a `SKILL.md` for the detected agent
