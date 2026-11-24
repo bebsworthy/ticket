@@ -48,7 +48,7 @@ use crate::clock::{now_utc, TS_FORMAT};
 use crate::consts::{MOVE_AUTO_IMPORT_MAX, MOVE_MTIME_SLACK_SECS};
 use crate::error::TicketError;
 use crate::hashes::file_hash;
-use crate::project::git_state::{fingerprint, short_sha, MoveClass};
+use crate::project::git_state::{fingerprint, pulled_since, short_sha, MoveClass};
 use crate::project::resolution::ResolvedProject;
 
 use super::{
@@ -178,6 +178,17 @@ pub(crate) fn generations_apply(resolved: &ResolvedProject) -> Result<bool, Tick
         return Ok(true);
     };
     Ok(MoveClass::between(&reconciled, &now) != Some(MoveClass::Advance))
+}
+
+/// Did a pull, merge or rebase move git `HEAD` since the reconciled
+/// fingerprint (TCK-vw7y)? Then another clone may have folded our history
+/// entries ([`import::history_verdict`]). Stricter than an advance: after a
+/// commit of our own, a changed line is still our own edit.
+pub(crate) fn pulled(resolved: &ResolvedProject) -> Result<bool, TicketError> {
+    Ok(resolved
+        .store
+        .mirror_meta_get(META_RECONCILED)?
+        .is_some_and(|reconciled| pulled_since(&resolved.root, &reconciled)))
 }
 
 /// The task dir's mtime in nanoseconds (`None` when it does not exist).
@@ -612,9 +623,14 @@ fn regressed(
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Ok(false);
         };
-        if let Ok(history) = crate::model::fold_status_history(text, &ticket.status) {
+        if let Ok(lines) = crate::model::parse_history_lines(text) {
             return Ok(matches!(
-                import::history_verdict(&history, &ticket.status_history),
+                import::history_verdict(
+                    &lines,
+                    &ticket.status,
+                    &ticket.status_history,
+                    false, // a pull never changes which subsets are strict
+                ),
                 import::HistoryVerdict::Regressed(_)
             ));
         }

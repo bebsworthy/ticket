@@ -3,9 +3,9 @@ id: TCK-vw7y
 
 title: Concurrent identical closes report history diverged after the union merge folds them
 
-status: backlog
-closed:
-status_changed: 2026-11-14T21:58:55Z
+status: done
+closed: 2026-11-24T08:48:09Z
+status_changed: 2026-11-24T08:48:09Z
 
 theme: mirror-sync
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 2424832
+rank:
 ---
 
 # Description

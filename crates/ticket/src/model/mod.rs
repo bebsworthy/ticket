@@ -242,6 +242,12 @@ pub fn decode_actor(slot: &str) -> Option<String> {
 /// The last-entry-names-`status:` rule (step 7) is the caller's: an
 /// unchanged history never needs it (a status-only edit appends).
 pub fn fold_status_history(raw: &str, status: &str) -> Result<Vec<StatusEntry>, String> {
+    Ok(fold_history_entries(parse_history_lines(raw)?, status))
+}
+
+/// Steps 1–3 of [`fold_status_history`]: every entry of `raw`, in file
+/// order, nothing folded.
+pub(crate) fn parse_history_lines(raw: &str) -> Result<Vec<StatusEntry>, String> {
     let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
     let text = unified.strip_prefix('\u{feff}').unwrap_or(&unified);
     let mut entries: Vec<StatusEntry> = Vec::new();
@@ -281,6 +287,14 @@ pub fn fold_status_history(raw: &str, status: &str) -> Result<Vec<StatusEntry>, 
             actor: parts.next().and_then(decode_actor),
         });
     }
+    Ok(entries)
+}
+
+/// Steps 4–6 of [`fold_status_history`].
+pub(crate) fn fold_history_entries(
+    mut entries: Vec<StatusEntry>,
+    status: &str,
+) -> Vec<StatusEntry> {
     // 4. Stable sort; canonical timestamps compare as strings.
     entries.sort_by(|a, b| a.at.cmp(&b.at));
     if let Some(last_at) = entries.last().map(|entry| entry.at.clone()) {
@@ -316,7 +330,7 @@ pub fn fold_status_history(raw: &str, status: &str) -> Result<Vec<StatusEntry>, 
     let mut entries = kept;
     // 6. Consecutive repeats keep the earliest.
     entries.dedup_by(|later, earlier| later.status == earlier.status);
-    Ok(entries)
+    entries
 }
 
 /// A git conflict-marker line (`<<<<<<< ours`, `||||||| base`, `=======`,

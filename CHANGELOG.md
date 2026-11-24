@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-vw7y — Both clones close one ticket.** Two clones that move the same
+  ticket to the same status and then merge no longer stop at "history diverged":
+  the earliest move stays and `ticket sync` imports it on both sides, also when
+  the ticket reopens around it.
 - **TCK-kzns — Claude Code mod.** `mods/ticket-links` links the ticket and
   question ids in Claude's replies to the local app and lists them above the
   prompt. Install it from a clone (its README); `just mod-check` tests it.

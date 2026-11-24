@@ -200,7 +200,10 @@ discover a new gotcha, add it here under its area.
   `--keep-file` or `--keep-db`.
 - Byte-identical reverts to an earlier generation are *regressed*, not
   imported: change a second field or resolve with `--keep-file`. A history
-  log that drops an entry is regressed too.
+  log that drops an entry is regressed too, or diverged when it also adds
+  one. An entry the fold collapsed does not count (`history_verdict`): its
+  line is still in the file, or a pull brought another clone's fold
+  (`git_state::pulled_since`, from the reflog).
 - FTS correctness rides the store helpers; `sync --reindex` repairs a
   stale index.
 - `mirror_state` prefix queries lead with a primary-key range

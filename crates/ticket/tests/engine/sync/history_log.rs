@@ -12,6 +12,9 @@
 //!   keeps the mover's `closed:` stamp — equal revisions, identical
 //!   `ticket.md` bytes, a clean tree; both clones closing one ticket
 //!   converge on one stamp;
+//! - TCK-vw7y: they converge without a conflict, whichever clone merges,
+//!   and when the ticket reopens before or after the fold; a removed or
+//!   rewritten line still diverges;
 //! - a merge WITHOUT the attribute leaves conflict markers in the log —
 //!   the fold skips them and imports the union;
 //! - the catch-up: a clean `ticket.md` still carrying a `history:` block
@@ -254,14 +257,197 @@ fn register_driver(dir: &Path) {
     git(dir, &["config", "--local", "merge.ticket.driver", &command]);
 }
 
-#[test]
-fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
-    let mut c = TwoClones::builder()
-        .titles(&["Both close"])
+/// Two clones with the merge driver registered, one ticket.
+fn driven_clones() -> TwoClones {
+    let c = TwoClones::builder()
+        .titles(&["Both close", "Unrelated"])
         .attributes(true)
         .build();
     register_driver(&c.a_path);
     register_driver(&c.b_path);
+    c
+}
+
+/// Move the ticket in one clone (each move in its own second) and commit.
+fn move_and_commit(side: &mut ResolvedProject, root: &Path, id: &str, status: TicketStatus) {
+    next_second();
+    move_with(side, id, status).expect("move");
+    commit_all(root, "move");
+}
+
+/// Merge the other clone (no git conflict), sync without a ticket conflict
+/// and commit what the regeneration changed.
+fn pull_and_sync(side: &ResolvedProject, root: &Path) {
+    next_second();
+    assert!(!pull(root), "git merges clean");
+    let out = sync_with(side, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    assert!(!out.needs_attention_code(), "{}", out.markdown);
+    if !git(root, &["status", "--porcelain"]).is_empty() {
+        commit_all(root, "regenerate");
+    }
+}
+
+/// Both clones hold `history` (statuses), the same stamps, revision and
+/// tree, and a further sync changes nothing.
+fn assert_converged(c: &TwoClones, id: &str, history: &[&str]) {
+    assert_eq!(statuses(&c.a, id), history);
+    assert_eq!(tokens(&c.a, id), tokens(&c.b, id));
+    let a = c.a.store.get_ticket(id).unwrap().unwrap();
+    let b = c.b.store.get_ticket(id).unwrap().unwrap();
+    let last = a.status_history.last().unwrap().at.clone();
+    assert_eq!(a.status, *history.last().unwrap());
+    assert_eq!(b.status, a.status);
+    assert_eq!(a.status_changed_at, last);
+    assert_eq!(b.status_changed_at, last);
+    assert_eq!(a.closed_at, b.closed_at);
+    assert_eq!(a.closed_at.is_some(), a.status != "todo");
+    assert_eq!(a.revision, b.revision);
+    for (side, root) in [(&c.a, &c.a_path), (&c.b, &c.b_path)] {
+        let out = sync_with(side, false, false, false).expect("sync");
+        assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+        assert_eq!(out.data["imports"], serde_json::json!([]), "settled");
+        assert_eq!(git(root, &["status", "--porcelain"]), "");
+    }
+    c.assert_fts_consistent();
+}
+
+#[test]
+fn the_later_closer_pulls_the_fold_of_the_earlier_one() {
+    for status in [TicketStatus::Done, TicketStatus::Canceled] {
+        let mut c = driven_clones();
+        let id = c.ids[0].clone();
+        move_and_commit(&mut c.a, &c.a_path, &id, status);
+        move_and_commit(&mut c.b, &c.b_path, &id, status);
+        let mine = tokens(&c.b, &id);
+        // A merges B and keeps its own (earlier) entry; B then pulls a log
+        // its own entry is gone from.
+        pull_and_sync(&c.a, &c.a_path);
+        let log = std::fs::read_to_string(owned_dir(&c.a, &id).join("history.log")).unwrap();
+        assert!(!log.contains(&mine[1]), "folded: {log}");
+        // The read-only audit agrees: pending, never diverged.
+        next_second();
+        assert!(!pull(&c.b_path));
+        let audit = audit_with(&c.b, false).expect("audit");
+        assert!(!audit.markdown.contains("diverged"), "{}", audit.markdown);
+        pull_and_sync(&c.b, &c.b_path);
+        assert_converged(&c, &id, &["todo", status.as_str()]);
+    }
+}
+
+#[test]
+fn a_pulled_fold_imports_on_the_next_mutation() {
+    let mut c = driven_clones();
+    let (id, other) = (c.ids[0].clone(), c.ids[1].clone());
+    move_and_commit(&mut c.a, &c.a_path, &id, TicketStatus::Done);
+    move_and_commit(&mut c.b, &c.b_path, &id, TicketStatus::Done);
+    pull_and_sync(&c.a, &c.a_path);
+    assert!(!pull(&c.b_path));
+    common::mtime::forward(&c.b_path.join("docs/tasks"));
+    let out = move_with(&mut c.b, &other, TicketStatus::Doing).expect("an unrelated move");
+    assert!(!out.needs_attention_code(), "{:?}", out.warnings);
+    assert_eq!(tokens(&c.b, &id), tokens(&c.a, &id));
+}
+
+#[test]
+fn a_fold_converges_when_the_ticket_reopens_around_it() {
+    use TicketStatus::{Done, Todo};
+    // After the fold, in the clone that merged: B pulls the fold and the
+    // later moves in one go.
+    let mut c = driven_clones();
+    let id = c.ids[0].clone();
+    move_and_commit(&mut c.a, &c.a_path, &id, Done);
+    move_and_commit(&mut c.b, &c.b_path, &id, Done);
+    pull_and_sync(&c.a, &c.a_path);
+    move_and_commit(&mut c.a, &c.a_path, &id, Todo);
+    move_and_commit(&mut c.a, &c.a_path, &id, Done);
+    pull_and_sync(&c.b, &c.b_path);
+    assert_converged(&c, &id, &["todo", "done", "todo", "done"]);
+
+    // Before the fold, in the clone whose close is folded away — merged by
+    // that clone, then by the other.
+    for b_merges in [true, false] {
+        let mut c = driven_clones();
+        let id = c.ids[0].clone();
+        move_and_commit(&mut c.a, &c.a_path, &id, Done);
+        move_and_commit(&mut c.b, &c.b_path, &id, Done);
+        move_and_commit(&mut c.b, &c.b_path, &id, Todo);
+        move_and_commit(&mut c.b, &c.b_path, &id, Done);
+        if b_merges {
+            // The driver keeps the earlier of the two `done` stamps, the
+            // history the latest entry's: the history wins.
+            pull_and_sync(&c.b, &c.b_path);
+            pull_and_sync(&c.a, &c.a_path);
+        } else {
+            pull_and_sync(&c.a, &c.a_path);
+            pull_and_sync(&c.b, &c.b_path);
+        }
+        assert_converged(&c, &id, &["todo", "done", "todo", "done"]);
+    }
+
+    // Closed, reopened and closed again in A while B closes in between:
+    // B's close is the earlier of the last two, A's last one folds away.
+    for b_merges in [true, false] {
+        let mut c = driven_clones();
+        let id = c.ids[0].clone();
+        move_and_commit(&mut c.a, &c.a_path, &id, Done);
+        move_and_commit(&mut c.a, &c.a_path, &id, Todo);
+        move_and_commit(&mut c.b, &c.b_path, &id, Done);
+        let kept = tokens(&c.b, &id)[1].clone();
+        move_and_commit(&mut c.a, &c.a_path, &id, Done);
+        if b_merges {
+            pull_and_sync(&c.b, &c.b_path);
+            pull_and_sync(&c.a, &c.a_path);
+        } else {
+            pull_and_sync(&c.a, &c.a_path);
+            pull_and_sync(&c.b, &c.b_path);
+        }
+        assert_converged(&c, &id, &["todo", "done", "todo", "done"]);
+        assert_eq!(tokens(&c.b, &id)[3], kept);
+    }
+}
+
+/// The same bytes as a pulled fold, but written by hand: a removed or
+/// rewritten line stays a conflict — right after the close was committed,
+/// and after a pull was reconciled.
+#[test]
+fn a_hand_rewritten_line_still_diverges() {
+    let mut c = driven_clones();
+    let (id, other) = (c.ids[0].clone(), c.ids[1].clone());
+    move_and_commit(&mut c.a, &c.a_path, &other, TicketStatus::Doing);
+    pull_and_sync(&c.b, &c.b_path);
+    let dir = owned_dir(&c.b, &id);
+    next_second();
+    let before_close = now_utc();
+    move_and_commit(&mut c.b, &c.b_path, &id, TicketStatus::Done);
+    let mine = tokens(&c.b, &id);
+    let log = std::fs::read_to_string(dir.join("history.log")).unwrap();
+    let edits = [
+        log.replace(&mine[1], &format!("done@{before_close}")),
+        log.replace(&mine[1], "done@2099-01-01T00:00:00Z"),
+        log.replace(&mine[1], &format!("canceled@{before_close}")),
+    ];
+    for edit in edits {
+        assert_ne!(edit, log);
+        std::fs::write(dir.join("history.log"), &edit).unwrap();
+        let out = sync_with(&c.b, false, false, false).expect("sync");
+        assert!(
+            out.markdown.contains("history diverged"),
+            "{edit}: {}",
+            out.markdown
+        );
+        assert_eq!(tokens(&c.b, &id), mine, "nothing applied");
+    }
+    // A plain removal is a regression, as before.
+    std::fs::write(dir.join("history.log"), format!("{}\n", mine[0])).unwrap();
+    let out = sync_with(&c.b, false, false, false).expect("sync");
+    assert!(out.markdown.contains("regressed:"), "{}", out.markdown);
+    assert_eq!(tokens(&c.b, &id), mine, "nothing applied");
+}
+
+#[test]
+fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
+    let mut c = driven_clones();
     let id = c.ids[0].clone();
     move_with(&mut c.a, &id, TicketStatus::Done).expect("a closes");
     commit_all(&c.a_path, "a: done");
@@ -271,8 +457,7 @@ fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
 
     // The driver merges the same status (the earlier stamp, A's); the log
     // unions and its fold collapses the repeated `done`, keeping the
-    // earliest. B's own `done` entry is folded away, so B's sync reads the
-    // log as diverged (TCK-0134 R2) until the human keeps the file.
+    // earliest. B's own `done` entry is folded away, not lost: it imports.
     assert!(!pull(&c.b_path), "the driver merges a same-status move");
     let rel_dir = owned_dir(&c.b, &id)
         .file_name()
@@ -285,15 +470,9 @@ fn both_clones_closing_one_ticket_converge_on_one_closed_stamp() {
         merged.contains(&format!("status_changed: {a_stamp}\n")),
         "the driver keeps the earlier stamp: {merged}"
     );
-    let out = sync_with(&c.b, false, false, false).expect("b audits");
-    assert!(
-        out.markdown.contains("history diverged"),
-        "{}",
-        out.markdown
-    );
-    let keep = format!("{rel_dir}/ticket.md");
-    let out = sync_full(&c.b, Some(&keep), None, false, false, false, false).expect("keep file");
+    let out = sync_with(&c.b, false, false, false).expect("b imports");
     assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+    assert!(!out.needs_attention_code(), "{}", out.markdown);
     let b_ticket = c.b.store.get_ticket(&id).unwrap().unwrap();
     assert_eq!(b_ticket.status_changed_at, a_stamp);
     assert_eq!(b_ticket.closed_at.as_deref(), Some(a_stamp.as_str()));

@@ -19,10 +19,13 @@
 //! - `ORIG_HEAD` is the trimmed `<gitdir>/ORIG_HEAD`, or `none`.
 //!
 //! Any read failure answers `None` — "no git logic", never an error.
-//! [`MoveClass::between`] classifies the change between two fingerprints.
+//! [`MoveClass::between`] classifies the change between two fingerprints;
+//! [`pulled_since`] reads `<gitdir>/logs/HEAD` (the reflog) to tell a pull
+//! from a commit of our own.
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -34,6 +37,9 @@ const REF_FILE_MAX_BYTES: u64 = 4 * 1024;
 
 /// Size cap for `packed-refs` (a personal repository's is kilobytes).
 const PACKED_REFS_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// How much of the end of `logs/HEAD` is read (some 300 moves).
+const REFLOG_TAIL_BYTES: u64 = 64 * 1024;
 
 /// The fingerprint of the repository holding `root`, or `None` outside git
 /// (or on any read failure).
@@ -70,6 +76,61 @@ pub fn fingerprint(root: &Path) -> Option<String> {
         orig
     };
     Some(format!("{name}@{sha} orig={orig}"))
+}
+
+/// Did a pull, merge or rebase bring `HEAD` from the fingerprint `old` to
+/// where it is now on the same ref (TCK-vw7y)? A commit, amend or reset of
+/// our own is no pull. `false` whenever it cannot be told (no reflog, a
+/// reflog that does not reach back to `old`).
+pub fn pulled_since(root: &Path, old: &str) -> bool {
+    let Some(now) = fingerprint(root) else {
+        return false;
+    };
+    if MoveClass::between(old, &now) != Some(MoveClass::Advance) {
+        return false;
+    }
+    let (Some((_, old_sha, _)), Some((_, now_sha, _))) = (split(old), split(&now)) else {
+        return false;
+    };
+    find_git_dirs(root)
+        .and_then(|dirs| read_tail(&dirs.gitdir.join("logs").join("HEAD")))
+        .is_some_and(|log| reflog_pulled(&log, old_sha, now_sha))
+}
+
+/// Does `log` (reflog lines `<from> <to> <who> <when>\t<message>`, oldest
+/// first) hold a pull, merge or rebase after `HEAD` was last at `old`?
+fn reflog_pulled(log: &str, old: &str, now: &str) -> bool {
+    let mut pulled = false;
+    let mut reached = now;
+    for line in log.lines().rev() {
+        let (moved, message) = line.split_once('\t').unwrap_or((line, ""));
+        let mut shas = moved.split(' ');
+        let (Some(from), Some(to)) = (shas.next(), shas.next()) else {
+            return false;
+        };
+        if to != reached {
+            return false; // not the moves that led here
+        }
+        pulled |= ["pull", "merge", "rebase", "commit (merge)"]
+            .iter()
+            .any(|word| message.starts_with(word));
+        if from == old {
+            return pulled;
+        }
+        reached = from;
+    }
+    false
+}
+
+/// The last [`REFLOG_TAIL_BYTES`] of a file.
+fn read_tail(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(REFLOG_TAIL_BYTES)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(REFLOG_TAIL_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The first `.git` at or above `root`.
@@ -401,6 +462,64 @@ mod tests {
         assert_eq!(MoveClass::between("junk", &main_a), None);
         assert_eq!(short_sha(&main_a), "1111111");
         assert_eq!(short_sha("refs/heads/x@unborn orig=none"), "unborn");
+    }
+
+    /// TCK-vw7y: a pull, merge or rebase since the reconciled commit — not
+    /// one before it, and not a commit, amend or reset of our own.
+    #[test]
+    fn pulled_since_reads_the_reflog() {
+        let (_tmp, base) = repo();
+        let sha = |digit: char| digit.to_string().repeat(40);
+        let old = format!("refs/heads/main@{} orig=none", sha('1'));
+        fs::write(base.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(base.join(".git/logs")).unwrap();
+        // `moves`: the reflog (from, to, message); HEAD is the last `to`.
+        let pulled = |moves: &[(char, char, &str)]| {
+            let log: String = moves
+                .iter()
+                .map(|(from, to, message)| {
+                    format!("{} {} A U <a@b> 1 +0000\t{message}\n", sha(*from), sha(*to))
+                })
+                .collect();
+            let head = sha(moves.last().unwrap().1);
+            fs::write(base.join(".git/refs/heads/main"), head).unwrap();
+            fs::write(base.join(".git/logs/HEAD"), log).unwrap();
+            pulled_since(&base, &old)
+        };
+        let commit = ('1', '2', "commit: pull and merge in the subject");
+        assert!(!pulled(&[commit]));
+        assert!(!pulled(&[('1', '2', "commit (amend): x")]));
+        assert!(!pulled(&[('1', '2', "reset: moving to 222")]));
+        assert!(!pulled(&[('0', '1', "pull: Fast-forward"), commit]));
+        for message in [
+            "pull: Fast-forward",
+            "merge origin/main: Merge made by the 'ort' strategy.",
+            "commit (merge): Merge branch 'x'",
+            "pull --rebase (finish): returning to refs/heads/main",
+            "rebase (finish): returning to refs/heads/main onto 222",
+        ] {
+            assert!(pulled(&[('1', '2', message)]), "{message}");
+        }
+        assert!(pulled(&[
+            ('1', '2', "pull: Fast-forward"),
+            ('2', '3', "commit: x")
+        ]));
+        assert!(pulled(&[
+            commit,
+            ('2', '3', "merge origin/main: Fast-forward")
+        ]));
+        // Not a move of this ref from `old`: unmoved, another branch, a log
+        // that does not reach back or does not lead to HEAD.
+        assert!(!pulled(&[('0', '1', "pull: Fast-forward")]));
+        assert!(!pulled(&[('2', '3', "pull: Fast-forward")]));
+        assert!(!pulled(&[
+            ('1', '2', "pull: Fast-forward"),
+            ('4', '5', "commit: x")
+        ]));
+        assert!(pulled(&[('1', '2', "pull: Fast-forward")]));
+        assert!(!pulled_since(&base, &old.replace("main", "other")));
+        fs::remove_file(base.join(".git/logs/HEAD")).unwrap();
+        assert!(!pulled_since(&base, &old));
     }
 }
 

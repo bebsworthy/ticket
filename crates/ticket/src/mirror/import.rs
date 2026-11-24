@@ -1091,7 +1091,8 @@ pub(crate) fn regressed_generation(
 
 /// R2 (TCK-0134): compare a file's status history with the database's.
 pub(crate) enum HistoryVerdict {
-    /// Equal, or the file only adds entries (news — the import rules apply).
+    /// Equal, or the file only adds entries (news — the import rules
+    /// apply); entries the fold collapsed do not count as missing.
     Fine,
     /// A strict subset: these database entries are missing.
     Regressed(Vec<String>),
@@ -1103,27 +1104,61 @@ pub(crate) enum HistoryVerdict {
     },
 }
 
-pub(crate) fn history_verdict(file: &[StatusEntry], db: &[StatusEntry]) -> HistoryVerdict {
+/// `lines` are the file's entries before the fold, `status` its `status:`
+/// line. TCK-vw7y: beside new entries, a database entry the fold collapsed
+/// (step 6: both clones made the same move, the earliest stays) is not
+/// missing. Its line is still in the file — or, when the file was `pulled`
+/// ([`super::checkout::pulled`]), another clone folded it away already:
+/// putting the database's entries back beside the file's folds it away
+/// again. Without a pull a line that is gone was removed or rewritten here.
+pub(crate) fn history_verdict(
+    lines: &[StatusEntry],
+    status: &str,
+    db: &[StatusEntry],
+    pulled: bool,
+) -> HistoryVerdict {
     // Keyed by the move (`status@at`): an actor-only difference (TCK-0137)
     // is neither a lost nor a new entry.
-    let key = |entry: &StatusEntry| format!("{}@{}", entry.status, entry.at);
-    let file: BTreeSet<String> = file.iter().map(key).collect();
-    let db: BTreeSet<String> = db.iter().map(key).collect();
-    let missing: Vec<String> = db.difference(&file).cloned().collect();
-    let new: Vec<String> = file.difference(&db).cloned().collect();
-    match (missing.is_empty(), new.is_empty()) {
-        (true, _) => HistoryVerdict::Fine,
-        (false, true) => HistoryVerdict::Regressed(missing),
-        (false, false) => HistoryVerdict::Diverged { missing, new },
+    let keys = |entries: &[StatusEntry]| -> BTreeSet<String> {
+        entries
+            .iter()
+            .map(|entry| format!("{}@{}", entry.status, entry.at))
+            .collect()
+    };
+    let fold = |entries: Vec<StatusEntry>| crate::model::fold_history_entries(entries, status);
+    let file = keys(&fold(lines.to_vec()));
+    let known = keys(db);
+    let mut missing: Vec<String> = known.difference(&file).cloned().collect();
+    let new: Vec<String> = file.difference(&known).cloned().collect();
+    if missing.is_empty() {
+        return HistoryVerdict::Fine;
+    }
+    if new.is_empty() {
+        return HistoryVerdict::Regressed(missing);
+    }
+    let written = keys(lines);
+    missing.retain(|key| !written.contains(key));
+    if pulled {
+        let union = keys(&fold([lines, db].concat()));
+        missing.retain(|key| union.contains(key));
+    }
+    if missing.is_empty() {
+        HistoryVerdict::Fine
+    } else {
+        HistoryVerdict::Diverged { missing, new }
     }
 }
 
-/// The recorded earlier generations of a ticket unit's DRIFTED files
-/// (TCK-0134; loaded only for drifted files — a clean pass pays nothing).
+/// The recorded earlier generations of a ticket unit's DRIFTED files, and
+/// whether a pull may have put them there (TCK-0134; loaded only for
+/// drifted files — a clean pass pays nothing).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnitPriors {
     pub ticket_md: Vec<PriorGeneration>,
     pub log: Vec<PriorGeneration>,
+    /// A pull since the reconciled state ([`history_verdict`]); read only
+    /// for a drifted log.
+    pub pulled: bool,
 }
 
 impl UnitPriors {
@@ -1139,6 +1174,7 @@ impl UnitPriors {
         }
         if unit.log_drifted.is_some() {
             priors.log = prior_generations(resolved, ticket, super::HISTORY_LOG)?;
+            priors.pulled = super::checkout::pulled(resolved)?;
         }
         Ok(priors)
     }
@@ -1250,12 +1286,16 @@ enum UnitParseError {
 
 /// Parse a unit (no store access): `ticket.md` strictly, then the folded
 /// history — the legacy block's items followed by the log
-/// ([`crate::model::fold_status_history`]). The log joins the fold when it
-/// was edited, or (as the database's history) when the file still carries
-/// a legacy block — an old-binary branch merged into the new layout folds
-/// the union of both. Neither → no history source (a status-only edit
-/// then appends one entry, as any move does).
-fn parse_unit(ticket: &Ticket, unit: &TicketUnit) -> Result<ParsedTicketMd, UnitParseError> {
+/// ([`crate::model::fold_status_history`]) — and, second, its entries before
+/// the fold. The log joins the fold when it was edited, or (as the
+/// database's history) when the file still carries a legacy block — an
+/// old-binary branch merged into the new layout folds the union of both.
+/// Neither → no history source (a status-only edit then appends one entry,
+/// as any move does).
+fn parse_unit(
+    ticket: &Ticket,
+    unit: &TicketUnit,
+) -> Result<(ParsedTicketMd, Vec<StatusEntry>), UnitParseError> {
     let mut parsed = parse_ticket_md(unit.ticket_md, &ticket.id)
         .map_err(|err| UnitParseError::TicketMd(err.message))?;
     let log_text = match unit.log_drifted {
@@ -1273,15 +1313,16 @@ fn parse_unit(ticket: &Ticket, unit: &TicketUnit) -> Result<ParsedTicketMd, Unit
         ),
         None => None,
     };
+    let mut raw = parsed.history_block.join("\n");
     if let Some(log_text) = log_text {
-        let mut raw = parsed.history_block.join("\n");
         raw.push('\n');
         raw.push_str(&log_text);
-        let folded = crate::model::fold_status_history(&raw, &parsed.status)
-            .map_err(|message| UnitParseError::Log(format!("{}: {message}", super::HISTORY_LOG)))?;
-        parsed.history = (!folded.is_empty()).then_some(folded);
     }
-    Ok(parsed)
+    let lines = crate::model::parse_history_lines(&raw)
+        .map_err(|message| UnitParseError::Log(format!("{}: {message}", super::HISTORY_LOG)))?;
+    let folded = crate::model::fold_history_entries(lines.clone(), &parsed.status);
+    parsed.history = (!folded.is_empty()).then_some(folded);
+    Ok((parsed, lines))
 }
 
 /// The shared decision for one ticket's `ticket.md` + `history.log` unit
@@ -1299,8 +1340,8 @@ pub(crate) fn decide_ticket_unit(
     base_revision: &str,
     priors: &UnitPriors,
 ) -> Result<UnitDecision, TicketError> {
-    let parsed = match parse_unit(ticket, unit) {
-        Ok(parsed) => parsed,
+    let (parsed, lines) = match parse_unit(ticket, unit) {
+        Ok(read) => read,
         Err(UnitParseError::TicketMd(reason)) => {
             let mut records = unit.records(ticket, &reason);
             records.truncate(1); // ticket.md is the file at fault
@@ -1331,6 +1372,17 @@ pub(crate) fn decide_ticket_unit(
     };
     let md_rows = rows_of("ticket.md");
     let log_rows = rows_of(super::HISTORY_LOG);
+    // No history source at all is no verdict (a status-only edit).
+    let verdict = if parsed.history.is_some() {
+        history_verdict(
+            &lines,
+            &parsed.status,
+            &ticket.status_history,
+            priors.pulled,
+        )
+    } else {
+        HistoryVerdict::Fine
+    };
     // TCK-0134 R1: either drifted file is an earlier generation of ours.
     let md_hash = file_hash(unit.ticket_md);
     let regressed = if unit.ticket_md_drifted {
@@ -1343,12 +1395,11 @@ pub(crate) fn decide_ticket_unit(
             .and_then(|bytes| regressed_generation(&log_rows, &priors.log, &file_hash(bytes)))
     })
     // TCK-0134 R2: the file's history is a strict subset of the database's.
-    .or_else(|| match &parsed.history {
-        Some(history) => match history_verdict(history, &ticket.status_history) {
-            HistoryVerdict::Regressed(missing) => Some(Regressed::History { missing }),
-            _ => None,
-        },
-        None => None,
+    .or_else(|| match &verdict {
+        HistoryVerdict::Regressed(missing) => Some(Regressed::History {
+            missing: missing.clone(),
+        }),
+        _ => None,
     });
     if let Some(regressed) = regressed {
         let records = unit
@@ -1362,20 +1413,16 @@ pub(crate) fn decide_ticket_unit(
             .collect();
         return Ok(UnitDecision::Conflict(records));
     }
-    if let Some(history) = &parsed.history {
-        if let HistoryVerdict::Diverged { missing, new } =
-            history_verdict(history, &ticket.status_history)
-        {
-            return Ok(UnitDecision::Conflict(unit.records(
-                ticket,
-                &format!(
-                    "history diverged from the database (missing {}; new {}) — a checkout of a \
-                     branch where the ticket moved differently",
-                    missing.join(", "),
-                    new.join(", ")
-                ),
-            )));
-        }
+    if let HistoryVerdict::Diverged { missing, new } = verdict {
+        return Ok(UnitDecision::Conflict(unit.records(
+            ticket,
+            &format!(
+                "history diverged from the database (missing {}; new {}) — a checkout of a \
+                 branch where the ticket moved differently",
+                missing.join(", "),
+                new.join(", ")
+            ),
+        )));
     }
     let mut checks: Vec<&Vec<&MirrorState>> = Vec::new();
     if unit.ticket_md_drifted || unit.log_drifted.is_none() {
@@ -1531,7 +1578,7 @@ pub(crate) fn force_import_file(
             let unit = super::load_ticket_unit(resolved, ticket, rel_dir)?;
             let view = unit.view(rel_dir);
             let parsed = match parse_unit(ticket, &view) {
-                Ok(parsed) => parsed,
+                Ok((parsed, _)) => parsed,
                 Err(UnitParseError::TicketMd(message)) | Err(UnitParseError::Log(message)) => {
                     return Err(hard(TicketError::new(ErrorKind::Invalid, message)))
                 }
@@ -2839,7 +2886,7 @@ mod tests {
         };
         let priors = UnitPriors {
             ticket_md: vec![prior(older.as_bytes(), "2026-11-01T00:00:00Z")],
-            log: Vec::new(),
+            ..UnitPriors::default()
         };
         let UnitDecision::Conflict(records) =
             decide_ticket_unit(&ticket, &states, &unit, &ticket.revision, &priors).unwrap()
@@ -3018,7 +3065,100 @@ mod tests {
             entry("backlog", "2026-08-01T09:00:00Z", None),
             entry("todo", "2026-08-02T09:00:00Z", Some("bob")),
         ];
-        assert!(matches!(history_verdict(&file, &db), HistoryVerdict::Fine));
-        assert!(matches!(history_verdict(&db, &file), HistoryVerdict::Fine));
+        assert!(matches!(
+            history_verdict(&file, "todo", &db, false),
+            HistoryVerdict::Fine
+        ));
+        assert!(matches!(
+            history_verdict(&db, "todo", &file, false),
+            HistoryVerdict::Fine
+        ));
+    }
+
+    /// TCK-vw7y: an entry the fold collapsed (SPEC §5.2.1 step 6) is not
+    /// missing; an entry that was removed or rewritten still is.
+    #[test]
+    fn a_collapsed_entry_is_not_missing() {
+        // One letter a status (Todo, doinG, Done, Canceled), one digit the day.
+        let entries = |text: &str| -> Vec<StatusEntry> {
+            text.split_whitespace()
+                .map(|token| {
+                    let (status, day) = token.split_at(1);
+                    let status = match status {
+                        "t" => "todo",
+                        "g" => "doing",
+                        "d" => "done",
+                        _ => "canceled",
+                    };
+                    StatusEntry::new(status, &format!("2026-08-0{day}T09:00:00Z"))
+                })
+                .collect()
+        };
+        // (the file's lines, the database's entries) -> missing / new of a
+        // divergence, else "fine" / "regressed".
+        let verdict = |lines: &str, db: &str, pulled: bool| -> String {
+            let lines = entries(lines);
+            let status = lines.last().unwrap().status.clone();
+            match history_verdict(&lines, &status, &entries(db), pulled) {
+                HistoryVerdict::Fine => "fine".into(),
+                HistoryVerdict::Regressed(_) => "regressed".into(),
+                HistoryVerdict::Diverged { missing, .. } => missing
+                    .iter()
+                    .map(|key| key.replace("2026-08-0", "").replace("T09:00:00Z", ""))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            }
+        };
+        // Our own line is still in the (union-merged) file: no pull needed.
+        for pulled in [false, true] {
+            for (lines, db) in [
+                ("t1 d3 d5", "t1 d5"),
+                ("t1 d5 d3", "t1 d5"),
+                ("t1 c3 c5", "t1 c5"),
+                // Reopened (and closed again) after the fold, on either side.
+                ("t1 d3 d5 t6 d8", "t1 d5 t6 d8"),
+                ("t1 d3 t7 d9 d5", "t1 d5"),
+                // Reopened before our close: ours is the earlier one now.
+                ("t1 d3 t4 d6 d5", "t1 d3 t4 d6"),
+                // Two of ours collapsed.
+                ("t1 d3 d5 t6 d7 d8", "t1 d5 t6 d8"),
+            ] {
+                assert_eq!(verdict(lines, db, pulled), "fine", "{lines} / {db}");
+            }
+            // Removed, rewritten to a later time or to another status.
+            for (lines, db, missing) in [
+                ("t1 d7", "t1 d5", "done@5"),
+                ("t1 c3", "t1 d5", "done@5"),
+                ("t1 g3 d5 c6", "t1 d5 t7", "todo@7"),
+                ("t1 d3 d5", "t1 g4 d5", "doing@4"),
+                ("t1 d3", "t1 g4 d5", "doing@4 done@5"),
+                ("t1 d3 t4", "t1 d5", "done@5"),
+            ] {
+                assert_eq!(verdict(lines, db, pulled), missing, "{lines} / {db}");
+            }
+            // Nothing new: a strict subset, as before.
+            for (lines, db) in [
+                ("t1", "t1 d5"),
+                ("t1 d5", "t1 d5 t6"),
+                ("d3 d5", "d3 g4 d5"),
+            ] {
+                assert_eq!(verdict(lines, db, pulled), "regressed", "{lines} / {db}");
+            }
+        }
+        // Only the entry the fold dropped is excused.
+        let (lines, db) = ("t1 d3 t6", "t1 d5 t6 c7");
+        assert_eq!(verdict(lines, db, true), "canceled@7");
+        assert_eq!(verdict(lines, db, false), "canceled@7 done@5");
+        // The line is gone: another clone's fold when a pull brought the
+        // file, our own rewrite otherwise.
+        for (lines, db, missing) in [
+            ("t1 d3", "t1 d5", "done@5"),
+            ("t1 d3 t7 d9", "t1 d5", "done@5"),
+            ("t1 d3 t6 d8", "t1 d5 t6 d8", "done@5"),
+            ("t1 d3 t4 d5", "t1 d3 t4 d6", "done@6"),
+        ] {
+            assert_eq!(verdict(lines, db, true), "fine", "{lines} / {db}");
+            assert_eq!(verdict(lines, db, false), missing, "{lines} / {db}");
+        }
     }
 }
