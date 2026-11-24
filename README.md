@@ -111,7 +111,7 @@ complete):
 - **Work plan:** `ticket plan set` (markdown streams on stdin), `plan`,
   `plan claim <stream>`, `next --stream <S>` — sequencing for several
   parallel implementers, advisory and database-only.
-- **Comments** anchored to a span of the description or spec, and
+- **Comments** anchored to a span of the description, spec or report, and
   **assets** (files attached to a ticket; replace or rename one and its
   references keep working).
 - **Themes:** a managed registry (`ticket theme add "Tech debt"`).

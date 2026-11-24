@@ -30,8 +30,8 @@
 //!   canonical spec, 8-char prefix of `spec_hash`); the full body travels
 //!   via `ticket task <ID> spec get`. `## Report summary` (TCK-z7vr) is the
 //!   same line for the report, rendered ONLY when there is one.
-//! - `## Comments on description` / `## Comments on spec` sections (TCK-0013,
-//!   SPEC §4.2) render ONLY when the ticket has comments on that target
+//! - `## Comments on description` / `… on spec` / `… on report` sections
+//!   (TCK-0013, SPEC §4.2) render ONLY when the ticket has comments on that target
 //!   (comment-free tickets keep the exact pre-TCK-0013 bytes). Open comments
 //!   render as a quote line + body; closed collapse to one summary line;
 //!   drifted anchors replace the range with `(drifted · @hash)` and drop the
@@ -275,7 +275,13 @@ use crate::store::{
 /// report.md. A ticket without a report renders the exact earlier bytes;
 /// MD_FMT_VERSION moves to `30` with the re-pinned golden and the new
 /// show-report.md, report-template.md and mirror/report.md.
-pub const MD_FMT_VERSION: u32 = 30;
+/// TCK-5mw7 **adds the comments on a report**: `--target report` in the
+/// `comment` help (help-tree.txt), the `## Comments on report` section of
+/// `task <ID>`, and `## Open comments on report` in `brief`. Without one
+/// everything renders the exact earlier bytes; MD_FMT_VERSION moves to `31`
+/// with the re-pinned golden and the new show-report-comments.md and
+/// brief-report-comments.md.
+pub const MD_FMT_VERSION: u32 = 31;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -323,8 +329,8 @@ pub const LIST_DEFAULT_LIMIT: usize = 50;
 /// (raw markdown) · `## Spec summary` (line count + hash) ·
 /// `## Report summary` (TCK-z7vr, only when there is a report) · `## Assets`
 /// (TCK-0086, only when the ticket has live assets — the additive-section
-/// convention) · `## Comments on description` · `## Comments on spec`
-/// (TCK-0013: each comment section only when `comments` carries one for
+/// convention) · `## Comments on description` · `## Comments on spec` ·
+/// `## Comments on report` (TCK-0013, TCK-5mw7: each comment section only when `comments` carries one for
 /// that target — comment-free tickets render byte-identically to the
 /// pre-TCK-0013 contract). `comments` holds the ticket's visible
 /// (non-deleted) comments, id-ascending; drift is computed here at read
@@ -450,7 +456,11 @@ pub fn ticket_show(
     if !assets.is_empty() {
         blocks.push(assets_section(assets));
     }
-    for target in [ContentTarget::Desc, ContentTarget::Spec] {
+    for target in [
+        ContentTarget::Desc,
+        ContentTarget::Spec,
+        ContentTarget::Report,
+    ] {
         if let Some(section) = comments_section(target, comments, ticket) {
             blocks.push(section);
         }
@@ -542,7 +552,7 @@ pub fn asset_versions_table(versions: &[crate::asset_log::Version]) -> String {
     table
 }
 
-/// The `## Comments on <description|spec>` section for one target, or `None`
+/// The `## Comments on <description|spec|report>` section for one target, or `None`
 /// when the ticket has no visible comments there (the section is omitted
 /// entirely, like empty relations). Open comments render in id order — one
 /// [`comment_block`] each — followed, when closed comments exist, by the
@@ -1368,6 +1378,7 @@ pub struct BriefParent {
 ///                              (+ TCK-0116's `parent: … · children: …` line),
 ///                              empty kinds omitted, section omitted when all are
 /// ## Open comments           — one `comment_block` per open comment, verbatim
+/// ## Open comments on report — TCK-5mw7, the same for those on the report
 /// ## Reporting back          — the fixed four-line footer (wording frozen here)
 /// ```
 ///
@@ -1453,13 +1464,21 @@ pub fn task_brief(
     if !link_lines.is_empty() {
         blocks.push(format!("## Links\n\n{}", link_lines.join("\n")));
     }
-    if !open_comments.is_empty() {
-        let body = open_comments
-            .iter()
-            .map(|comment| comment_block(comment, ticket))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        blocks.push(format!("## Open comments\n\n{body}"));
+    let (on_report, on_text): (Vec<&Comment>, Vec<&Comment>) = open_comments
+        .iter()
+        .partition(|comment| comment.target == ContentTarget::Report.as_str());
+    for (heading, comments) in [
+        ("## Open comments", on_text),
+        ("## Open comments on report", on_report),
+    ] {
+        if !comments.is_empty() {
+            let body = comments
+                .iter()
+                .map(|comment| comment_block(comment, ticket))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            blocks.push(format!("{heading}\n\n{body}"));
+        }
     }
     // TCK-6cbv: a clarify request is the agent's to answer — by editing.
     let clarify = if open.iter().any(|view| view.question.clarify_at.is_some()) {

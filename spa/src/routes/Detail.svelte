@@ -836,8 +836,9 @@
     );
   });
 
-  // TCK-0099: the Comments tab — every visible thread on both documents
+  // TCK-0099: the Comments tab — every visible thread on every document
   // (the filter's levels apply), description first, anchor order within.
+  const docNames = { desc: "description", spec: "spec", report: "report" };
   const threadRows = $derived(
     show.data
       ? commentThreads(visibleComments(show.data.comments, removedComments, showRemoved, showResolved))
@@ -856,7 +857,12 @@
    * its popover on the anchor (the threads chip's jump, TCK-0061). A
    * dirty pane has no overlays (the lock), so it says so instead. */
   async function jumpToComment(row: CommentView): Promise<void> {
-    const target = row.target === "spec" ? "spec" : "desc";
+    const target = row.target;
+    if (target === "report") {
+      // TCK-5mw7: the page has no report tab to jump to yet (TCK-071v).
+      toast(`${row.id} is on the report: ticket task ${ticketId} report`);
+      return;
+    }
     switchTab(target);
     if (tab !== target) return; // the dirty-leave confirm said no
     await tick();
@@ -864,7 +870,7 @@
       toast(
         panes[target].dirty
           ? "save or revert the draft to see its comments"
-          : `${row.id} has no anchor in the ${target === "desc" ? "description" : "spec"}`,
+          : `${row.id} has no anchor in the ${docNames[target]}`,
       );
     }
   }
@@ -1841,7 +1847,7 @@
                     data-status={row.status}
                   >
                     <p class="thread-meta">
-                      <span class="thread-doc">{row.target === "desc" ? "Description" : "Spec"}</span>
+                      <span class="thread-doc">{docNames[row.target].replace(/^./, (c) => c.toUpperCase())}</span>
                       <span class="thread-status" data-status={row.status}>{row.status === "closed" ? "resolved" : row.status}</span>
                       {#if row.drifted}<span class="thread-flag">drifted</span>{/if}
                       {#if row.deleted_at}<span class="thread-flag">removed</span>{/if}
@@ -1851,7 +1857,7 @@
                       type="button"
                       class="thread-quote"
                       data-testid="comment-row-open"
-                      title="show this thread in the {row.target === 'desc' ? 'description' : 'spec'}"
+                      title="show this thread in the {docNames[row.target]}"
                       onclick={() => void jumpToComment(row)}
                     >{excerpt(row.src_text)}</button>
                     <div class="thread-body" data-testid="comment-row-text">

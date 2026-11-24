@@ -44,9 +44,10 @@
 /// `lease_ttl`, `lease_expires_at` — the claim leases); `26` since TCK-sscm
 /// (`change_marks`, what a reader of `ticket changes` last saw); `27` since
 /// TCK-z7vr (`tickets.report`, `report_hash`, the implementation report);
+/// `28` since TCK-5mw7 (`comments.doc`, the comments on a report);
 /// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 27;
+pub const STORAGE_SCHEMA_VERSION: u32 = 28;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

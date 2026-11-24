@@ -289,7 +289,7 @@ export interface ContentSetData {
 export interface CommentView {
   id: string;
   date: string;
-  target: "desc" | "spec";
+  target: "desc" | "spec" | "report";
   target_revision: string;
   from: string;
   to: string;

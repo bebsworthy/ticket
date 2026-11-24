@@ -90,8 +90,8 @@ export function commentTooltip(comment: CommentView): string {
 }
 
 /**
- * TCK-0099: the Comments tab's rows — every thread on both documents,
- * description first, each document in anchor order (open and resolved
+ * TCK-0099: the Comments tab's rows — every thread on every document
+ * (description, spec, report), each document in anchor order (open and resolved
  * interleaved by position, like the page reads). Unparseable anchors
  * sink to their document's end.
  */
@@ -103,7 +103,7 @@ export function commentThreads(rows: CommentView[]): CommentView[] {
       return { line: Number.MAX_SAFE_INTEGER, char: Number.MAX_SAFE_INTEGER };
     }
   };
-  const rank = (target: string): number => (target === "desc" ? 0 : 1);
+  const rank = (target: string): number => ["desc", "spec", "report"].indexOf(target);
   return [...rows].sort((a, b) => {
     const aa = key(a.from);
     const bb = key(b.from);

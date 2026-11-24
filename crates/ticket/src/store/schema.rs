@@ -576,6 +576,14 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   DEFAULT 'e3b0c44298fc1c14';",
             post_fn: None,
         },
+        Migration {
+            // TCK-5mw7: the document of a comment `target` cannot name (its
+            // CHECK knows `desc` and `spec` only): `report`, with `target`
+            // 'spec'. NULL = `target`, which is every earlier comment.
+            version: 28,
+            sql: "ALTER TABLE comments ADD COLUMN doc TEXT;",
+            post_fn: None,
+        },
     ]
 }
 
@@ -1104,6 +1112,18 @@ mod tests {
                 .expect("leases");
             assert_eq!(leases, 0, "v25 leases, n={n}");
         }
+        if (1..13).contains(&n) {
+            // v28 (only levels below 13 seed a comment): an existing comment
+            // is on the document its `target` names.
+            let doc: Option<String> = conn
+                .query_row(
+                    "SELECT doc FROM comments WHERE target = 'desc'",
+                    (),
+                    |row| row.get(0),
+                )
+                .expect("doc");
+            assert_eq!(doc, None, "v28 doc, n={n}");
+        }
         if n < 18 {
             let unowned: i64 = conn
                 .query_row(
@@ -1163,7 +1183,7 @@ mod tests {
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 27);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 28);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

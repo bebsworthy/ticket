@@ -924,3 +924,93 @@ fn summary_line_and_json_carry_reanchor_only_when_comments_exist() {
 fn store_ticket(resolved: &ticket::project::resolution::ResolvedProject, id: &str) -> Ticket {
     resolved.store.get_ticket(id).unwrap().unwrap()
 }
+
+// --- the report (TCK-5mw7) -----------------------------------------------------
+
+/// A report comment is stored as a spec comment with `doc = 'report'`: a
+/// write to one of the two documents never moves the other's comments.
+#[test]
+fn report_and_spec_comments_re_anchor_apart() {
+    use ticket::comments::Anchor;
+    let (_tmp, store) = project();
+    let id = new_ticket(&store);
+    // The same text in all three, so a wrong filter would find the quote.
+    let text = "alpha beta\n";
+    let moved = "NEW TOP\nalpha beta\n";
+    let targets = [
+        ContentTarget::Desc,
+        ContentTarget::Spec,
+        ContentTarget::Report,
+    ];
+    for target in targets {
+        store.set_ticket_content(&id, target, text).unwrap();
+        let from = Anchor { line: 1, char: 1 };
+        let to = Anchor { line: 1, char: 6 };
+        let (comment, _) = store
+            .add_comment(&id, target, from, to, None, "a remark")
+            .unwrap();
+        assert_eq!(comment.target, target.as_str());
+        let ticket = store.get_ticket(&id).unwrap().unwrap();
+        assert_eq!(comment.target_revision, target.hash(&ticket));
+        assert_eq!(comment.src_text, "alpha");
+    }
+    let lines = |store: &Store| -> Vec<String> {
+        assert_column_matches_read_time(store, &id);
+        store
+            .list_comments(&id, &CommentFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|comment| {
+                assert!(!comment.drifted);
+                format!("{} {}", comment.target, comment.from_lc)
+            })
+            .collect()
+    };
+    for (index, target) in targets.into_iter().enumerate().rev() {
+        let write = store.set_ticket_content(&id, target, moved).unwrap();
+        assert_eq!(write.reanchor.considered, 1, "{target:?}");
+        let want: Vec<String> = targets
+            .iter()
+            .enumerate()
+            .map(|(at, target)| {
+                let line = if at >= index { 2 } else { 1 };
+                format!("{} L{line}-C1", target.as_str())
+            })
+            .collect();
+        assert_eq!(lines(&store), want);
+    }
+
+    // Drift and back, alone.
+    let report = |store: &Store| {
+        let filter = CommentFilter {
+            target: Some(ContentTarget::Report),
+            ..CommentFilter::default()
+        };
+        let mut rows = store.list_comments(&id, &filter).unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.remove(0)
+    };
+    let pinned = report(&store).target_revision;
+    let write = store
+        .set_ticket_content(&id, ContentTarget::Report, "Nothing left.\n")
+        .unwrap();
+    assert_eq!(write.reanchor.drifted, 1);
+    let drifted = report(&store);
+    assert!(drifted.drifted);
+    assert_eq!(drifted.target_revision, pinned);
+    let spec = CommentFilter {
+        target: Some(ContentTarget::Spec),
+        ..CommentFilter::default()
+    };
+    let spec = store.list_comments(&id, &spec).unwrap();
+    assert_eq!(spec.len(), 1, "a spec filter has no report comment");
+    assert!(!spec[0].drifted);
+    let write = store
+        .set_ticket_content(&id, ContentTarget::Report, text)
+        .unwrap();
+    assert_eq!(write.reanchor.reanchored(), 1);
+    let back = report(&store);
+    assert!(!back.drifted);
+    assert_eq!(back.target_revision, write.new.report_hash);
+    assert_column_matches_read_time(&store, &id);
+}

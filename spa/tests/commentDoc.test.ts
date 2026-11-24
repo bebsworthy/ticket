@@ -550,14 +550,15 @@ describe("the comments filter, marker tooltip and thread list (TCK-0099)", () =>
     expect(commentTooltip(comment({ text: "hi" }))).not.toMatch(/L\d+-C\d+/);
   });
 
-  it("commentThreads lists the description first, each document in anchor order", () => {
+  it("commentThreads lists description, spec, report, each document in anchor order", () => {
     const rows = [
+      comment({ id: "r-1", target: "report", from: "L1-C1" }),
       comment({ id: "s-1", target: "spec", from: "L1-C1" }),
       comment({ id: "d-2", target: "desc", from: "L5-C1", status: "closed" }),
       comment({ id: "d-1", target: "desc", from: "L2-C4" }),
       comment({ id: "d-bad", target: "desc", from: "garbage" }),
     ];
-    expect(commentThreads(rows).map((r) => r.id)).toEqual(["d-1", "d-2", "d-bad", "s-1"]);
+    expect(commentThreads(rows).map((r) => r.id)).toEqual(["d-1", "d-2", "d-bad", "s-1", "r-1"]);
   });
 });
 

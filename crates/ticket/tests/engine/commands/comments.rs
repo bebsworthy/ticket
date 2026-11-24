@@ -200,7 +200,7 @@ fn add_rejects_empty_text_bad_anchors_and_bad_targets() {
     )
     .unwrap_err();
     assert!(
-        err.message.contains("must be one of desc|spec"),
+        err.message.contains("must be one of desc|spec|report"),
         "{}",
         err.message
     );
@@ -356,7 +356,7 @@ fn list_renders_the_compact_table() {
         err.message
     );
     let err = list_with(&mut resolved, &r("TCK-0001"), Some("title"), None, false).unwrap_err();
-    assert!(err.message.contains("must be one of desc|spec"));
+    assert!(err.message.contains("must be one of desc|spec|report"));
 }
 
 #[test]

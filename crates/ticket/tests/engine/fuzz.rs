@@ -527,7 +527,7 @@ fn seed_log(index: u64) -> Vec<u8> {
             basis: answer.eid.clone(),
         },
     );
-    // TCK-s19b: the one v3 op.
+    // TCK-s19b, TCK-5mw7: the v3 lines.
     let note = Event::new(
         &at,
         3,
@@ -537,7 +537,22 @@ fn seed_log(index: u64) -> Vec<u8> {
             text: "why \"not\"".into(),
         },
     );
-    [add, answer, resolve, note]
+    let on_report = Event::new(
+        &at,
+        4,
+        "c-7k2m9xq",
+        None,
+        Op::CommentAdd {
+            target: "report".into(),
+            rev: "0123456789abcdef".into(),
+            from: "L1-C1".into(),
+            to: "L1-C5".into(),
+            src: "Done".into(),
+            text: "is it?".into(),
+            was: None,
+        },
+    );
+    [add, answer, resolve, note, on_report]
         .iter()
         .map(Event::line)
         .collect::<String>()

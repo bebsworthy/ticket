@@ -12,10 +12,10 @@
 //! gives the same state. Local verbs keep their strict CLI errors; only the
 //! fold is lenient (the concurrent-reversal and stale-resolve rules below).
 //!
-//! **Versions** (TCK-97av, TCK-s19b, SPEC §5.2.1): this build reads
+//! **Versions** (TCK-97av, TCK-s19b, TCK-5mw7, SPEC §5.2.1): this build reads
 //! `1..=`[`LOG_VERSION`] and writes each new line at the lowest version that
-//! can hold its op ([`LogOp::min_version`]): 3 for `status.note`, else
-//! [`BASE_LOG_VERSION`] 2 (v1 and v2 share one key set and one op set). Each
+//! can hold its op ([`LogOp::min_version`]): 3 for `status.note` and for a
+//! comment on the report (TCK-5mw7), else [`BASE_LOG_VERSION`] 2 (v1 and v2 share one key set and one op set). Each
 //! event keeps the `v` it was written with — `v` is part of the eid
 //! preimage, so an older line re-renders byte-identical with its original
 //! eid. The backfill keeps writing v1 ([`BACKFILL_LOG_VERSION`]) so a re-run
@@ -42,6 +42,12 @@ pub const BASE_LOG_VERSION: u64 = 2;
 
 /// The version that brought `status.note` (TCK-s19b).
 const STATUS_NOTE_VERSION: u64 = 3;
+
+/// The version that brought comments on the report (TCK-5mw7).
+const REPORT_COMMENT_VERSION: u64 = 3;
+
+/// The `target` of a comment on the report.
+const REPORT: &str = "report";
 
 /// The version the backfill stamps (TCK-97av): its lines must reproduce
 /// what every earlier release synthesized, eids included.
@@ -236,6 +242,7 @@ impl LogOp for Op {
     fn min_version(&self) -> u64 {
         match self {
             Op::StatusNote { .. } => STATUS_NOTE_VERSION,
+            Op::CommentAdd { target, .. } if target == REPORT => REPORT_COMMENT_VERSION,
             _ => BASE_LOG_VERSION,
         }
     }
@@ -328,8 +335,16 @@ impl LogOp for Op {
             "comment.add" => {
                 allowed = &["target", "rev", "from", "to", "src", "text", "was"];
                 let target = eventlog::string_field(map, "target")?;
-                if target != "desc" && target != "spec" {
-                    return Err(format!("\"target\" {target:?} must be desc or spec"));
+                if target == REPORT && version < REPORT_COMMENT_VERSION {
+                    return Err(format!(
+                        "a comment on the report needs event format v{REPORT_COMMENT_VERSION} \
+                         (the line is v{version})"
+                    ));
+                }
+                if !matches!(target.as_str(), "desc" | "spec" | REPORT) {
+                    return Err(format!(
+                        "\"target\" {target:?} must be desc, spec or report"
+                    ));
                 }
                 let from = eventlog::string_field(map, "from")?;
                 let to = eventlog::string_field(map, "to")?;
@@ -1854,6 +1869,119 @@ mod tests {
         // The fold has no state for it.
         let state = fold(&parsed.events).unwrap();
         assert_eq!(state, fold(&parsed.events[..2]).unwrap());
+    }
+
+    fn add_to(target: &str) -> Op {
+        Op::CommentAdd {
+            target: target.into(),
+            rev: "0123456789abcdef".into(),
+            from: "L1-C1".into(),
+            to: "L1-C5".into(),
+            src: "Some".into(),
+            text: "why?".into(),
+            was: None,
+        }
+    }
+
+    /// TCK-5mw7: only the comment on the report is a v3 line; the ops on it
+    /// and the comments beside it stay at v2.
+    #[test]
+    fn a_comment_on_the_report_is_v3_and_every_other_comment_line_is_v2() {
+        let new = |n: i64, op: Op| Event::new(T1, n, "c-7k2m9xq", None, op);
+        let add = new(0, add_to("report"));
+        assert_eq!(
+            add.line(),
+            format!(
+                "{{\"v\":3,\"eid\":\"{}\",\"at\":\"{T1}\",\"n\":0,\"op\":\"comment.add\",\
+                 \"id\":\"c-7k2m9xq\",\"by\":null,\"target\":\"report\",\
+                 \"rev\":\"0123456789abcdef\",\"from\":\"L1-C1\",\"to\":\"L1-C5\",\
+                 \"src\":\"Some\",\"text\":\"why?\"}}\n",
+                add.eid
+            )
+        );
+        for op in [
+            add_to("desc"),
+            add_to("spec"),
+            Op::CommentEdit { text: "x".into() },
+            Op::CommentClose,
+            Op::CommentReopen,
+            Op::CommentRemove,
+        ] {
+            assert_eq!(new(1, op).v, 2);
+        }
+        let log = eventlog::render_log(&[add, new(1, Op::CommentClose)]);
+        let parsed = parse_log(log.as_bytes()).unwrap();
+        assert_eq!(eventlog::render_log(&parsed.events), log, "byte-identical");
+        let state = fold(&parsed.events).unwrap();
+        assert_eq!(state.comments[0].target, "report");
+        assert_eq!(state.comments[0].status, "closed");
+    }
+
+    #[test]
+    fn a_report_comment_below_v3_and_an_unknown_target_are_malformed() {
+        let line =
+            |v: u64, target: &str| Event::with_version(v, T1, 0, "c-7k2m9xq", None, add_to(target));
+        let parse = |event: Event| parse_line(event.line().trim_end());
+        for v in [1, 2, 3] {
+            assert!(parse(line(v, "desc")).is_ok(), "desc at v{v}");
+            assert!(parse(line(v, "spec")).is_ok(), "spec at v{v}");
+            let err = parse(line(v, "title")).unwrap_err();
+            assert!(err.contains("must be desc, spec or report"), "{err}");
+        }
+        assert!(parse(line(3, "report")).is_ok());
+        for v in [1, 2] {
+            let err = parse(line(v, "report")).unwrap_err();
+            assert!(err.contains("needs event format v3"), "{err}");
+        }
+    }
+
+    /// The reader of a build from before v3: this build's parser with its
+    /// highest version capped.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct V2Op(Op);
+
+    impl LogOp for V2Op {
+        const FILE: &'static str = DISCUSSION_LOG;
+        const VERSION: u64 = 2;
+
+        fn min_version(&self) -> u64 {
+            self.0.min_version()
+        }
+
+        fn name(&self) -> &'static str {
+            self.0.name()
+        }
+
+        fn payload(&self) -> String {
+            self.0.payload()
+        }
+
+        fn parse(
+            version: u64,
+            name: &str,
+            map: &Map<String, Value>,
+        ) -> Result<(V2Op, &'static [&'static str]), String> {
+            Op::parse(version, name, map).map(|(op, keys)| (V2Op(op), keys))
+        }
+
+        fn check_id(&self, id: &str) -> Result<(), String> {
+            self.0.check_id(id)
+        }
+    }
+
+    #[test]
+    fn a_build_that_reads_v2_refuses_only_a_log_with_a_report_comment() {
+        let spec = Event::new(T0, 0, "c-aaaaaaa", None, add_to("spec")).line();
+        let report = Event::new(T1, 0, "c-7k2m9xq", None, add_to("report")).line();
+        assert!(eventlog::parse_log::<V2Op>(spec.as_bytes()).is_ok());
+        let err = eventlog::parse_log::<V2Op>(format!("{spec}{report}").as_bytes()).unwrap_err();
+        assert!(
+            err.contains(
+                "line 2: written by a newer ticket (event format v3; this build reads v2) — \
+                 upgrade ticket"
+            ),
+            "{err}"
+        );
     }
 
     #[test]

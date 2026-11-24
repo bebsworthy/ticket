@@ -422,9 +422,9 @@ pub struct Comment {
     /// Owning ticket id.
     pub ticket: String,
     pub date: String,
-    /// `desc` | `spec`.
+    /// `desc` | `spec` | `report`.
     pub target: String,
-    /// `desc_hash`/`spec_hash` of the document at comment time.
+    /// `desc_hash`/`spec_hash`/`report_hash` of the document at comment time.
     pub target_revision: String,
     /// Anchor start, `L3-C1` (SPEC §4.2 `from`).
     pub from_lc: String,

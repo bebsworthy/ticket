@@ -172,7 +172,7 @@ Commands:
   desc       Description markdown (`get` is the default)
   spec       Technical spec markdown (`get` is the default)
   report     Implementation report markdown (`get` is the default): the result and the decisions made on the way
-  comment    Anchored comments on the description or spec (SPEC §4.2)
+  comment    Anchored comments on the description, spec or report (SPEC §4.2)
   question   Agent↔human question loop (SPEC §4.3)
   link       Links to other tickets (SPEC §4.4)
   asset      Media files attached to the ticket (SPEC §4.6)
@@ -626,7 +626,7 @@ Options:
   -h, --help            Print help
 
 ===== ticket task <ID> comment --help =====
-Anchored comments on the description or spec (SPEC §4.2)
+Anchored comments on the description, spec or report (SPEC §4.2)
 
 Usage: ticket task <ID> comment [OPTIONS] <COMMAND>
 
@@ -646,16 +646,16 @@ Options:
 ===== ticket task <ID> comment add --help =====
 Add an anchored comment (comment text arrives on stdin)
 
-Usage: ticket task <ID> comment add [OPTIONS] --target <desc|spec> --from <L3-C1> --to <L6-C270>
+Usage: ticket task <ID> comment add [OPTIONS] --target <desc|spec|report> --from <L3-C1> --to <L6-C270>
 
 Options:
-      --target <desc|spec>  Document the comment anchors to
-      --from <L3-C1>        Span start, 1-based line-char position (chars, not bytes)
-      --to <L6-C270>        Span end, 1-based line-char position (required; chars, not bytes)
-      --src-text <TEXT>     Expected anchor text (cross-check only: a mismatch warns and the text extracted from the document wins)
-      --json                Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
-      --project <CODE>      Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
-  -h, --help                Print help
+      --target <desc|spec|report>  Document the comment anchors to
+      --from <L3-C1>               Span start, 1-based line-char position (chars, not bytes)
+      --to <L6-C270>               Span end, 1-based line-char position (required; chars, not bytes)
+      --src-text <TEXT>            Expected anchor text (cross-check only: a mismatch warns and the text extracted from the document wins)
+      --json                       Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>             Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help                       Print help
 
 ===== ticket task <ID> comment list --help =====
 List comments (id, target, range, status, text preview)
@@ -663,12 +663,12 @@ List comments (id, target, range, status, text preview)
 Usage: ticket task <ID> comment list [OPTIONS]
 
 Options:
-      --target <desc|spec>        Only comments on this document
-      --status <open|closed|all>  Only comments in this state (all = open and closed; the default)
-      --all                       Include removed (soft-deleted) comments
-      --json                      Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
-      --project <CODE>            Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
-  -h, --help                      Print help
+      --target <desc|spec|report>  Only comments on this document
+      --status <open|closed|all>   Only comments in this state (all = open and closed; the default)
+      --all                        Include removed (soft-deleted) comments
+      --json                       Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>             Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help                       Print help
 
 ===== ticket task <ID> comment close --help =====
 Close a comment

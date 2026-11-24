@@ -373,8 +373,8 @@ pub struct ListedTicket {
 }
 
 /// Which markdown body a content write targets (`desc`/`spec`/`report`
-/// commands, TCK-0006, TCK-z7vr). Comment anchors use the same namespace
-/// (SPEC §4.2), without `report` so far.
+/// commands, TCK-0006, TCK-z7vr), and which one a comment anchors to
+/// (SPEC §4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentTarget {
     Desc,

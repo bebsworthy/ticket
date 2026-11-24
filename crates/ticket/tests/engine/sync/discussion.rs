@@ -1218,3 +1218,144 @@ fn a_resolve_that_missed_an_unapprove_is_a_sync_note() {
     sync_with(&c.b, false, false, false).expect("b imports");
     assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
 }
+
+// --- comments on the report (TCK-5mw7) ------------------------------------------------
+
+fn report_set(resolved: &mut ResolvedProject, id: &str, text: &str) {
+    ticket::task::content_with(
+        resolved,
+        id,
+        ticket::store::ContentTarget::Report,
+        ticket::task::ContentOp::Set,
+        text.as_bytes(),
+        true,
+    )
+    .expect("report set");
+}
+
+fn comments_of(resolved: &ResolvedProject, id: &str) -> Vec<ticket::model::Comment> {
+    resolved
+        .store
+        .list_comments(id, &CommentFilter::default())
+        .unwrap()
+}
+
+fn synced(resolved: &ResolvedProject) {
+    let out = sync_with(resolved, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 0, "{}", out.markdown);
+}
+
+#[test]
+fn a_report_comment_travels_and_follows_the_report_of_the_other_clone() {
+    let mut c = shared_clones("alpha\n", true);
+    comment(&mut c.a, &c.id, "L1-C1", "L1-C6", "on the description");
+    report_set(&mut c.a, &c.id, "## Result\nalpha\n");
+    let out = ticket::comments::add_with(
+        &mut c.a,
+        &c.id,
+        "report",
+        "L2-C1",
+        "L2-C6",
+        None,
+        "on the report",
+    )
+    .expect("comment add");
+    let cid = out.data["id"].as_str().unwrap().to_string();
+
+    // Only its own line is v3.
+    let log = read_log(&c.a_path, &c.rel_dir);
+    let versions: Vec<(u64, &str)> = ticket::discussion::parse_log(log.as_bytes())
+        .unwrap()
+        .events
+        .iter()
+        .map(|event| (event.v, if event.id == cid { "report" } else { "other" }))
+        .collect();
+    assert_eq!(versions, [(2, "other"), (2, "other"), (3, "report")]);
+
+    // Pulled together with the report it is on: verbatim.
+    commit_all(&c.a_path, "a: report + comment");
+    assert!(!pull(&c.b_path));
+    synced(&c.b);
+    assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
+    let rows = comments_of(&c.b, &c.id);
+    let ticket = c.b.store.get_ticket(&c.id).unwrap().unwrap();
+    assert_eq!(rows[1].id, cid);
+    assert_eq!(rows[1].target, "report");
+    assert_eq!(rows[1].from_lc, "L2-C1");
+    assert_eq!(rows[1].target_revision, ticket.report_hash);
+    assert!(!rows[1].drifted);
+
+    // An edit of the report alone travels as report.md and re-anchors it.
+    report_set(&mut c.b, &c.id, "## Result\nFirst.\nalpha\n");
+    commit_all(&c.b_path, "b: report");
+    assert!(!pull(&c.a_path));
+    synced(&c.a);
+    let rows = comments_of(&c.a, &c.id);
+    assert_eq!(rows[0].from_lc, "L1-C1", "the description's stays");
+    assert_eq!(rows[1].from_lc, "L3-C1");
+    assert!(!rows[1].drifted);
+
+    // Closed there, closed here.
+    ticket::comments::set_status_with(&mut c.b, &c.id, &cid, false).expect("close");
+    commit_all(&c.b_path, "b: close");
+    assert!(!pull(&c.a_path));
+    synced(&c.a);
+    assert_eq!(comments_of(&c.a, &c.id)[1].status, "closed");
+    assert_eq!(state(&c.a, &c.id), state(&c.b, &c.id));
+    common::assert_fts_consistent(&c.a.store);
+    common::assert_fts_consistent(&c.b.store);
+}
+
+#[test]
+fn a_comment_on_an_older_report_re_anchors_with_its_hints() {
+    let mut c = shared_clones("alpha\n", true);
+    report_set(&mut c.a, &c.id, "alpha\nbeta\n");
+    commit_all(&c.a_path, "a: report");
+    assert!(!pull(&c.b_path));
+    synced(&c.b);
+    ticket::comments::add_with(&mut c.a, &c.id, "report", "L2-C1", "L2-C5", None, "beta?")
+        .expect("comment add");
+    commit_all(&c.a_path, "a: comment");
+    report_set(&mut c.b, &c.id, "intro\n\nalpha\nbeta\n");
+    commit_all(&c.b_path, "b: report");
+    assert!(!pull(&c.b_path), "different files: no conflict");
+    synced(&c.b);
+    let rows = comments_of(&c.b, &c.id);
+    assert_eq!(
+        (rows[0].target.as_str(), rows[0].from_lc.as_str()),
+        ("report", "L4-C1")
+    );
+    assert!(!rows[0].drifted);
+}
+
+/// The line a v2 build would have had to write is malformed, so the log is a
+/// conflict and nothing of it is imported.
+#[test]
+fn a_v2_line_on_the_report_is_a_conflict() {
+    let c = shared_clones("alpha\n", true);
+    let path = log_path(&c.a_path, &c.rel_dir);
+    let good = std::fs::read_to_string(&path).unwrap();
+    let line = ticket::discussion::Event::with_version(
+        2,
+        "2031-01-01T00:00:00Z",
+        0,
+        "c-7k2m9xq",
+        None,
+        ticket::discussion::Op::CommentAdd {
+            target: "report".into(),
+            rev: ticket::hashes::doc_hash(""),
+            from: "L1-C1".into(),
+            to: "L1-C1".into(),
+            src: String::new(),
+            text: "x".into(),
+            was: None,
+        },
+    )
+    .line();
+    std::fs::write(&path, format!("{good}{line}")).unwrap();
+    let out = sync_with(&c.a, false, false, false).expect("sync");
+    assert_eq!(out.data["counts"]["conflicts"], 1, "{}", out.markdown);
+    let reason = out.data["conflicts"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("needs event format v3"), "{reason}");
+    assert!(comments_of(&c.a, &c.id).is_empty());
+}

@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-5mw7 — Comments on the report.** `comment add --target report` anchors
+  to a span of the implementation report and follows its edits, like on the
+  description and spec; `task <ID>` and `brief` show them last. Storage schema
+  28, markdown format 31. **Upgrade:** a clone with an older `ticket` reports a
+  conflict on the `discussion.jsonl` of a ticket that has such a comment, and
+  only there, until it is upgraded.
 - **TCK-43rm — A debug build does not migrate the live tracker by accident.**
   Opening the database of the checkout it was built in fails while migrations
   are pending, unless `TICKET_DEV_MIGRATE=1`. Release builds and other projects

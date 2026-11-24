@@ -32,6 +32,7 @@ use crate::discussion::{
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Comment, Ticket};
 
+use super::comments::stored_target;
 use super::tickets::require_ticket;
 use super::{ContentTarget, Store};
 
@@ -471,17 +472,19 @@ fn apply_comment(
                     ),
                 }
             };
+            let (stored_target, stored_doc) = stored_target(target);
             conn.execute(
                 "INSERT INTO comments (id, ticket, date, created_at, created_n, target, \
                  target_revision, from_lc, to_lc, src_text, text, status, drifted, deleted_at, \
-                 actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 actor, doc) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
+                 ?14, ?15, ?16)",
                 params![
                     comment.id,
                     ticket.id,
                     comment.date,
                     comment.created_at,
                     comment.created_n,
-                    target.as_str(),
+                    stored_target,
                     revision,
                     from,
                     to,
@@ -490,7 +493,8 @@ fn apply_comment(
                     comment.status,
                     i64::from(drifted),
                     comment.deleted_at,
-                    comment.actor
+                    comment.actor,
+                    stored_doc
                 ],
             )?;
             Ok(true)
@@ -790,7 +794,9 @@ pub(super) fn backfill_tx(conn: &Connection) -> Result<(), TicketError> {
 /// Backfill one ticket's event-less rows (see the module docs): legacy
 /// ids are re-keyed to content-derived ids (alias recorded), the synthetic
 /// events inserted, and the creation order columns set from them. Cheap
-/// when there is nothing to do (one indexed query).
+/// when there is nothing to do (one indexed query). A report comment always
+/// has its event, so no row read here has a `doc` (TCK-5mw7; the column does
+/// not exist yet when the v13 step runs this).
 pub(super) fn backfill_ticket_tx(conn: &Connection, ticket: &str) -> Result<(), TicketError> {
     let mut stmt = conn.prepare(
         "SELECT id, date, target, target_revision, from_lc, to_lc, src_text, text, status, \

@@ -237,8 +237,8 @@ Exit codes:
    clarification, edit it in place (**Asking the human** below). Until
    you resolve, the human may change their decision (switch or withdraw
    an approval, clear the answer): always act on the latest one.
-5. **Handle review comments.** Humans comment on spans of the description or
-   spec (mostly from the web UI); `ticket task <ID>` shows the open count.
+5. **Handle review comments.** Humans comment on spans of the description,
+   spec or report; `ticket task <ID>` shows the open count.
    Read them with `ticket task <ID> comment list --status open`, address
    each, then `ticket task <ID> comment close <cid>`.
 6. Keep status honest: claim (or `move doing`) when you start, `move done` only when

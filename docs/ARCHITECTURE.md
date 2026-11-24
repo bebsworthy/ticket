@@ -103,7 +103,7 @@ Invariants:
   (`store/rank.rs`). It is the priority order (`list`, `next`, `order`) and
   is deliberately not part of the revision.
 - **Comments and questions** — comments anchor to a span of the
-  description or spec and re-anchor when the text moves (ADR 0001).
+  description, spec or report and re-anchor when the text moves (ADR 0001).
   Questions run `open → answered → resolved` (`reopen` goes back; `edit`
   rewords an unresolved one in place; until resolve the human can
   `unapprove`/`unanswer`, or flag an open one `clarify` for the agent).

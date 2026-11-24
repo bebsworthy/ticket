@@ -1032,6 +1032,57 @@ fn show_with_a_report_golden() {
     check_or_bless("show-report.md", &render(&ticket));
 }
 
+/// The comments on a report come after those on the description and spec,
+/// in `task <ID>` and under their own heading in `brief` (TCK-5mw7).
+#[test]
+fn report_comments_are_pinned() {
+    let mut ticket = actor_ticket();
+    ticket.report = "## Result\nIt works.\n".to_string();
+    ticket.report_hash = ticket::hashes::doc_hash(&ticket.report);
+    let comment = |target: &str, revision: &str, text: &str, status: &str| ticket::model::Comment {
+        id: format!("c-7k2m9x{}", &target[..1]),
+        ticket: ticket.id.clone(),
+        date: "2026-08-24T12:05:00Z".into(),
+        target: target.into(),
+        target_revision: revision.into(),
+        from_lc: "L2-C1".into(),
+        to_lc: "L2-C10".into(),
+        src_text: "It works.".into(),
+        text: text.into(),
+        status: status.into(),
+        drifted: false,
+        deleted_at: None,
+        actor: Some("Ada".into()),
+    };
+    let comments = [
+        comment("report", &ticket.report_hash, "How was it checked?", "open"),
+        comment("desc", &ticket.desc_hash, "Say more here.", "open"),
+        comment("report", &ticket.desc_hash, "On an older report.", "open"),
+        comment("report", &ticket.report_hash, "Settled.", "closed"),
+    ];
+    let show = render::ticket_show(
+        &ticket,
+        &Default::default(),
+        &Default::default(),
+        &comments,
+        &[],
+        &[],
+    );
+    check_or_bless("show-report-comments.md", &show);
+    let brief = render::task_brief(
+        &ticket,
+        &Default::default(),
+        &[],
+        &[],
+        &[],
+        &comments[..3],
+        &[],
+        "docs/tasks/TCK-m2x7-Claimed_Work",
+        None,
+    );
+    check_or_bless("brief-report-comments.md", &brief);
+}
+
 /// The show meta line of an assigned ticket gains ` · assignee: <name>`
 /// (an unassigned ticket keeps the earlier bytes — every other show golden).
 #[test]

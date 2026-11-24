@@ -684,19 +684,18 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "--from L99-C1: line 99 is out of range — the description has 1 line",
         )
         .stdin("hi"),
-        // TCK-z7vr: a report takes no comments.
         row(
             "task <ID> comment add",
-            &["task", t, "comment", "add", "--target", "report", "--from", "L1-C1", "--to", "L1-C2"],
+            &["task", t, "comment", "add", "--target", "title", "--from", "L1-C1", "--to", "L1-C2"],
             "invalid",
-            "invalid target \"report\": must be one of desc|spec",
+            "invalid target \"title\": must be one of desc|spec|report",
         )
         .stdin("hi"),
         row(
             "task <ID> comment list",
-            &["task", t, "comment", "list", "--target", "report"],
+            &["task", t, "comment", "list", "--target", "title"],
             "invalid",
-            "invalid target \"report\": must be one of desc|spec",
+            "invalid target \"title\": must be one of desc|spec|report",
         ),
         row(
             "task <ID> comment list",

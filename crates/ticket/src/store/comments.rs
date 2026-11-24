@@ -51,6 +51,27 @@ use super::discussion::{append_local_tx, backfill_ticket_tx, draw_id_tx, resolve
 use super::tickets::{deleted_mutation_error, require_ticket};
 use super::{ContentTarget, Store};
 
+/// The document a comment anchors to (TCK-5mw7). The `target` column's CHECK
+/// predates the report, so a report comment is stored as `target = 'spec'`
+/// with `doc = 'report'`, and no query on live rows reads `target` alone.
+const TARGET: &str = "COALESCE(doc, target)";
+
+/// The columns of [`map_comment`], for a `SELECT … FROM comments`.
+fn columns() -> String {
+    format!(
+        "id, ticket, date, {TARGET} AS target, target_revision, from_lc, to_lc, src_text, text, \
+         status, drifted, deleted_at, actor"
+    )
+}
+
+/// `target` as its stored `(target, doc)` columns ([`TARGET`]).
+pub(super) fn stored_target(target: ContentTarget) -> (&'static str, Option<&'static str>) {
+    match target {
+        ContentTarget::Desc | ContentTarget::Spec => (target.as_str(), None),
+        ContentTarget::Report => (ContentTarget::Spec.as_str(), Some(target.as_str())),
+    }
+}
+
 /// `comment list` filters (all fields AND together; `None`/false = no
 /// filter).
 #[derive(Debug, Clone, Copy, Default)]
@@ -132,7 +153,7 @@ impl Store {
         let mut values = vec![ticket_id.to_string()];
         if let Some(target) = filter.target {
             values.push(target.as_str().to_string());
-            clauses.push(format!("target = ?{}", values.len()));
+            clauses.push(format!("{TARGET} = ?{}", values.len()));
         }
         if let Some(status) = filter.status {
             values.push(status.to_string());
@@ -142,9 +163,8 @@ impl Store {
             clauses.push("deleted_at IS NULL".to_string());
         }
         let sql = format!(
-            "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, \
-             text, status, drifted, deleted_at, actor FROM comments WHERE {} \
-             ORDER BY created_at, created_n, id",
+            "SELECT {} FROM comments WHERE {} ORDER BY created_at, created_n, id",
+            columns(),
             clauses.join(" AND ")
         );
         let conn = &self.conn;
@@ -156,7 +176,7 @@ impl Store {
     }
 
     /// The ticket's visible (non-deleted) comments, id-ascending — the
-    /// `task show` render set (both targets; drift is computed at read time
+    /// `task show` render set (every target; drift is computed at read time
     /// by the caller).
     pub fn ticket_comments_for_show(&self, ticket_id: &str) -> Result<Vec<Comment>, TicketError> {
         self.list_comments(ticket_id, &CommentFilter::default())
@@ -340,12 +360,11 @@ fn target_comments_in_tx(
     ticket_id: &str,
     target: ContentTarget,
 ) -> Result<Vec<Comment>, TicketError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, \
-         text, status, drifted, deleted_at, actor FROM comments \
-         WHERE ticket = ?1 AND target = ?2 AND deleted_at IS NULL \
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM comments WHERE ticket = ?1 AND {TARGET} = ?2 AND deleted_at IS NULL \
          ORDER BY created_at, created_n, id",
-    )?;
+        columns()
+    ))?;
     let comments = stmt
         .query_map(params![ticket_id, target.as_str()], map_comment)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -376,8 +395,8 @@ fn comment_row_where(
 ) -> Result<Comment, TicketError> {
     conn.query_row(
         &format!(
-            "SELECT id, ticket, date, target, target_revision, from_lc, to_lc, src_text, text, \
-             status, drifted, deleted_at, actor FROM comments WHERE ticket = ?1 AND id = ?2 {visibility_clause}"
+            "SELECT {} FROM comments WHERE ticket = ?1 AND id = ?2 {visibility_clause}",
+            columns()
         ),
         params![ticket_id, cid],
         map_comment,

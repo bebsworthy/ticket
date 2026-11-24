@@ -766,6 +766,27 @@ B: $BVER"
     assert_in "$out" "Shipped from A."
     out=$(G status --porcelain)
     [ -z "$out" ] || die "the import changed files: $out"
+    # TCK-5mw7: a comment on the report travels, as the log's one v3 line.
+    step "two clones: a comment on the report in B is read in A"
+    printf 'How was it checked?\n' \
+        | t 0 TB task "$CX" comment add --target report --from L2-C1 --to L2-C8 >/dev/null
+    grep '"target":"report"' "$CB/docs/tasks/$CX-"*/discussion.jsonl | grep -q '^{"v":3,' \
+        || die "the report comment is not a v3 line"
+    grep '"target":"desc"' "$CB/docs/tasks/$CX-"*/discussion.jsonl | grep -q '^{"v":2,' \
+        || die "a comment on the description is not a v2 line"
+    G add -A
+    G commit -q -m "b: report comment"
+    G push -q origin HEAD:main
+    cd "$CA" || die "cannot enter $CA"
+    G pull -q --no-rebase origin main
+    forward_mtimes
+    out=$(t 0 TA sync)
+    assert_in "$out" "conflicts: 0"
+    ACOM=$(t 0 TA --json task "$CX" comment list --target report)
+    assert_in "$ACOM" "How was it checked?"
+    assert_in "$ACOM" '"target":"report"'
+    assert_in "$ACOM" '"src_text":"Shipped"'
+    assert_in "$ACOM" '"drifted":false'
     cd "$PROJ" || die "cannot re-enter $PROJ"
 else
     [ -n "${CI:-}" ] && die "git leg needs git in CI"

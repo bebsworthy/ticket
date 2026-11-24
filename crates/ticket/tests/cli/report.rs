@@ -602,6 +602,194 @@ fn a_git_move_of_report_md_alone_pauses() {
     assert_eq!(p.report(&other), "");
 }
 
+// --- comments on the report (TCK-5mw7) ---------------------------------------------
+
+/// `comment add` on the report; the new id.
+fn comment(p: &Project, id: &str, from: &str, to: &str, text: &str) -> String {
+    let args = [
+        "task", id, "comment", "add", "--target", "report", "--from", from, "--to", to,
+    ];
+    let out = p.pipe(&args, text, 0);
+    out.stdout.lines().next().expect("id").to_string()
+}
+
+fn comments(p: &Project, id: &str, args: &[&str]) -> Vec<Value> {
+    let mut full = vec!["task", id, "comment", "list"];
+    full.extend_from_slice(args);
+    let rows = p.data(&full, 0)["rows"].clone();
+    rows.as_array().expect("rows").clone()
+}
+
+#[test]
+fn a_report_comment_is_labelled_report_everywhere() {
+    let p = Project::new();
+    let id = p.ticket("Reported work");
+    // Nothing to anchor to before there is a report.
+    p.pipe(
+        &[
+            "task", &id, "comment", "add", "--target", "report", "--from", "L1-C1", "--to", "L1-C2",
+        ],
+        "x",
+        1,
+    );
+    p.pipe(&["task", &id, "spec", "set"], "The zorglub.\n", 0);
+    p.set_report(&id, REPORT);
+    let before = p.data(&["task", &id], 0)["ticket"]["revision"].clone();
+    let on_report = comment(&p, &id, "L2-C5", "L2-C12", "which gargle?");
+    let spec_args = [
+        "task", &id, "comment", "add", "--target", "spec", "--from", "L1-C5", "--to", "L1-C12",
+    ];
+    let on_spec = p
+        .pipe(&spec_args, "a spec remark", 0)
+        .stdout
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    let data = p.data(&["task", &id], 0);
+    assert_eq!(data["ticket"]["revision"], before, "comments move no hash");
+    let row = data["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(on_report))
+        .expect("the report comment")
+        .clone();
+    assert_eq!(row["target"], json!("report"));
+    assert_eq!(row["src_text"], json!("zorglub"));
+    assert_eq!(row["target_revision"], json!(doc_hash(REPORT)));
+    assert_eq!(row["drifted"], json!(false));
+
+    // The sections come in the documents' order.
+    let show = p.run(&["task", &id], 0).stdout;
+    let spec_at = show.find("## Comments on spec").expect("spec section");
+    let report_at = show.find("## Comments on report").expect("report section");
+    assert!(spec_at < report_at, "{show}");
+    let brief = p.run(&["task", &id, "brief"], 0).stdout;
+    let plain = brief.find("## Open comments\n").expect("brief section");
+    let labelled = brief
+        .find("## Open comments on report\n")
+        .expect("brief report section");
+    let (spec, report) = (
+        brief.find("a spec remark").unwrap(),
+        brief.find("which gargle?").unwrap(),
+    );
+    assert!(
+        plain < spec && spec < labelled && labelled < report,
+        "{brief}"
+    );
+    let table = p.run(&["task", &id, "comment", "list"], 0).stdout;
+    assert!(
+        table.contains(&format!("| {on_report} | report | L2-C5 → L2-C12 | open |")),
+        "{table}"
+    );
+    let ids = |args: &[&str]| -> Vec<String> {
+        comments(&p, &id, args)
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&["--target", "report"]), [on_report.as_str()]);
+    assert_eq!(ids(&["--target", "spec"]), [on_spec]);
+    assert!(ids(&["--target", "desc"]).is_empty());
+    let found = p.run(&["search", "gargle"], 0).stdout;
+    assert!(found.contains("comment: "), "{found}");
+
+    let closed = p.run(&["task", &id, "comment", "close", &on_report], 0);
+    assert_eq!(
+        closed.stdout.trim_end(),
+        format!("{on_report} closed (report @L2-C5→L2-C12)")
+    );
+    let show = p.run(&["task", &id], 0).stdout;
+    assert!(
+        show.contains(&format!("closed comments on report: 1 ({on_report})")),
+        "{show}"
+    );
+    assert!(show.contains("open comments: 1"), "{show}");
+    p.run(&["task", &id, "comment", "remove", &on_report], 0);
+    assert!(ids(&["--target", "report"]).is_empty());
+    assert_eq!(ids(&["--target", "report", "--all"]), [on_report]);
+    p.assert_clean();
+}
+
+#[test]
+fn every_way_to_change_the_report_re_anchors_its_comments() {
+    let p = Project::new();
+    let id = p.ticket("Reported work");
+    p.set_report(&id, REPORT);
+    let cid = comment(&p, &id, "L2-C5", "L2-C12", "why?");
+    let from = |p: &Project| -> String {
+        let rows = comments(p, &id, &["--target", "report"]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], json!(cid));
+        assert_eq!(rows[0]["drifted"], json!(false), "{rows:?}");
+        rows[0]["from"].as_str().unwrap().to_string()
+    };
+    let out = p.pipe(&["task", &id, "report", "append"], "More.\n", 0);
+    assert!(
+        out.stdout
+            .contains("comments: 1 re-anchored (0 fuzzy), 0 drifted"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(from(&p), "L2-C5");
+    p.pipe(
+        &["task", &id, "report", "patch"],
+        "<<<<<<< SEARCH\n## Result\n=======\n# Top\n\n## Result\n>>>>>>> REPLACE\n",
+        0,
+    );
+    assert_eq!(from(&p), "L4-C5");
+    // A hand edit of report.md, by the import pass.
+    std::fs::write(p.file(&id), format!("One.\n\n{}", p.on_disk(&id))).unwrap();
+    common::mtime::forward(&p.root.join("docs/tasks"));
+    p.run(&["sync"], 0);
+    assert_eq!(from(&p), "L6-C5");
+    p.set_report(&id, REPORT);
+    assert_eq!(from(&p), "L2-C5");
+    // Not on the report: untouched.
+    p.pipe(&["task", &id, "spec", "set"], "zorglub\n", 0);
+    assert_eq!(from(&p), "L2-C5");
+    // Delete and restore, then a drift.
+    p.run(&["task", &id, "delete"], 0);
+    p.run(&["task", &id, "restore"], 0);
+    assert_eq!(from(&p), "L2-C5");
+    let out = p.pipe(&["task", &id, "report", "set"], "Gone.\n", 0);
+    assert!(out.stdout.contains("0 re-anchored"), "{}", out.stdout);
+    let rows = comments(&p, &id, &["--target", "report"]);
+    assert_eq!(rows[0]["drifted"], json!(true));
+    assert_eq!(rows[0]["target_revision"], json!(doc_hash(REPORT)));
+    let show = p.run(&["task", &id], 0).stdout;
+    assert!(
+        show.contains("## Comments on report\n\n(drifted · @"),
+        "{show}"
+    );
+    p.assert_clean();
+}
+
+#[test]
+fn a_fresh_clone_has_the_comment_on_the_report() {
+    if !common::require_git() {
+        return;
+    }
+    let a = Project::new();
+    let id = a.ticket("Reported work");
+    a.set_report(&id, REPORT);
+    let cid = comment(&a, &id, "L2-C5", "L2-C12", "why?");
+    // The report moved since: the clone anchors to the one it adopts.
+    a.set_report(&id, &format!("Intro.\n\n{REPORT}"));
+    a.run(&["sync"], 0);
+    commit_all(&a.root, "report and comment");
+    let b = Project::clone_of(&a);
+    let (mine, theirs) = (comments(&a, &id, &[]), comments(&b, &id, &[]));
+    assert_eq!(theirs, mine);
+    assert_eq!(theirs[0]["id"], json!(cid));
+    assert_eq!(theirs[0]["target"], json!("report"));
+    assert_eq!(theirs[0]["from"], json!("L4-C5"));
+    b.assert_clean();
+    b.run(&["task", &id, "delete", "--purge", "--yes-purge"], 0);
+    common::assert_fts_consistent_at(&b.root);
+}
+
 // --- upgrade ----------------------------------------------------------------------
 
 /// A database from before the report opens with every revision it had, and

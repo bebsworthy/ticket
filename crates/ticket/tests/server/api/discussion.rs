@@ -118,6 +118,52 @@ fn comments_and_questions_lifecycles() {
     assert_eq!(resolved["status"], json!("resolved"));
 }
 
+/// TCK-5mw7: the comment routes take and return `report`.
+#[test]
+fn a_comment_on_the_report() {
+    let server = api_server("TCK");
+    let port = server.port;
+    create(port, "Reported");
+    let task = r("/api/projects/TCK/tasks/TCK-0001");
+    let comments = format!("{task}/comments");
+    ok(
+        port,
+        "PUT",
+        &format!("{task}/report"),
+        Some(r###"{"content":"## Result\nIt works.\n"}"###),
+    );
+    let comment = ok(
+        port,
+        "POST",
+        &comments,
+        Some(r#"{"target":"report","from":"L2-C4","to":"L2-C9","text":"how?"}"#),
+    );
+    assert_eq!(comment["target"], json!("report"));
+    assert_eq!(comment["src_text"], json!("works"));
+    let listed = |query: &str| ok(port, "GET", &format!("{comments}?target={query}"), None);
+    let report = listed("report");
+    assert_eq!(report["total"], json!(1));
+    assert_eq!(report["rows"][0]["target"], json!("report"));
+    assert_eq!(listed("spec")["total"], json!(0));
+    let write = ok(
+        port,
+        "PUT",
+        &format!("{task}/report"),
+        Some(r###"{"content":"One.\n\n## Result\nIt works.\n"}"###),
+    );
+    assert_eq!(write["reanchor"]["considered"], json!(1));
+    let show = ok(port, "GET", &task, None);
+    assert_eq!(show["comments"][0]["target"], json!("report"));
+    assert_eq!(show["comments"][0]["from"], json!("L4-C4"));
+    let closed = ok(
+        port,
+        "PATCH",
+        &format!("{comments}/{}", comment["id"].as_str().unwrap()),
+        Some(r#"{"status":"closed"}"#),
+    );
+    assert_eq!(closed["target"], json!("report"));
+}
+
 #[test]
 fn questions_inbox_project_wide_join() {
     let server = api_server("TCK");

@@ -164,14 +164,18 @@ discover a new gotcha, add it here under its area.
   `v` is part of the eid preimage, so re-serialize only through
   `Event::line()` and never restamp an old event. New events get
   the lowest version that holds their op (`LogOp::min_version`, TCK-s19b: 3
-  for `status.note`, 2 for the rest) via `Event::new`, so an older build
-  keeps reading tickets that do not use the new op; `LOG_VERSION` (3) is the
-  highest read. A new op or key raises both. The backfill stamps
+  for `status.note` and for a comment on the report, 2 for the rest) via
+  `Event::new`, so an older build keeps reading tickets that do not use the
+  new op; `LOG_VERSION` (3) is the highest read. A new op, key or value
+  raises both. The backfill stamps
   `BACKFILL_LOG_VERSION` (1) so its lines reproduce on every release.
 - `discussion.jsonl` is set-based, not hash-guarded, and is not in
   `MIRROR_FILES`. Never write `comments`/`questions`/`suggestions` rows
   directly: append an event (`store::discussion::append_local_tx`) or replay
   (`Store::replay_discussion`). Anchors are local cache, never logged.
+- A comment's document is `COALESCE(doc, target)` (TCK-5mw7,
+  `store/comments.rs`): a `WHERE target = 'spec'` would also match the
+  comments on the report.
 - `assets.jsonl` is the same machinery (TCK-5yyv): write asset rows only
   through `Store` (`append_tx` logs the event and re-applies the fold), and
   never log a mime. A raw-SQL asset row in a test has no event until

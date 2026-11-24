@@ -732,7 +732,7 @@ pub enum TaskIdCommand {
         command: Option<ReportCommand>,
     },
 
-    /// Anchored comments on the description or spec (SPEC §4.2)
+    /// Anchored comments on the description, spec or report (SPEC §4.2)
     Comment {
         #[command(subcommand)]
         command: CommentCommand,
@@ -924,7 +924,7 @@ pub enum CommentCommand {
     /// Add an anchored comment (comment text arrives on stdin)
     Add {
         /// Document the comment anchors to
-        #[arg(long, value_name = "desc|spec")]
+        #[arg(long, value_name = "desc|spec|report")]
         target: String,
         /// Span start, 1-based line-char position (chars, not bytes)
         #[arg(long, value_name = "L3-C1")]
@@ -940,7 +940,7 @@ pub enum CommentCommand {
     /// List comments (id, target, range, status, text preview)
     List {
         /// Only comments on this document
-        #[arg(long, value_name = "desc|spec")]
+        #[arg(long, value_name = "desc|spec|report")]
         target: Option<String>,
         /// Only comments in this state (all = open and closed; the default)
         #[arg(long, value_name = "open|closed|all")]

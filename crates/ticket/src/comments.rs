@@ -24,7 +24,7 @@
 //!     un-drifts (drift is not terminal).
 //!
 //! **Invariance (TCK-0013 spec, MUST hold): comment ops never touch
-//! `desc_hash`/`spec_hash`/`revision`.** Since TCK-0131 every op appends
+//! `desc_hash`/`spec_hash`/`report_hash`/`revision`.** Since TCK-0131 every op appends
 //! its event to the ticket's `discussion.jsonl` (the one mirror file a
 //! comment op writes — the log travels through git; anchors stay local
 //! cache, re-anchored off the document hashes). Each core holds the mirror
@@ -577,7 +577,7 @@ pub fn is_drifted(comment: &Comment, ticket: &Ticket) -> bool {
 
 // --- CLI ------------------------------------------------------------------------
 
-/// `comment add --target desc|spec --from L3-C1 --to L6-C270` (text on
+/// `comment add --target desc|spec|report --from L3-C1 --to L6-C270` (text on
 /// stdin; env wrapper).
 pub fn cmd_comment_add(
     id: &str,
@@ -922,17 +922,15 @@ pub fn comment_json(comment: &Comment, ticket: &Ticket) -> Value {
     value
 }
 
-/// `--target desc|spec` (shared parsing + error).
+/// `--target desc|spec|report` (shared parsing + error).
 fn parse_target(raw: &str) -> Result<ContentTarget, TicketError> {
-    match ContentTarget::parse(raw) {
-        Some(target @ (ContentTarget::Desc | ContentTarget::Spec)) => Ok(target),
-        // A report takes no comments (TCK-z7vr).
-        Some(ContentTarget::Report) | None => Err(TicketError::new(
+    ContentTarget::parse(raw).ok_or_else(|| {
+        TicketError::new(
             ErrorKind::Invalid,
-            format!("invalid target {raw:?}: must be one of desc|spec"),
+            format!("invalid target {raw:?}: must be one of desc|spec|report"),
         )
-        .with_details(json!({ "target": raw, "valid": ["desc", "spec"] }))),
-    }
+        .with_details(json!({ "target": raw, "valid": ["desc", "spec", "report"] }))
+    })
 }
 
 /// Empty/whitespace-only comment text: refused (the same stance as the
