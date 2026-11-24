@@ -17,16 +17,18 @@
   // the row tooltip gets the marker-free plain text.
   // Empty → the TCK-0052 invitation idiom; a plain error → the panel is
   // not rendered at all; a 409 needs-attention (stale embeddings index —
-  // the CLI's exit-2 shape) still renders its rows with a
-  // `ticket index build` hint, because the rows themselves are payload.
+  // the CLI's exit-2 shape) still renders its rows, because the rows
+  // themselves are payload. SimilarityNotice (TCK-1qaa) says why rows are
+  // the fallback's or the index is behind, and offers what helps.
   import { ConflictError } from "../api/envelope.ts";
   import { linkAdd } from "../api/links.ts";
   import { taskSimilar } from "../api/tasks.ts";
-  import type { LinkIds, SimilarData, SimilarEmbeddingsRow, SimilarFtsRow } from "../api/types.ts";
+  import type { LinkIds, SimilarData, SimilarEmbeddingsRow, SimilarFtsRow, SimilarReason } from "../api/types.ts";
   import { router } from "../lib/router.svelte.ts";
   import { snippetPlain } from "../lib/snippet.ts";
-  import { projectKey, useQuery } from "../state/queries.svelte.ts";
+  import { projectKey, refetch, useQuery } from "../state/queries.svelte.ts";
   import { untrack } from "svelte";
+  import SimilarityNotice from "./SimilarityNotice.svelte";
   import SnippetText from "./SnippetText.svelte";
 
   let {
@@ -114,13 +116,18 @@
       );
   });
 
-  /** The embeddings staleness hint: the 409's warning lines, or per-row
+  /** The embeddings staleness: the 409's warning lines, or per-row
    * stale flags on a fresh 200 (rows can be stale while the window's
    * aggregate still scores). Never hides the panel. */
   let staleIndex = $derived(
     (data?.warnings?.length ?? 0) > 0 ||
       (data?.rows ?? []).some((row) => "stale" in row && row.stale),
   );
+
+  let reason = $derived.by((): SimilarReason | "stale" | null => {
+    if (data?.engine === "fts") return data.reason ?? null;
+    return staleIndex ? "stale" : null;
+  });
 
   function open(rowId: string): void {
     router.go(`/${projectCode}/t/${rowId}`);
@@ -160,10 +167,8 @@
       <p class="error" data-testid="similar-error">{error}</p>
     {/if}
 
-    {#if staleIndex}
-      <p class="stale" data-testid="similar-stale">
-        ⚠ Index stale — run <code>ticket index build</code>
-      </p>
+    {#if reason}
+      <SimilarityNotice {reason} onReady={() => void refetch(key)} />
     {/if}
 
     {#if views.length === 0}
@@ -242,15 +247,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--tk-space-2);
-  }
-  .stale {
-    color: var(--tk-status-doing-ink);
-    font-size: var(--tk-font-size-sm);
-    margin: 0;
-  }
-  .stale code {
-    font-family: var(--tk-font-mono);
-    overflow-wrap: anywhere;
   }
   ul {
     display: flex;

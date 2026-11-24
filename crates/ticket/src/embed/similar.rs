@@ -63,7 +63,7 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render::{cell, inline_title};
-use crate::store::{decode_vec, EmbeddingRow, TicketFilter};
+use crate::store::{decode_vec, TicketFilter};
 use crate::task;
 
 /// Rows `ticket similar` prints per run (the `--limit` default; `0`
@@ -77,6 +77,10 @@ pub const SIMILAR_DEFAULT_LIMIT: usize = 10;
 /// (real neighbors 0.50–0.58) and is ONE constant for CLI + API twin —
 /// revisit per corpus if a panel over-filters.
 pub const SIMILAR_SCORE_FLOOR: f32 = 0.35;
+
+/// The same for a typed query. A phrase is shorter than a ticket's chunks
+/// and scores lower against the ticket it describes.
+pub const QUERY_SCORE_FLOOR: f32 = 0.3;
 
 /// The score bar's width in block characters.
 const BAR_WIDTH: usize = 10;
@@ -170,7 +174,10 @@ pub fn similar_with(
 
     // Decode the target once, norms precomputed defensively (the
     // stored-unit-norm property is informational, never assumed).
-    let target_vecs = decode_rows(&target_rows)?;
+    let target_vecs = target_rows
+        .iter()
+        .map(|row| decode(&row.vec))
+        .collect::<Result<Vec<_>, _>>()?;
 
     // Live metadata for the candidate cells (the candidate chunk query
     // already joined live tickets — this map carries titles/themes).
@@ -180,52 +187,28 @@ pub fn similar_with(
         .map(|ticket| (ticket.id.as_str(), ticket))
         .collect();
 
-    // Score: iterate the candidate chunk rows (ticket-ascending from
-    // the SQL ORDER BY), max cosine per ticket over the chunk cartesian.
+    // Max cosine per ticket over the chunk cartesian.
     let candidate_rows = resolved.store.live_embedding_chunks_excluding(id)?;
     let mut scored: Vec<Candidate> = Vec::new();
     let mut stale_count = usize::from(is_stale(&target.id, &target.revision));
-    let mut index = 0usize;
-    while index < candidate_rows.len() {
-        // One candidate ticket = the contiguous run of its rows.
-        let ticket_id = candidate_rows[index].ticket.clone();
-        let mut end = index;
-        while end < candidate_rows.len() && candidate_rows[end].ticket == ticket_id {
-            end += 1;
-        }
+    for (ticket_id, score) in best_scores(
+        candidate_rows
+            .iter()
+            .map(|row| (row.ticket.as_str(), row.vec.as_slice())),
+        &target_vecs,
+    )? {
         if let Some(ticket) = live.get(ticket_id.as_str()) {
-            let mut best: Option<f32> = None;
-            for row in &candidate_rows[index..end] {
-                let (vector, vector_norm) = decode_row(row)?;
-                for (target_vector, target_norm) in &target_vecs {
-                    if target_vector.len() != vector.len() {
-                        // Mixed-dims state (a pin bump mid-crash): the
-                        // pair is undefined — skip it, never score
-                        // garbage. A ticket with no scoreable pair is
-                        // left out of the ranking entirely.
-                        continue;
-                    }
-                    let score = cosine(&vector, vector_norm, target_vector, *target_norm);
-                    best = Some(match best {
-                        Some(current) if current >= score => current,
-                        _ => score,
-                    });
-                }
-            }
-            if let Some(score) = best {
-                let stale = is_stale(&ticket_id, &ticket.revision);
-                stale_count += usize::from(stale);
-                scored.push(Candidate {
-                    id: ticket_id.clone(),
-                    score,
-                    title: ticket.title.clone(),
-                    theme: ticket.theme.clone(),
-                    release: ticket.release,
-                    stale,
-                });
-            }
+            let stale = is_stale(&ticket_id, &ticket.revision);
+            stale_count += usize::from(stale);
+            scored.push(Candidate {
+                id: ticket_id,
+                score,
+                title: ticket.title.clone(),
+                theme: ticket.theme.clone(),
+                release: ticket.release,
+                stale,
+            });
         }
-        index = end;
     }
 
     // The floor drops weak candidates before ranking (TCK-0074);
@@ -286,17 +269,62 @@ fn index_empty_error() -> TicketError {
     )
 }
 
-/// Decode a row set's vectors once, each with its precomputed norm (see
-/// the module docs for why norms are computed at query time).
-fn decode_rows(rows: &[EmbeddingRow]) -> Result<Vec<(Vec<f32>, f32)>, TicketError> {
-    rows.iter().map(decode_row).collect()
-}
+/// A vector and its norm (see the module docs for why norms are computed
+/// at query time).
+type Normed = (Vec<f32>, f32);
 
-/// [`decode_rows`] for one row.
-fn decode_row(row: &EmbeddingRow) -> Result<(Vec<f32>, f32), TicketError> {
-    let vector = decode_vec(&row.vec)?;
+fn decode(blob: &[u8]) -> Result<Normed, TicketError> {
+    let vector = decode_vec(blob)?;
     let norm = norm(&vector);
     Ok((vector, norm))
+}
+
+/// Each ticket's best cosine over `(ticket, vector bytes)` rows, which come
+/// grouped by ticket, and `targets`. A pair of different dims (a pin bump
+/// mid-crash) is undefined and skipped; a ticket with no scoreable pair is
+/// left out.
+fn best_scores<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a [u8])>,
+    targets: &[Normed],
+) -> Result<Vec<(String, f32)>, TicketError> {
+    let mut best: Vec<(String, Option<f32>)> = Vec::new();
+    for (ticket, blob) in rows {
+        if best.last().is_none_or(|(last, _)| last != ticket) {
+            best.push((ticket.to_string(), None));
+        }
+        let Some((_, current)) = best.last_mut() else {
+            continue;
+        };
+        let (vector, vector_norm) = decode(blob)?;
+        for (target, target_norm) in targets {
+            if target.len() != vector.len() {
+                continue;
+            }
+            let score = cosine(&vector, vector_norm, target, *target_norm);
+            *current = Some(current.map_or(score, |held| held.max(score)));
+        }
+    }
+    Ok(best
+        .into_iter()
+        .filter_map(|(ticket, score)| Some((ticket, score?)))
+        .collect())
+}
+
+/// The tickets closest to a query's vector (TCK-1qaa), best first, ties by
+/// id; what scores below [`QUERY_SCORE_FLOOR`] is dropped.
+pub fn rank_query(
+    rows: &[(String, Vec<u8>)],
+    query: Vec<f32>,
+) -> Result<Vec<(String, f32)>, TicketError> {
+    let query_norm = norm(&query);
+    let mut ranked = best_scores(
+        rows.iter()
+            .map(|(ticket, vec)| (ticket.as_str(), vec.as_slice())),
+        &[(query, query_norm)],
+    )?;
+    ranked.retain(|(_, score)| *score >= QUERY_SCORE_FLOOR);
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(ranked)
 }
 
 /// Cosine similarity with defensive norms: `dot / (|a||b|)`; a

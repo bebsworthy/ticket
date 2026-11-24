@@ -27,15 +27,24 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::embed::chunk::CHUNK_RULES_VERSION;
 use crate::error::{ErrorKind, TicketError};
 
+/// How long the model host may take to accept a connection, and then to
+/// start answering. A stalled fetch ends as an error instead of holding the
+/// build (and the server's one download) for good.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+/// One file's body, whole: a slow link still gets 23 MB through.
+const BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// One pinned model file: repo-relative path, expected sha256 (full hex),
 /// and expected size in bytes (cheap pre-check; the sha is the authority).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ModelFile {
     pub path: String,
     pub sha256: String,
@@ -44,7 +53,7 @@ pub struct ModelFile {
 
 /// A fully-resolved model pin. Field-by-field injectable for tests; the
 /// production values come from [`production_model`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ModelSpec {
     /// Cache-directory name segment (`<name>-<revision>`), e.g.
     /// `all-MiniLM-L6-v2`.
@@ -206,22 +215,42 @@ fn file_verifies(dir: &Path, file: &ModelFile) -> Result<bool, TicketError> {
     Ok(bytes.len() as u64 == file.size && sha256_hex(&bytes) == file.sha256)
 }
 
+/// The pinned files that are missing or not what the pin says.
+fn unverified<'a>(spec: &'a ModelSpec, dir: &Path) -> Result<Vec<&'a ModelFile>, TicketError> {
+    let mut files = Vec::new();
+    for file in &spec.files {
+        if !file_verifies(dir, file)? {
+            files.push(file);
+        }
+    }
+    Ok(files)
+}
+
+/// The cache directory when every pinned file verifies, else `None`. Never
+/// fetches.
+pub fn verified_dir(spec: &ModelSpec, root: &Path) -> Result<Option<PathBuf>, TicketError> {
+    let dir = spec.cache_dir(root);
+    Ok(unverified(spec, &dir)?.is_empty().then_some(dir))
+}
+
 /// Ensure the model is materialized under `root` and return its cache
 /// directory. Zero network when the cache verifies (see the module docs);
 /// otherwise fetches what is missing/mismatched, aborting on any sha
 /// mismatch with the full five-file manual-placement list.
 pub fn ensure_model(spec: &ModelSpec, root: &Path, tty: bool) -> Result<PathBuf, TicketError> {
+    ensure_model_watched(spec, root, tty, &mut |_, _| Ok(()))
+}
+
+/// [`ensure_model`], telling `watch` how far the fetch is (bytes done, bytes
+/// in all); an error from it ends the fetch and leaves nothing partial.
+pub fn ensure_model_watched(
+    spec: &ModelSpec,
+    root: &Path,
+    tty: bool,
+    watch: &mut dyn FnMut(u64, u64) -> Result<(), TicketError>,
+) -> Result<PathBuf, TicketError> {
     let dir = spec.cache_dir(root);
-    let mut missing: Vec<&ModelFile> = Vec::new();
-    if dir.is_dir() {
-        for file in &spec.files {
-            if !file_verifies(&dir, file)? {
-                missing.push(file);
-            }
-        }
-    } else {
-        missing = spec.files.iter().collect();
-    }
+    let missing = unverified(spec, &dir)?;
     if missing.is_empty() {
         return Ok(dir);
     }
@@ -243,9 +272,20 @@ pub fn ensure_model(spec: &ModelSpec, root: &Path, tty: bool) -> Result<PathBuf,
         );
     }
     std::fs::create_dir_all(&dir)?;
-    let agent = ureq::Agent::new_with_defaults();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+        .timeout_recv_body(Some(BODY_TIMEOUT))
+        .build()
+        .into();
+    let all = missing.iter().map(|file| file.size).sum();
+    let mut before = 0;
     for file in &missing {
-        download_file(spec, file, &dir, &agent, tty)?;
+        watch(before, all)?;
+        download_file(spec, file, &dir, &agent, tty, &mut |read| {
+            watch((before + read).min(all), all)
+        })?;
+        before += file.size;
     }
     Ok(dir)
 }
@@ -259,6 +299,7 @@ fn download_file(
     dir: &Path,
     agent: &ureq::Agent,
     tty: bool,
+    watch: &mut dyn FnMut(u64) -> Result<(), TicketError>,
 ) -> Result<(), TicketError> {
     let url = format!("{}{}", spec.url_base, file.path);
     let response = agent.get(&url).call().map_err(|err| {
@@ -325,6 +366,7 @@ fn download_file(
             )
         })?;
         read += n as u64;
+        watch(read)?;
         if tty {
             let mut stderr = std::io::stderr().lock();
             match total {
@@ -411,6 +453,31 @@ fn mismatch_error(spec: &ModelSpec, file: &ModelFile, root: &Path, got: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reading the cache never fetches: an unreachable host is not asked.
+    #[test]
+    fn verified_dir_tells_a_whole_cache_from_a_broken_one() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut spec = production_model();
+        spec.url_base = "http://127.0.0.1:1/".to_string();
+        spec.files = vec![ModelFile {
+            path: "onnx/m".to_string(),
+            sha256: sha256_hex(b"model"),
+            size: 5,
+        }];
+        let dir = spec.cache_dir(root.path());
+        assert_eq!(verified_dir(&spec, root.path()).expect("absent"), None);
+        std::fs::create_dir_all(dir.join("onnx")).expect("mkdir");
+        std::fs::write(dir.join("onnx/m"), "modeL").expect("write");
+        assert_eq!(verified_dir(&spec, root.path()).expect("broken"), None);
+        std::fs::write(dir.join("onnx/m"), "model").expect("write");
+        assert_eq!(
+            verified_dir(&spec, root.path()).expect("whole"),
+            Some(dir.clone())
+        );
+        ensure_model_watched(&spec, root.path(), false, &mut |_, _| panic!("no fetch"))
+            .expect("cached");
+    }
 
     #[test]
     fn production_pin_shape_is_sane() {

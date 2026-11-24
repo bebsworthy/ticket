@@ -40,7 +40,7 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// Run blocking work on a thread of its own. Not the runtime's blocking
 /// pool: that is finite, and the runtime waits for its running jobs before
 /// the process may exit, so one hung read would hold up both.
-async fn detached<T: Send + 'static>(
+pub(super) async fn detached<T: Send + 'static>(
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, TicketError> {
     let (done, result) = oneshot::channel();

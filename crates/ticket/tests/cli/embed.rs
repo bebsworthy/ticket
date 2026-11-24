@@ -16,88 +16,20 @@
 //! PROVES the cached path never opened a socket.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 use ticket::embed::commands::{index_build_with, index_status_with};
-use ticket::embed::model::{ensure_model, production_model, ModelSpec};
+use ticket::embed::model::{ensure_model, production_model};
 use ticket::embed::runner::Embedder;
+use ticket::embed::similar::rank_query;
 use ticket::project::resolution::ResolvedProject;
-use ticket::store::{NewTicket, TicketFilter};
+use ticket::store::{
+    encode_vec, NewEmbeddingChunk, NewTicket, NewTicketEmbedding, Store, TicketFilter,
+};
 
 use crate::common;
+use common::model::{fixture_spec, seed_models_root, LoopbackServer, DEAD_URL_BASE, FIXTURE_DIR};
 use common::Sandbox;
-
-// --- fixture pin + spec --------------------------------------------------------
-
-/// Committed fixture location (checked in — the 23 MB production model
-/// is NEVER committed; only this ~0.5 MB test artifact is).
-const FIXTURE_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/embedding/tiny-random-BertModel"
-);
-
-/// The fixture's pinned sha256s (measured at fetch; hf-internal-testing/
-/// tiny-random-BertModel @ fc08ad9cc33be9aef4f55cc80e16ef5ae3d5981c).
-const FIXTURE_ONNX_SHA: &str = "ebc3af0117e7fcc734a5c8b951d8b711dda1e21baaa3052daeddfbc15401bc77";
-const FIXTURE_TOKENIZER_SHA: &str =
-    "912299631520e23e3df042e4a892221dcd5500d21f9bb89e692ef55be381a64b";
-const FIXTURE_CONFIG_SHA: &str = "8feeb7fe8bdbc49754e178ae88da4a3f065c53a282a0398e2e384e230872faef";
-const FIXTURE_SPECIAL_SHA: &str =
-    "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3";
-const FIXTURE_TOKENIZER_CONFIG_SHA: &str =
-    "a5fe72be56a610b594743ae8452325de1267a62e1e856da901792163147f6893";
-
-/// The fixture [`ModelSpec`] — the SAME loader path as production, over
-/// the committed files, with an injectable URL base (a dead port for
-/// offline runs, a loopback server for download tests).
-fn fixture_spec(url_base: String) -> ModelSpec {
-    let files = |sha_onnx: &str| {
-        vec![
-            ticket::embed::model::ModelFile {
-                path: "onnx/model.onnx".to_string(),
-                sha256: sha_onnx.to_string(),
-                size: 449_599,
-            },
-            ticket::embed::model::ModelFile {
-                path: "tokenizer.json".to_string(),
-                sha256: FIXTURE_TOKENIZER_SHA.to_string(),
-                size: 23_061,
-            },
-            ticket::embed::model::ModelFile {
-                path: "config.json".to_string(),
-                sha256: FIXTURE_CONFIG_SHA.to_string(),
-                size: 631,
-            },
-            ticket::embed::model::ModelFile {
-                path: "special_tokens_map.json".to_string(),
-                sha256: FIXTURE_SPECIAL_SHA.to_string(),
-                size: 125,
-            },
-            ticket::embed::model::ModelFile {
-                path: "tokenizer_config.json".to_string(),
-                sha256: FIXTURE_TOKENIZER_CONFIG_SHA.to_string(),
-                size: 409,
-            },
-        ]
-    };
-    ModelSpec {
-        name: "tiny-random-BertModel".to_string(),
-        repo: "hf-internal-testing/tiny-random-BertModel".to_string(),
-        revision: "fc08ad9cc33be9aef4f55cc80e16ef5ae3d5981c".to_string(),
-        license: "(no tag — HF-internal random-weight test artifact)".to_string(),
-        url_base,
-        onnx_path: "onnx/model.onnx".to_string(),
-        files: files(FIXTURE_ONNX_SHA),
-    }
-}
-
-/// A URL base that is guaranteed dead on loopback: any request attempt
-/// fails, so success with this base proves zero network use.
-const DEAD_URL_BASE: &str = "http://127.0.0.1:1/";
 
 fn sha256_of(path: &Path) -> String {
     use sha2::{Digest, Sha256};
@@ -109,18 +41,6 @@ fn sha256_of(path: &Path) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-/// Seed a models root with the committed fixture laid out as the cache
-/// expects (`<root>/<name>-<rev>/…`).
-fn seed_models_root(root: &Path) {
-    let spec = fixture_spec(DEAD_URL_BASE.to_string());
-    let dir = spec.cache_dir(root);
-    for file in &spec.files {
-        let target = dir.join(&file.path);
-        std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
-        std::fs::copy(Path::new(FIXTURE_DIR).join(&file.path), &target).expect("seed fixture file");
-    }
 }
 
 // --- project helpers -----------------------------------------------------------
@@ -199,92 +119,6 @@ fn snapshot_untouchables(resolved: &ResolvedProject) -> Untouchables {
         tickets,
         mirror_state,
         files,
-    }
-}
-
-// --- the loopback HTTP server (std only) ---------------------------------------
-
-struct LoopbackServer {
-    addr: SocketAddr,
-    hits: Arc<AtomicUsize>,
-}
-
-impl LoopbackServer {
-    /// Serve per-path bodies; the `"*"` entry is the fallback for any
-    /// other path. The request line's path (minus the leading `/`) picks
-    /// the body, so one server can serve a whole model directory.
-    fn serve_by_path(bodies: BTreeMap<String, Vec<u8>>) -> LoopbackServer {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking listener");
-        let addr = listener.local_addr().expect("local addr");
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&hits);
-        // One poller thread: accepts while the test lives. Leaks by
-        // design (dies with the test process).
-        std::thread::spawn(move || loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    // macOS: accepted sockets inherit the listener's
-                    // O_NONBLOCK — switch back, or the 64 KiB write loop
-                    // hits WouldBlock mid-body and "peer disconnects".
-                    let _ = stream.set_nonblocking(false);
-                    let hits = Arc::clone(&counter);
-                    let bodies = bodies.clone();
-                    std::thread::spawn(move || {
-                        hits.fetch_add(1, Ordering::SeqCst);
-                        let mut stream = stream;
-                        let mut head = Vec::new();
-                        let mut buffer = [0u8; 8192];
-                        // Drain the request head (up to the blank line).
-                        loop {
-                            match stream.read(&mut buffer) {
-                                Ok(0) | Err(_) => return,
-                                Ok(n) => {
-                                    head.extend_from_slice(&buffer[..n]);
-                                    if String::from_utf8_lossy(&head).contains("\r\n\r\n") {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        let request = String::from_utf8_lossy(&head).to_string();
-                        let path = request
-                            .split_whitespace()
-                            .nth(1)
-                            .unwrap_or("/")
-                            .trim_start_matches('/')
-                            .to_string();
-                        let body = bodies
-                            .get(&path)
-                            .or_else(|| bodies.get("*"))
-                            .expect("a body for the path");
-                        let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        );
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.write_all(body);
-                        let _ = stream.flush();
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
-                    });
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(_) => return,
-            }
-        });
-        LoopbackServer { addr, hits }
-    }
-
-    fn url_base(&self) -> String {
-        format!("http://{}/", self.addr)
-    }
-
-    fn hits(&self) -> usize {
-        self.hits.load(Ordering::SeqCst)
     }
 }
 
@@ -912,4 +746,145 @@ fn production_spec_files_are_five_and_commit_pinned() {
     assert!(spec
         .url_base
         .contains("/resolve/751bff37182d3f1213fa05d7196b954e230abad9/"));
+}
+
+// --- TCK-1qaa: what the server's indexer stands on -----------------------------
+
+fn vector(seed: f32) -> Vec<u8> {
+    encode_vec(&[seed, 1.0])
+}
+
+fn title_chunk<'a>(text: &'a str, vec: &'a [u8]) -> NewEmbeddingChunk<'a> {
+    NewEmbeddingChunk {
+        source: "title",
+        chunk_idx: 0,
+        text,
+        text_hash: "hash",
+        vec,
+    }
+}
+
+#[test]
+fn a_refresh_writes_only_tickets_that_have_not_moved() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let kept = common::new_ticket(&mut resolved, "Kept");
+    let moved = common::new_ticket(&mut resolved, "Moved");
+    let gone = common::new_ticket(&mut resolved, "Gone");
+    let store = &resolved.store;
+    let mut all = vec![kept.clone(), moved.clone(), gone.clone()];
+    all.sort();
+    assert_eq!(store.stale_embedding_tickets("p1").expect("no table"), all);
+    assert!(store
+        .stored_vectors(&kept, "p1")
+        .expect("no table")
+        .is_empty());
+    assert!(store
+        .live_embedding_vectors("p1")
+        .expect("no table")
+        .is_empty());
+
+    store.ensure_embeddings_tables().expect("tables");
+    let revision = |id: &str| store.get_ticket(id).expect("read").expect("live").revision;
+    let (a, b, c) = (revision(&kept), revision(&moved), revision(&gone));
+    store.soft_delete_ticket(&gone).expect("delete");
+    let entry = |ticket, revision, text, vec| NewTicketEmbedding {
+        ticket,
+        revision,
+        chunks: vec![title_chunk(text, vec)],
+    };
+    let (va, vb) = (vector(0.5), vector(-0.5));
+    let written = store
+        .refresh_embeddings(
+            "p1",
+            2,
+            &[
+                entry(kept.as_str(), a.as_str(), "Kept", va.as_slice()),
+                entry(moved.as_str(), "another revision", "Moved", vb.as_slice()),
+                entry(gone.as_str(), c.as_str(), "Gone", vb.as_slice()),
+            ],
+            // Dropped only if it is gone indeed.
+            std::slice::from_ref(&kept),
+        )
+        .expect("refresh");
+    assert_eq!(written, 1);
+    assert_eq!(
+        store.stale_embedding_tickets("p1").expect("stale"),
+        std::slice::from_ref(&moved)
+    );
+    assert_eq!(
+        store.live_embedding_vectors("p1").expect("vectors"),
+        [(kept.clone(), va.clone())]
+    );
+    assert_eq!(
+        store.stored_vectors(&kept, "p1").expect("stored"),
+        [("Kept".to_string(), va.clone())]
+    );
+    // Another pipeline: stale, and its vectors are no use.
+    assert_eq!(store.stale_embedding_tickets("p2").expect("stale").len(), 2);
+    assert!(store
+        .stored_vectors(&kept, "p2")
+        .expect("stored")
+        .is_empty());
+    assert!(store
+        .live_embedding_vectors("p2")
+        .expect("vectors")
+        .is_empty());
+
+    store
+        .refresh_embeddings(
+            "p1",
+            2,
+            &[entry(moved.as_str(), b.as_str(), "Moved", vb.as_slice())],
+            &[],
+        )
+        .expect("refresh");
+    store.soft_delete_ticket(&kept).expect("delete");
+    store
+        .refresh_embeddings("p1", 0, &[], std::slice::from_ref(&kept))
+        .expect("drop");
+    assert_eq!(
+        store.orphaned_embedding_tickets().expect("orphans"),
+        [""; 0]
+    );
+    assert_eq!(
+        store.live_embedding_vectors("p1").expect("vectors"),
+        [(moved, vb)]
+    );
+}
+
+#[test]
+fn only_a_database_at_this_schema_is_opened_for_indexing() {
+    let sb = Sandbox::new();
+    assert!(Store::open_for_indexing(sb.root()).expect("open").is_some());
+    let empty = sb.world().dir("empty");
+    assert!(Store::open_for_indexing(&empty).expect("open").is_none());
+    assert!(!empty.join(".ticket").exists());
+
+    common::rebuild_at_version(sb.root(), 24);
+    assert!(Store::open_for_indexing(sb.root()).expect("open").is_none());
+    let version: i64 = rusqlite::Connection::open(sb.root().join(".ticket/ticket.db"))
+        .expect("open")
+        .query_row("PRAGMA user_version", (), |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, 24);
+}
+
+#[test]
+fn a_query_ranks_tickets_by_their_best_chunk_above_the_floor() {
+    let row = |id: &str, x: f32, y: f32| (id.to_string(), encode_vec(&[x, y]));
+    let rows = [
+        row("A", 0.0, 1.0),
+        row("A", 0.8, 0.6),
+        row("B", 2.0, 0.0),
+        row("C", -1.0, 0.0),
+        row("D", 2.0, 0.0),
+        // Another model's: not comparable.
+        ("E".to_string(), encode_vec(&[1.0, 0.0, 0.0])),
+    ];
+    let ranked = rank_query(&rows, vec![1.0, 0.0]).expect("rank");
+    let ids: Vec<&str> = ranked.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["B", "D", "A"]);
+    assert!((ranked[2].1 - 0.8).abs() < 1e-6);
+    assert!(rank_query(&rows, vec![0.0, 0.0]).expect("zero").is_empty());
 }

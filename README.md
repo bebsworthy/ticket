@@ -37,6 +37,12 @@ cargo install --path crates/ticket --locked --features embeddings
 `just install` does the same with a fresh SPA build and the `embeddings`
 feature on.
 
+With that feature, ⌘K in the web UI also finds tickets by meaning. The first
+time it offers `Enable similarity`, which downloads the model (23 MB) and
+builds the project's index; after that `ticket serve` keeps every project's
+index fresh by itself (`TICKET_AUTO_INDEX=off` stops that). Nothing is
+downloaded without that click or `ticket index build`.
+
 ## Quickstart
 
 ```sh

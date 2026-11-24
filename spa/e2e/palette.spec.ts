@@ -14,6 +14,8 @@
 // this project and of a second one (OTH), typed and pasted; an unknown id
 // shows no row. The legacy numbers need a migrated (`was:`-aliased) ticket:
 // `server::lookup` and the shell spec's alias test have them;
+// TCK-1qaa: a phrase's section, live (no model here) and with the engine's
+// routes mocked;
 // and Enter pressed right after typing acts on the NEW query, never the
 // previous query's still-listed rows.
 
@@ -234,5 +236,72 @@ test.describe("palette (spawned server, hermetic temp project)", () => {
     await page.keyboard.press("Enter"); // the row holds the active cursor
     await expect(page).toHaveURL(new RegExp(`\\/PAL\\/t\\/${ids.id("PAL-0003")}$`));
     await expect(page.getByTestId("detail-title")).toHaveText("Body word carrier");
+  });
+
+  test("a phrase lists what matches any of its words, says why, and opens a row (TCK-1qaa)", async ({ page }) => {
+    await page.goto(`${p.base}/PAL`);
+    await openPalette(page);
+    await page.getByTestId("palette-input").fill(`where is the ${BODY_WORD}`);
+    const section = page.locator('[data-section="meaning"]');
+    await expect(section).toContainText("Matching words");
+    const row = section.locator(r('[data-id="PAL-0003"]'));
+    await expect(row).toContainText("Body word carrier");
+    await expect(page.getByTestId("similarity-notice")).toContainText("Matching words only");
+    // Listed by its text, it is not listed again.
+    await page.getByTestId("palette-input").fill("Smurf herder");
+    await expect(paletteResult(page, ids.id("PAL-0002"))).toHaveCount(1);
+    await expect(page.getByTestId("similarity-notice")).toBeVisible();
+    await expect(section).toHaveCount(0);
+    await page.getByTestId("palette-input").fill(`where is the ${BODY_WORD}`);
+    await row.click();
+    await expect(page.getByTestId("detail-title")).toHaveText("Body word carrier");
+  });
+
+  test("the enable button, its progress, and the rows by meaning (mocked engine, TCK-1qaa)", async ({ page }) => {
+    let state: "missing" | "downloading" | "ready" = "missing";
+    let posts = 0;
+    const json = (data: unknown) => ({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, data }),
+    });
+    await page.route("**/api/projects/PAL/similar?*", (route) => {
+      const row = { id: ids.id("PAL-0004"), title: "Closed carrier", status: "done" };
+      const ready = state === "ready";
+      return route.fulfill(
+        json({ engine: ready ? "embeddings" : "fts", reason: ready ? null : "model_missing", rows: [row], shown: 1, total: 1 }),
+      );
+    });
+    await page.route("**/api/projects/PAL/index", (route) => {
+      if (route.request().method() === "POST") {
+        posts += 1;
+        state = "downloading";
+      }
+      const running = state === "downloading";
+      const answer = json({
+        available: true,
+        automatic: true,
+        model: { name: "m", size: 23_685_172, present: state === "ready" },
+        tickets: { live: 4, stale: state === "ready" ? 0 : 4 },
+        job: { state: running ? "downloading" : "idle", done: running ? 12 : 0, total: running ? 24 : 0, error: null },
+      });
+      if (running && route.request().method() === "GET") state = "ready";
+      return route.fulfill(answer);
+    });
+    await page.goto(`${p.base}/PAL`);
+    await openPalette(page);
+    await page.getByTestId("palette-input").fill("things that are shut");
+    const section = page.locator('[data-section="meaning"]');
+    await expect(section).toContainText("Matching words");
+    await expect(page.getByTestId("similarity-enable")).toHaveText("Enable similarity (24 MB download)");
+    expect(posts).toBe(0);
+    await page.getByTestId("similarity-enable").click();
+    await expect(page.getByTestId("similarity-notice")).toContainText("Downloading the similarity model… 50%");
+    await expect(page.getByTestId("palette-input")).toBeFocused();
+    await expect(section).toContainText("By meaning");
+    await expect(page.getByTestId("similarity-notice")).toHaveCount(0);
+    expect(posts).toBe(1);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("detail-title")).toHaveText("Closed carrier");
   });
 });

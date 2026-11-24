@@ -439,6 +439,15 @@ export interface TaskBriefData {
 
 // --- similar ---------------------------------------------------------------------------
 
+/** Why rows are word matches. */
+export type SimilarReason =
+  | "not_compiled"
+  | "model_missing"
+  | "index_missing"
+  | "ticket_not_indexed"
+  | "engine_failed"
+  | "busy";
+
 /** A `GET /api/tasks/{id}/similar` row under the embeddings engine
  * (TCK-0060): cosine-ranked, with the CLI's `Shares` cell as one string
  * (`"theme: <slug>, release <n>"`, `"-"` when neither is shared). */
@@ -466,6 +475,8 @@ export interface SimilarFtsRow {
  * shape carries the same payload with `warnings`). */
 export interface SimilarData {
   engine: "fts" | "embeddings";
+  /** Why the rows are the fallback's (TCK-1qaa). */
+  reason?: SimilarReason | null;
   rows: Array<SimilarEmbeddingsRow | SimilarFtsRow>;
   shown: number;
   total: number;

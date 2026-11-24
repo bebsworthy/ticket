@@ -22,6 +22,7 @@
 //! never invoke against the production pin).
 
 use crate::common;
+use common::model::{seed_models_root, DEAD_URL_BASE, FIXTURE_DIR};
 use common::serve::{ServeOpts, ServeProcess};
 use common::Sandbox;
 
@@ -32,7 +33,7 @@ use serde_json::Value;
 use tempfile::{tempdir, TempDir};
 
 use ticket::embed::commands::index_build_with;
-use ticket::embed::model::{production_model, ModelFile, ModelSpec};
+use ticket::embed::model::{production_model, ModelSpec};
 use ticket::embed::similar::{similar_with, SIMILAR_DEFAULT_LIMIT};
 use ticket::hashes::file_hash;
 use ticket::model::TicketStatus;
@@ -40,72 +41,10 @@ use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{encode_vec, NewEmbeddingChunk, NewTheme, NewTicket};
 
-// --- fixture pin (same committed model tests/cli/embed.rs pins) ----------------------
-
-const FIXTURE_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/embedding/tiny-random-BertModel"
-);
-
-const FIXTURE_ONNX_SHA: &str = "ebc3af0117e7fcc734a5c8b951d8b711dda1e21baaa3052daeddfbc15401bc77";
-const FIXTURE_TOKENIZER_SHA: &str =
-    "912299631520e23e3df042e4a892221dcd5500d21f9bb89e692ef55be381a64b";
-const FIXTURE_CONFIG_SHA: &str = "8feeb7fe8bdbc49754e178ae88da4a3f065c53a282a0398e2e384e230872faef";
-const FIXTURE_SPECIAL_SHA: &str =
-    "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3";
-const FIXTURE_TOKENIZER_CONFIG_SHA: &str =
-    "a5fe72be56a610b594743ae8452325de1267a62e1e856da901792163147f6893";
-
-const DEAD_URL_BASE: &str = "http://127.0.0.1:1/";
+// --- the fixture model ---------------------------------------------------------------
 
 fn fixture_spec() -> ModelSpec {
-    ModelSpec {
-        name: "tiny-random-BertModel".to_string(),
-        repo: "hf-internal-testing/tiny-random-BertModel".to_string(),
-        revision: "fc08ad9cc33be9aef4f55cc80e16ef5ae3d5981c".to_string(),
-        license: "(no tag — HF-internal random-weight test artifact)".to_string(),
-        url_base: DEAD_URL_BASE.to_string(),
-        onnx_path: "onnx/model.onnx".to_string(),
-        files: vec![
-            ModelFile {
-                path: "onnx/model.onnx".to_string(),
-                sha256: FIXTURE_ONNX_SHA.to_string(),
-                size: 449_599,
-            },
-            ModelFile {
-                path: "tokenizer.json".to_string(),
-                sha256: FIXTURE_TOKENIZER_SHA.to_string(),
-                size: 23_061,
-            },
-            ModelFile {
-                path: "config.json".to_string(),
-                sha256: FIXTURE_CONFIG_SHA.to_string(),
-                size: 631,
-            },
-            ModelFile {
-                path: "special_tokens_map.json".to_string(),
-                sha256: FIXTURE_SPECIAL_SHA.to_string(),
-                size: 125,
-            },
-            ModelFile {
-                path: "tokenizer_config.json".to_string(),
-                sha256: FIXTURE_TOKENIZER_CONFIG_SHA.to_string(),
-                size: 409,
-            },
-        ],
-    }
-}
-
-/// Seed a models root with the committed fixture laid out as the cache
-/// expects (`<root>/<name>-<rev>/…`).
-fn seed_models_root(root: &Path) {
-    let spec = fixture_spec();
-    let dir = spec.cache_dir(root);
-    for file in &spec.files {
-        let target = dir.join(&file.path);
-        std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
-        std::fs::copy(Path::new(FIXTURE_DIR).join(&file.path), &target).expect("seed fixture file");
-    }
+    common::model::fixture_spec(DEAD_URL_BASE.to_string())
 }
 
 /// Seed the PRODUCTION cache layout (`all-MiniLM-L6-v2-<rev>/…`, the

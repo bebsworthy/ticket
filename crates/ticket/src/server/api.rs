@@ -56,9 +56,7 @@ use crate::project::commands as project_commands;
 use crate::project::registry::Registry;
 use crate::project::resolution::ResolvedProject;
 use crate::render::{LIST_DEFAULT_LIMIT, MD_FMT_VERSION};
-use crate::search::{
-    similar_fts_with, SearchScope, SEARCH_DEFAULT_LIMIT, SIMILAR_FTS_DEFAULT_LIMIT,
-};
+use crate::search::{SearchScope, SEARCH_DEFAULT_LIMIT};
 use crate::store::{invalid_link_kind, ContentTarget, LinkKind, NewTheme, ThemePatch};
 use crate::sync;
 use crate::task::{self, ContentOp, LinkAction, ListQuery};
@@ -224,6 +222,8 @@ fn project_router() -> axum::Router<AppState> {
             axum::routing::get(plan_stream_next),
         )
         .route("/search", axum::routing::get(search))
+        .route("/similar", axum::routing::get(similar_to_text))
+        .route("/index", axum::routing::get(index_state).post(index_build))
         .route("/sync", axum::routing::get(sync_audit).post(sync_run))
         .route(
             "/events",
@@ -352,7 +352,7 @@ impl axum::extract::FromRequestParts<AppState> for ProjectPath {
 /// [`tokio::task::spawn_blocking`] — the async workers never block on a
 /// lock or a disk write. The per-project mutex serializes requests to the
 /// same connection (SPEC §7: one connection per project).
-async fn run_core<T, F>(project: SharedProject, f: F) -> Result<T, TicketError>
+pub(super) async fn run_core<T, F>(project: SharedProject, f: F) -> Result<T, TicketError>
 where
     F: FnOnce(&mut ResolvedProject) -> Result<T, TicketError> + Send + 'static,
     T: Send + 'static,
@@ -2062,79 +2062,107 @@ async fn ticket_refs(ProjectPath(project): ProjectPath, request: Request) -> Res
 /// `GET /api/projects/{code}/tasks/{id}/similar?limit=` — the similar panel's feed: the
 /// `ticket similar` embeddings core on `spawn_blocking` where available
 /// (`data.engine: "embeddings"`, cosine-ranked rows with the CLI's Shares
-/// cell), with a handler-level fallback to [`similar_fts_with`]
-/// (`data.engine: "fts"`, scoreless title-snippet rows) whenever that core
-/// answers the no-index / no-model / no-chunks `Invalid` class. A NotFound
-/// (unknown/deleted id) NEVER falls back — an unknown ticket is unknown
-/// regardless of any index — and the stale-index 409 `ok:true` shape is
-/// the embeddings answer unchanged. DEFAULT builds (no embeddings
-/// feature) serve the FTS core directly: the byte-pinned 501 of
-/// TCK-0029/0030 is gone (human-approved contract change, q-000005).
-/// `limit` follows the CLI: absent → the engine's default (10 cosine /
-/// 5 fts), `0` → unlimited.
+/// cell), with a fallback to title matches (`data.engine: "fts"`, scoreless
+/// title-snippet rows) whenever that core answers the no-index / no-model /
+/// no-chunks `Invalid` class, or this build has none; `data.reason` then says
+/// which (TCK-1qaa). A NotFound (unknown/deleted id) NEVER falls back — an
+/// unknown ticket is unknown regardless of any index — and the stale-index
+/// 409 `ok:true` shape is the embeddings answer unchanged. `limit` follows
+/// the CLI: absent → the engine's default (10 cosine / 5 fts), `0` →
+/// unlimited.
 async fn task_similar(
+    State(state): State<AppState>,
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let parsed = match parse_query(request.uri()) {
-        Ok(query) => query,
-        Err(err) => return error_response(err),
-    };
-    if let Err(err) = parsed.known(&["limit"]) {
-        return error_response(err);
-    }
-    let limit = match parsed
-        .one("limit")
-        .and_then(|value| value.map(|raw| query_uint(&raw, "limit")).transpose())
-    {
+    let limit = match parse_query(request.uri()).and_then(|query| {
+        query.known(&["limit"])?;
+        optional_limit(&query)
+    }) {
         Ok(limit) => limit,
         Err(err) => return error_response(err),
     };
     respond_with(project, move |resolved| {
-        similar_api_with(resolved, &id, limit)
+        state.similarity.of_ticket(resolved, &id, limit)
     })
     .await
 }
 
-/// The engine choice behind [`task_similar`]: try the embeddings core; on
-/// the fallback `Invalid` class answer with the FTS core instead. That
-/// class is exactly the three guards the embeddings core raises as
-/// `Invalid` (empty index / missing model / target never built) — every
-/// other error kind (NotFound, Storage/Io) carries its own mapping and
-/// propagates untouched.
-#[cfg(feature = "embeddings")]
-fn similar_api_with(
-    resolved: &ResolvedProject,
-    id: &str,
-    limit: Option<usize>,
-) -> Result<Output, TicketError> {
-    let spec = crate::embed::model::production_model();
-    let root = crate::embed::model::models_root()?;
-    match crate::embed::similar::similar_with(
-        resolved,
-        &spec,
-        &root,
-        id,
-        limit.unwrap_or(crate::embed::similar::SIMILAR_DEFAULT_LIMIT),
-    ) {
-        Ok(out) => Ok(out),
-        Err(err) if err.kind == ErrorKind::Invalid => {
-            similar_fts_with(resolved, id, limit.unwrap_or(SIMILAR_FTS_DEFAULT_LIMIT))
-        }
-        Err(err) => Err(err),
+fn optional_limit(query: &Query) -> Result<Option<usize>, TicketError> {
+    query
+        .one("limit")?
+        .map(|raw| query_uint(&raw, "limit"))
+        .transpose()
+}
+
+/// `GET /api/projects/{code}/similar?q=&limit=` (TCK-1qaa): the tickets
+/// closest to a text in meaning, or, with `data.reason` saying why, those
+/// holding any of its words. Read-only, and never a download.
+async fn similar_to_text(
+    State(state): State<AppState>,
+    ProjectPath(project): ProjectPath,
+    request: Request,
+) -> Response {
+    let asked = parse_query(request.uri()).and_then(|query| {
+        query.known(&["q", "limit"])?;
+        let text = query
+            .one("q")?
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| {
+                TicketError::new(
+                    ErrorKind::Invalid,
+                    "missing required query parameter: q (the text to compare with)",
+                )
+            })?;
+        Ok((text, optional_limit(&query)?))
+    });
+    let (text, limit) = match asked {
+        Ok(asked) => asked,
+        Err(err) => return error_response(err),
+    };
+    match state.similarity.query(project, &text, limit).await {
+        Ok(data) => json_response(StatusCode::OK, envelope::success_json(&data)),
+        Err(err) => error_response(err),
     }
 }
 
-/// [`similar_api_with`] for a default build: the FTS engine is the only
-/// engine (same response shape, `data.engine: "fts"`).
-#[cfg(not(feature = "embeddings"))]
-fn similar_api_with(
-    resolved: &ResolvedProject,
-    id: &str,
-    limit: Option<usize>,
-) -> Result<Output, TicketError> {
-    similar_fts_with(resolved, id, limit.unwrap_or(SIMILAR_FTS_DEFAULT_LIMIT))
+/// `GET /api/projects/{code}/index` (TCK-1qaa): whether this build has the
+/// similarity engine, the model and this project's index, and what is being
+/// done about it.
+async fn index_state(
+    State(state): State<AppState>,
+    ProjectPath(project): ProjectPath,
+    request: Request,
+) -> Response {
+    if let Err(err) = parse_query(request.uri()).and_then(|query| query.known(&[])) {
+        return error_response(err);
+    }
+    respond_with(project, move |resolved| {
+        Ok(Output::new("", state.similarity.state(resolved)?))
+    })
+    .await
+}
+
+/// `POST /api/projects/{code}/index` (TCK-1qaa): fetch the model if it is
+/// missing and build this project's index, in the background. The only
+/// request that downloads. Answers like [`index_state`].
+async fn index_build(
+    State(state): State<AppState>,
+    ProjectPath(project): ProjectPath,
+    request: Request,
+) -> Response {
+    if let Err(err) = read_body(request)
+        .await
+        .and_then(|bytes| require_empty_body(&bytes))
+    {
+        return error_response(err);
+    }
+    respond_with(project, move |resolved| {
+        state.similarity.request_build(resolved)?;
+        Ok(Output::new("", state.similarity.state(resolved)?))
+    })
+    .await
 }
 
 // --- themes -------------------------------------------------------------------------

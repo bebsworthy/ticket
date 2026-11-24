@@ -372,6 +372,95 @@ pub fn similar_fts_with(
     ))
 }
 
+/// Rows of a typed similarity query's word fallback (TCK-1qaa).
+pub const SIMILAR_WORDS_DEFAULT_LIMIT: usize = 5;
+
+/// Words of one typed query that are looked for, and the index rows ranked:
+/// a phrase has fewer, and somebody is typing.
+const ANY_WORD_CAP: usize = 12;
+const ANY_WORD_ROWS: usize = 50;
+
+/// Words that say nothing about a ticket. Left out unless a query has no
+/// other.
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how",
+    "i", "in", "is", "it", "my", "not", "of", "on", "or", "that", "the", "this", "to", "we",
+    "what", "when", "where", "why", "with", "you",
+];
+
+/// What a typed similarity query answers without its meaning (TCK-1qaa):
+/// the live tickets that hold any of its words, best first. The rows are
+/// scoreless, like [`similar_fts_with`]'s; `reason` says why there is no
+/// meaning to rank by.
+pub fn similar_words_with(
+    resolved: &ResolvedProject,
+    text: &str,
+    reason: &str,
+    limit: usize,
+) -> Result<Value, TicketError> {
+    let mut candidates: Vec<FtsHit> = Vec::new();
+    if let Some(query) = any_word_query(text) {
+        let mut seen = std::collections::HashSet::new();
+        for hit in resolved.store.search_fts_top(&query, ANY_WORD_ROWS)? {
+            if seen.insert(hit.ticket_id.clone()) {
+                candidates.push(hit);
+            }
+        }
+    }
+    let total = candidates.len();
+    if limit > 0 {
+        candidates.truncate(limit);
+    }
+    let mut rows = Vec::with_capacity(candidates.len());
+    for hit in candidates {
+        if let Some(ticket) = resolved.store.get_ticket(&hit.ticket_id)? {
+            rows.push(json!({
+                "id": ticket.id,
+                "title": ticket.title,
+                "status": ticket.status,
+                "snippet": hit.snippet,
+            }));
+        }
+    }
+    Ok(json!({
+        "engine": "fts",
+        "reason": reason,
+        "shown": rows.len(),
+        "rows": rows,
+        "total": total,
+    }))
+}
+
+/// The distinct words of `text` as an FTS5 query matching any of them;
+/// `None` when it has none. Quoted like [`title_query`]'s, so nothing in the
+/// text is syntax.
+fn any_word_query(text: &str) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in text
+        .split(|ch: char| !is_bareword(ch))
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+    {
+        let word = word.to_lowercase();
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    if words
+        .iter()
+        .any(|word| !STOP_WORDS.contains(&word.as_str()))
+    {
+        words.retain(|word| !STOP_WORDS.contains(&word.as_str()));
+    }
+    words.truncate(ANY_WORD_CAP);
+    (!words.is_empty()).then(|| {
+        words
+            .iter()
+            .map(|word| format!("\"{word}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    })
+}
+
 /// The target title as an FTS5 MATCH query: every bareword run (the
 /// [`is_bareword`] alphabet — so `PRJ-0042` and `kebab-case` stay single
 /// tokens, exactly like [`normalize_query`]'s hyphen rule) becomes a
@@ -695,5 +784,22 @@ mod fuzz_props {
                 "iteration {index}: an all-punctuation title {punct:?} yields no query"
             );
         }
+    }
+
+    #[test]
+    fn any_word_queries_drop_what_says_nothing_and_quote_the_rest() {
+        let query = |text: &str| any_word_query(text);
+        assert_eq!(
+            query("How does the Login-page \"OR\" login-PAGE end?").as_deref(),
+            Some("\"login-page\" OR \"end\"")
+        );
+        assert_eq!(
+            query("what is it").as_deref(),
+            Some("\"what\" OR \"is\" OR \"it\"")
+        );
+        assert_eq!(query(" … -- ! "), None);
+        let long: Vec<String> = (0..40).map(|n| format!("word{n}")).collect();
+        let long = any_word_query(&long.join(" ")).unwrap_or_default();
+        assert_eq!(long.matches(" OR ").count(), ANY_WORD_CAP - 1);
     }
 }

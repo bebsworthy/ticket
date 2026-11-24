@@ -57,6 +57,10 @@ test.describe("the similar panel on the detail page (TCK-0060)", () => {
     for (const row of await page.getByTestId("similar-row").all()) {
       expect(await row.getAttribute("data-engine")).toMatch(/^(fts|embeddings)$/);
     }
+    // TCK-1qaa: no model in this world, in any build: the panel says so.
+    await expect(page.getByTestId("similar-panel").getByTestId("similarity-notice")).toContainText(
+      "Matching words only",
+    );
   });
 
   test("an FTS row navigates palette-style to the sibling's detail", async ({ page, request }) => {

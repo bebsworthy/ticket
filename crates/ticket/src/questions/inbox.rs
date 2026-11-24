@@ -72,18 +72,21 @@ impl ProjectInbox {
     }
 }
 
+/// The target's config must say it is that project.
+pub fn check_backing(target: &Target) -> Result<(), TicketError> {
+    match &target.entry {
+        Some(entry) => backing_config(entry).map(|_| ()),
+        None => unregistered_config(target),
+    }
+}
+
 /// Look at one project: its config must back the target up, then `job`
 /// reads its database. The answer, and where it came from.
 pub fn read_project<T>(
     target: &Target,
     job: impl FnOnce(&Store) -> Result<T, TicketError>,
 ) -> Result<(T, Location), TicketError> {
-    match &target.entry {
-        Some(entry) => {
-            backing_config(entry)?;
-        }
-        None => unregistered_config(target)?,
-    }
+    check_backing(target)?;
     let location = Location::of(&target.root);
     let answer = job(&Store::open_reader(&target.root)?)?;
     Ok((answer, location))

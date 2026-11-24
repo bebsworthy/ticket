@@ -27,6 +27,8 @@ const PATHS: &[&str] = &[
     "/api/projects/TCK",
     "/api/projects/TCK/tasks",
     "/api/projects/TCK/events",
+    "/api/projects/TCK/index",
+    "/api/projects/TCK/similar?q=x",
     "/api/questions",
     "/api/lookup?q=x",
     "/api/events",

@@ -569,6 +569,26 @@ impl Store {
         Ok(hits)
     }
 
+    /// The `limit` best rows of one MATCH query over every source, best
+    /// first. Only those get a snippet: an OR of common words matches much of
+    /// the index. `query` must be well formed.
+    pub fn search_fts_top(&self, query: &str, limit: usize) -> Result<Vec<FtsHit>, TicketError> {
+        const SCORE: &str = "CASE source WHEN 'title' THEN 5.0 ELSE 1.0 END * bm25(fts)";
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT ticket_id, source, snippet(fts, 2, '«', '»', '…', 24), {SCORE} AS score \
+             FROM fts WHERE fts MATCH ?1 AND rowid IN (\
+               SELECT rowid FROM fts WHERE fts MATCH ?1 ORDER BY {SCORE}, rowid LIMIT ?2) \
+             ORDER BY score, ticket_id, source"
+        ))?;
+        let hits = stmt
+            .query_map(
+                rusqlite::params![query, i64::try_from(limit).unwrap_or(i64::MAX)],
+                map_hit,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(hits)
+    }
+
     /// Every index row in content-canonical order (ticket, source, body) —
     /// the dump the maintenance property and reindex-equivalence tests
     /// compare. Ordering by body (not rowid) makes the dump independent of

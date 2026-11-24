@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-1qaa — Similarity search from a typed query in the web UI.** ⌘K lists
+  the tickets closest to a phrase under "By meaning", after everything else.
+  Without the model or the index it lists ranked word matches and says why, as
+  the similar panel now does too; one button downloads the model and builds
+  the index, with progress. `ticket serve` then keeps the index of every
+  project fresh (ADR 0006; `TICKET_AUTO_INDEX=off` opts out). The server never
+  downloads without the click. Needs the `embeddings` feature (`just install`
+  has it); other builds get the word matches.
 - **TCK-9hkw — ⌘K finds tickets and questions by id.** Whole or partial, with
   or without the code (`TCK-jva`, `jvaf`, `q-ca1`), in any project, from `/q`
   too, and in pasted text: backticks, brackets, a URL, several ids at once. New

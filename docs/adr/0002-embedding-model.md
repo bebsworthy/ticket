@@ -2,7 +2,9 @@
 
 - **Status:** accepted (TCK-0029; TCK-0030 `ticket similar` builds on it);
   the 1.85-MSRV half of the fastembed pin rationale was retired by TCK-0046
-  (2026-08-27) — see the amendment in §2
+  (2026-08-27) — see the amendment in §2; §3's lifecycle amended by ADR
+  0006 (TCK-1qaa, 2026-11-24): `ticket serve` keeps the index fresh, and
+  creates its tables, once the model is on disk
 - **Date:** 2026-08-26
 - **Ticket:** TCK-0029 — embedding runner (optional feature). Research:
   journal Run 1 (probe-verified evidence); corrections in Run 2.

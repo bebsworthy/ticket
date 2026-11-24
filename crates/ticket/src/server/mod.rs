@@ -46,6 +46,7 @@ mod guard;
 mod inbox;
 mod lookup;
 mod readiness;
+mod similarity;
 
 use std::collections::HashMap;
 use std::future::{Future, IntoFuture};
@@ -120,6 +121,8 @@ pub struct AppState {
     inbox: inbox::Readers,
     /// The cross-project change feed (TCK-st5d).
     feed: feed::GlobalFeed,
+    /// Similarity search and the index behind it (TCK-1qaa).
+    similarity: similarity::Engine,
 }
 
 /// One cached project.
@@ -149,11 +152,12 @@ pub(crate) struct Boot {
 
 impl AppState {
     /// Build the state around the boot-resolved primary project, if any.
-    pub(crate) fn new(
+    fn new(
         primary: Option<ResolvedProject>,
         assets: Assets,
         stub_delay: Option<Duration>,
         shutdown: tokio::sync::watch::Receiver<bool>,
+        similarity: similarity::Engine,
     ) -> Self {
         let boot = primary.as_ref().map(|project| Boot {
             shortcode: project.shortcode.clone(),
@@ -171,6 +175,7 @@ impl AppState {
             shutdown,
             inbox: inbox::Readers::default(),
             feed: feed::GlobalFeed::default(),
+            similarity,
         }
     }
 
@@ -310,6 +315,7 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     if let Some(project) = &mut resolved {
         project.actor = crate::actor::ActorSource::Server;
     }
+    let similarity = similarity::Engine::from_env()?;
     let listener = bind_listener(port).await?;
     let addr = listener.local_addr().map_err(|err| {
         TicketError::new(ErrorKind::Io, format!("bound socket has no address: {err}"))
@@ -367,7 +373,14 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         warnln("TICKET_ACTOR names an agent; web UI writes will be recorded as it");
     }
 
-    let state = AppState::new(resolved, assets, api::stub_delay_from_env(), shutdown_rx);
+    let state = AppState::new(
+        resolved,
+        assets,
+        api::stub_delay_from_env(),
+        shutdown_rx,
+        similarity.clone(),
+    );
+    similarity.start(state.boot().cloned());
     let app = router(state);
 
     if !no_open {
@@ -380,7 +393,9 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     // arrival — never uptime (V1, Run 3: a deadline started at server
     // start silently killed every idle serve after 2 s).
     let server = axum::serve(listener, app).with_graceful_shutdown(stopper);
-    match serve_with_drain_deadline(server, watchdog, SHUTDOWN_DEADLINE).await {
+    let outcome = serve_with_drain_deadline(server, watchdog, SHUTDOWN_DEADLINE).await;
+    similarity.stop();
+    match outcome {
         Ok(ShutdownOutcome::Completed) => {}
         Ok(ShutdownOutcome::DeadlineExceeded) => {
             warnln("graceful shutdown exceeded the 2s deadline — forcing exit");

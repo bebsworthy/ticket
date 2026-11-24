@@ -16,7 +16,8 @@ describes it in detail.
 `.ticket/` and a markdown mirror (default `docs/tasks/`) that is committed
 to git. The CLI and the web server are two front ends over the same cores.
 Everything is local; the only network use is the optional one-time
-download of the embedding model.
+download of the embedding model, by `ticket index build` or a button in
+the web UI.
 
 ```
 ┌─ interfaces ──────────────────────────────────────────────────────────┐
@@ -66,8 +67,10 @@ Invariants:
    NotImplemented).
 8. **Embeddings are optional.** The default build has none of their
    dependencies; `index`/`similar` are hidden and answer with a rebuild
-   hint (exit 1). The similar API route exists in every build and falls
-   back to FTS ranking (`data.engine: "fts"`).
+   hint (exit 1). The similarity routes exist in every build and fall
+   back to FTS ranking (`data.engine: "fts"`), with the reason
+   (`data.reason`). The index is a derived cache (GATE-3): writing it
+   touches no ticket row, mirror file or project event.
 
 ## 1. Concepts
 
@@ -172,7 +175,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `changes.rs` the tickets in one snapshot and the marks; `lookup.rs` tickets and questions by a whole id or its start; `reader.rs` the read-only handle and the change probe of the cross-project routes |
-| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
+| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 
@@ -303,7 +306,13 @@ reconnect with `Last-Event-ID` and refetch on a `gap`.
 `~/.cache/ticket/models/` (`TICKET_EMBED_MODELS_DIR` overrides). Tickets
 are chunked by heading and paragraph, embedded incrementally by revision
 and pipeline identity, and `similar <ID>` ranks other tickets by best
-chunk cosine above a fixed floor.
+chunk cosine above a fixed floor. The server (`server/similarity/engine.rs`,
+ADR 0006) keeps one loaded model for typed queries and the background
+indexing: one thread, one project at a time, after its writes rest, nothing
+embedded inside a transaction, rows of a ticket that moved meanwhile
+skipped (`Store::refresh_embeddings`). Its commits move `data_version`;
+`events.rs` recognizes one that changed only the index (`IndexPrint`) and
+sends no `gap`. Nothing but `POST …/index` reaches the downloader.
 
 ## 4. On disk
 
@@ -395,7 +404,7 @@ one module per area, so test names are `<area>::<file>::<test>`:
 |---|---|---|
 | `engine` | in-process library suites: `store::*` (one per entity), `commands::*`, `mirror::*`, `sync::*`, `project::*`, plus `parents`, `search`, `assets`, `reanchor`, `skill`, `fuzz` | `cargo test --test engine sync::core::` |
 | `cli` | every suite that spawns the binary, one module per command (`task`, `sync`, …) plus `exec`, `errors`, `checkout`, `merge_driver`, `e2e_loop`, …; `embed`/`similar` vs `index`/`similar_stub` are `#[cfg]`-gated on `embeddings` | `cargo test --test cli merge_driver::` |
-| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa`, `guard` (the request boundary) | `cargo test --test server sse::dedupe::` |
+| `server` | spawned `ticket serve`: `api::*` (route matrix, `api::errors` coverage guard), `sse::*`, `parity` (CLI vs API), `plan`, `serve`, `spa`, `guard` (the request boundary), `similarity` (fallbacks in every build; with `embeddings`, the fixture model and a loopback download) | `cargo test --test server sse::dedupe::` |
 | `contract` | frozen contracts: `render_golden`, `cli_tree`, `envelope` (data in `tests/golden/`) | `cargo test --test contract cli_tree::` |
 | `crash` | `kill_points` (SIGKILL in every crash window, healed by `sync`), `mirror_lock` — kept apart from the CPU-heavy targets | `cargo test --test crash kill_points::` |
 | `perf` | `tests/perf.rs`, the `#[ignore]`d budgets (incl. `perf_sse_*`) | `cargo test --release perf_ -- --ignored --test-threads=1` |

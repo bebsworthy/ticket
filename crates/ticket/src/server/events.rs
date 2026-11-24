@@ -57,8 +57,10 @@
 //!   stream-level gap shape — whose client remedy is refetch-everything.
 //!   The same tail covers every other future "the diff cannot name it"
 //!   commit (mirror-only writes, net-zero fingerprint aggregates) instead
-//!   of leaving them to the paused-only fallback poll. It must never
-//!   fire for the TAIL of a write an earlier tick already attributed: a
+//!   of leaving them to the paused-only fallback poll. It must not fire
+//!   for a write of the similarity index, which is no change to the
+//!   project ([`IndexPrint`], TCK-1qaa), and never
+//!   for the TAIL of a write an earlier tick already attributed: a
 //!   mirror-regenerating mutation is a run of commits (the domain row,
 //!   then each regenerated file's `mirror_*` bookkeeping) under the
 //!   writer's cross-process mirror lock, so the watcher reconciles only
@@ -714,6 +716,9 @@ struct HubInner {
     /// The change marks' fingerprint (TCK-sscm): a mark moves nothing else,
     /// and must not read as an unattributed commit.
     marks_print: i64,
+    /// The similarity index's fingerprint (TCK-1qaa): writing it moves
+    /// nothing a client shows.
+    index_print: IndexPrint,
     /// The ring-seq vintage of the reconcile maps above: a ring twin at
     /// or below it belongs to a delta an earlier scan already consumed,
     /// so fingerprint synthetics only dedupe against YOUNGER twins (see
@@ -775,6 +780,7 @@ impl EventHub {
         let board_print = scan_board_print(&conn);
         let plan_print = scan_plan_print(&conn);
         let marks_print = scan_marks_print(&conn);
+        let index_print = scan_index_print(&conn);
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
             .unwrap_or(0);
@@ -799,6 +805,7 @@ impl EventHub {
                 board_print,
                 plan_print,
                 marks_print,
+                index_print,
                 reconciled_seq: 0,
                 synthetic_seq: 0,
                 data_version,
@@ -954,7 +961,7 @@ impl EventHub {
                 None
             }
         };
-        let candidates = {
+        let (candidates, index_only) = {
             let mut inner = self
                 .inner
                 .lock()
@@ -968,7 +975,9 @@ impl EventHub {
                 return;
             }
             inner.data_version = version;
-            self.scan_locked(&mut inner)
+            let indexed = inner.index_print;
+            let candidates = self.scan_locked(&mut inner);
+            (candidates, inner.index_print.only_indexed(indexed))
         };
         drop(guard);
         // A bump the diff cannot attribute is still a real commit the
@@ -977,8 +986,9 @@ impl EventHub {
         // reconnect sweep (`reconcile_now`) deliberately does NOT do
         // this — finding nothing missed is the normal reconnect case.
         // The probe's own bookkeeping commit (the recorded fingerprint or
-        // task-dir mtime) is not an external change worth a refetch.
-        if !self.announce(candidates) && !mirror_ran {
+        // task-dir mtime) is not an external change worth a refetch, and
+        // neither is a write of the similarity index.
+        if !self.announce(candidates) && !mirror_ran && !index_only {
             self.emit(Change::unattributed_external_change());
         }
     }
@@ -1399,6 +1409,9 @@ impl EventHub {
             });
         }
         inner.marks_print = marks;
+
+        // 5e. The similarity index (TCK-1qaa): announced as nothing.
+        inner.index_print = scan_index_print(&inner.conn);
 
         // 6. Board order (TCK-0080): the order-sensitive whole-board
         //    fingerprint — a rank-only drag (same-column reorder, or an
@@ -1965,6 +1978,59 @@ fn scan_marks_print(conn: &Connection) -> i64 {
     }
     // Compared within this process only.
     std::hash::Hasher::finish(&hash) as i64
+}
+
+/// What an index write moves, and the one thing beside it that every ticket
+/// write moves (TCK-1qaa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IndexPrint {
+    /// A hash of `embeddings_state`.
+    index: u64,
+    /// The sum of the tickets' `modified_at`.
+    modified: i64,
+}
+
+impl IndexPrint {
+    /// Whether the index moved and no ticket was touched: the commits in
+    /// between were the indexer's. A ticket changed and changed back leaves
+    /// its revision, but not its time.
+    fn only_indexed(self, before: IndexPrint) -> bool {
+        self.index != before.index && self.modified == before.modified
+    }
+}
+
+/// No index tables and empty ones are two states: creating them is a commit.
+fn scan_index_print(conn: &Connection) -> IndexPrint {
+    let mut hash = std::hash::DefaultHasher::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT ticket, embedded_revision, model_sha, embedded_at FROM embeddings_state \
+         ORDER BY ticket",
+    ) {
+        std::hash::Hash::hash(&true, &mut hash);
+        let rows = stmt.query_map((), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        });
+        for row in rows.into_iter().flatten().flatten() {
+            std::hash::Hash::hash(&row, &mut hash);
+        }
+    }
+    IndexPrint {
+        // Compared within this process only.
+        index: std::hash::Hasher::finish(&hash),
+        modified: conn
+            .query_row(
+                "SELECT COALESCE(SUM(CAST(strftime('%s', modified_at) AS INTEGER)), 0) \
+                 FROM tickets",
+                (),
+                |row| row.get(0),
+            )
+            .unwrap_or(0),
+    }
 }
 
 /// The per-ticket link fingerprint (TCK-0031, same finding): each edge of

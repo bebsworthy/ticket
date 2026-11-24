@@ -15,6 +15,8 @@
 //!   `sse::global` — TCK-st5d's cross-project one.
 //! - `inbox` — TCK-st5d's cross-project `GET /api/questions`; `lookup` —
 //!   TCK-9hkw's `GET /api/lookup`.
+//! - `similarity` — TCK-1qaa's typed queries, index routes and background
+//!   indexing.
 //! - `parity` (API/CLI parity), `plan` (the plan API), `serve` (server
 //!   lifecycle), `spa` (SPA asset serving), `guard` (TCK-s46e: the `Host`
 //!   and `Origin` checks in front of every route).
@@ -31,5 +33,6 @@ mod lookup;
 mod parity;
 mod plan;
 mod serve;
+mod similarity;
 mod spa;
 mod sse;

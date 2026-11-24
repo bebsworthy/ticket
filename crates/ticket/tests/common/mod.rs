@@ -67,6 +67,10 @@ pub mod serve;
 /// TCK-96sw: the recorder SSE client and the two-sentinel quiet barrier.
 pub mod sse;
 
+/// TCK-1qaa: the fixture model and the loopback server it is fetched from.
+#[cfg(feature = "embeddings")]
+pub mod model;
+
 /// TCK-46ek: the hermetic world (home, registry, models, project dirs)
 /// and its env-scrubbed `Command` — shared with the engine sandbox.
 pub mod world;

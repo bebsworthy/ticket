@@ -23,11 +23,14 @@
 //! with the row; SOFT deletes do not cascade and `index build` removes
 //! them in its incremental pass (deleted tickets are not live).
 
-use rusqlite::{params, Connection};
+use std::path::Path;
 
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+
+use crate::consts::{STORAGE_SCHEMA_VERSION, TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 
-use super::Store;
+use super::{schema, Store};
 
 /// The lazy DDL (see the module docs for why this is not a migration).
 /// `IF NOT EXISTS` keeps it idempotent; the CHECK matches the spec's
@@ -97,6 +100,18 @@ pub struct EmbeddingRow {
     pub vec: Vec<u8>,
 }
 
+/// One ticket's new index rows ([`Store::refresh_embeddings`]).
+#[derive(Debug)]
+pub struct NewTicketEmbedding<'a> {
+    pub ticket: &'a str,
+    /// The revision the chunks were cut from.
+    pub revision: &'a str,
+    pub chunks: Vec<NewEmbeddingChunk<'a>>,
+}
+
+/// One ticket's stored chunks: `(text, vector bytes)` each.
+pub type StoredVectors = Vec<(String, Vec<u8>)>;
+
 /// Map one `embeddings` row (column order: ticket, source, chunk_idx,
 /// text, text_hash, vec — shared by every read path).
 fn map_embedding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbeddingRow> {
@@ -108,6 +123,54 @@ fn map_embedding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbeddingRow> 
         text_hash: row.get(4)?,
         vec: row.get(5)?,
     })
+}
+
+/// Drop a ticket's chunks and state row. Returns the chunks dropped.
+fn delete_rows(conn: &Connection, ticket: &str) -> Result<usize, TicketError> {
+    let removed = conn.execute("DELETE FROM embeddings WHERE ticket = ?1", params![ticket])?;
+    conn.execute(
+        "DELETE FROM embeddings_state WHERE ticket = ?1",
+        params![ticket],
+    )?;
+    Ok(removed)
+}
+
+/// A ticket's rows, whole: what was there goes.
+fn write_rows(
+    conn: &Connection,
+    ticket: &str,
+    embedded_revision: &str,
+    pipeline_identity: &str,
+    dims: usize,
+    chunks: &[NewEmbeddingChunk<'_>],
+) -> Result<usize, TicketError> {
+    delete_rows(conn, ticket)?;
+    for chunk in chunks {
+        conn.execute(
+            "INSERT INTO embeddings (ticket, source, chunk_idx, text, text_hash, vec) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                ticket,
+                chunk.source,
+                chunk.chunk_idx,
+                chunk.text,
+                chunk.text_hash,
+                chunk.vec
+            ],
+        )?;
+    }
+    conn.execute(
+        "INSERT INTO embeddings_state (ticket, embedded_revision, model_sha, dims, \
+         embedded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            ticket,
+            embedded_revision,
+            pipeline_identity,
+            dims as i64,
+            crate::clock::now_utc()
+        ],
+    )?;
+    Ok(chunks.len())
 }
 
 /// Do the `embeddings`/`embeddings_state` tables exist yet? (`index
@@ -126,7 +189,8 @@ fn tables_exist(conn: &Connection) -> Result<bool, TicketError> {
 impl Store {
     /// Create the embedding tables if they do not exist (the lazy,
     /// feature-gated counterpart of a migration — see the module docs).
-    /// Idempotent; called by `ticket index build` only.
+    /// Idempotent; called by `ticket index build` and the server's indexer
+    /// before their first write.
     pub fn ensure_embeddings_tables(&self) -> Result<(), TicketError> {
         self.conn.execute_batch(EMBEDDINGS_DDL)?;
         Ok(())
@@ -198,39 +262,14 @@ impl Store {
     ) -> Result<usize, TicketError> {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = (|| {
-            conn.execute("DELETE FROM embeddings WHERE ticket = ?1", params![ticket])?;
-            conn.execute(
-                "DELETE FROM embeddings_state WHERE ticket = ?1",
-                params![ticket],
-            )?;
-            for chunk in chunks {
-                conn.execute(
-                    "INSERT INTO embeddings (ticket, source, chunk_idx, text, text_hash, vec) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        ticket,
-                        chunk.source,
-                        chunk.chunk_idx,
-                        chunk.text,
-                        chunk.text_hash,
-                        chunk.vec
-                    ],
-                )?;
-            }
-            conn.execute(
-                "INSERT INTO embeddings_state (ticket, embedded_revision, model_sha, dims, \
-                 embedded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    ticket,
-                    embedded_revision,
-                    pipeline_identity,
-                    dims as i64,
-                    crate::clock::now_utc()
-                ],
-            )?;
-            Ok(chunks.len())
-        })();
+        let result = write_rows(
+            conn,
+            ticket,
+            embedded_revision,
+            pipeline_identity,
+            dims,
+            chunks,
+        );
         self.finish_tx(result)
     }
 
@@ -240,15 +279,7 @@ impl Store {
     pub fn remove_ticket_embeddings(&self, ticket: &str) -> Result<usize, TicketError> {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
-        let result = (|| {
-            let removed =
-                conn.execute("DELETE FROM embeddings WHERE ticket = ?1", params![ticket])?;
-            conn.execute(
-                "DELETE FROM embeddings_state WHERE ticket = ?1",
-                params![ticket],
-            )?;
-            Ok(removed)
-        })();
+        let result = delete_rows(conn, ticket);
         self.finish_tx(result)
     }
 
@@ -332,6 +363,140 @@ impl Store {
             .query_map((), |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Open an EXISTING database that is at this build's schema, to write
+    /// its index (TCK-1qaa): nothing is created and nothing is migrated.
+    /// `None` for any other schema, or no database at all.
+    pub fn open_for_indexing(project_root: &Path) -> Result<Option<Store>, TicketError> {
+        let path = project_root.join(TICKET_DIR_NAME).join(TICKET_DB_FILE);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+        if schema::user_version(&conn)? != STORAGE_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        Ok(Some(Store::over(conn)))
+    }
+
+    /// The live tickets whose index rows are missing, of another revision
+    /// or of another pipeline, by id.
+    pub fn stale_embedding_tickets(
+        &self,
+        pipeline_identity: &str,
+    ) -> Result<Vec<String>, TicketError> {
+        let sql = if tables_exist(&self.conn)? {
+            "SELECT t.id FROM tickets t LEFT JOIN embeddings_state s ON s.ticket = t.id \
+             WHERE t.deleted_at IS NULL AND (s.ticket IS NULL \
+               OR s.embedded_revision != t.revision OR s.model_sha != ?1) ORDER BY t.id"
+        } else {
+            "SELECT id FROM tickets WHERE deleted_at IS NULL AND ?1 IS NOT NULL ORDER BY id"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt
+            .query_map(params![pipeline_identity], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// One ticket's stored chunks, when they are of this pipeline: their
+    /// vectors are what embedding the same texts again would give.
+    pub fn stored_vectors(
+        &self,
+        ticket: &str,
+        pipeline_identity: &str,
+    ) -> Result<StoredVectors, TicketError> {
+        if !tables_exist(&self.conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT e.text, e.vec FROM embeddings e \
+             JOIN embeddings_state s ON s.ticket = e.ticket \
+             WHERE e.ticket = ?1 AND s.model_sha = ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![ticket, pipeline_identity], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The chunk vectors of every live ticket under this pipeline, ordered
+    /// by ticket: what a query's vector is compared with.
+    pub fn live_embedding_vectors(
+        &self,
+        pipeline_identity: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, TicketError> {
+        if !tables_exist(&self.conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT e.ticket, e.vec FROM embeddings e \
+             JOIN embeddings_state s ON s.ticket = e.ticket \
+             JOIN tickets t ON t.id = e.ticket \
+             WHERE t.deleted_at IS NULL AND s.model_sha = ?1 \
+             ORDER BY e.ticket, e.source, e.chunk_idx",
+        )?;
+        let rows = stmt
+            .query_map(params![pipeline_identity], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Write a batch of tickets' rows in one transaction, dropping those of
+    /// `gone`. A ticket that is no longer live at the revision it was
+    /// embedded from is left alone: whoever moved it is ahead of us. Returns
+    /// the tickets written.
+    pub fn refresh_embeddings(
+        &self,
+        pipeline_identity: &str,
+        dims: usize,
+        batch: &[NewTicketEmbedding<'_>],
+        gone: &[String],
+    ) -> Result<usize, TicketError> {
+        let conn = &self.conn;
+        conn.execute("BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let live_revision = |ticket: &str| {
+                conn.query_row(
+                    "SELECT revision FROM tickets WHERE id = ?1 AND deleted_at IS NULL",
+                    params![ticket],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+            };
+            for ticket in gone {
+                if live_revision(ticket)?.is_none() {
+                    delete_rows(conn, ticket)?;
+                }
+            }
+            let mut written = 0;
+            for entry in batch {
+                if live_revision(entry.ticket)?.as_deref() != Some(entry.revision) {
+                    continue;
+                }
+                write_rows(
+                    conn,
+                    entry.ticket,
+                    entry.revision,
+                    pipeline_identity,
+                    dims,
+                    &entry.chunks,
+                )?;
+                written += 1;
+            }
+            Ok(written)
+        })();
+        self.finish_tx(result)
     }
 }
 

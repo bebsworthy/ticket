@@ -20,11 +20,17 @@
   // start. Whole and written-out ids are the first rows, so Enter jumps;
   // what an ordinary word happens to be the start of comes last ("By id").
   //
+  // A phrase is also searched by meaning (TCK-1qaa, lib/paletteMeaning.ts):
+  // a flight of its own, after the others', whose rows come last and are
+  // shown only for the query the other rows answer. Without the engine they
+  // are word matches, and SimilarityNotice says why.
+  //
   // The list is `sections`, in order; each is rows of one flat, keyed list
   // that the arrow keys walk. A new kind of result is a section of its own.
   import { untrack } from "svelte";
   import { lookup, type LookupRow } from "../api/lookup.ts";
   import { projectsList, search, themesList } from "../api/registry.ts";
+  import { similarSearch, type MeaningData, type MeaningRow } from "../api/similarity.ts";
   import type { ProjectRow, SearchRow, ThemeRow } from "../api/types.ts";
   import { SERVER_Q_MIN } from "../lib/boardFilters.ts";
   import { help } from "../lib/help.svelte.ts";
@@ -32,6 +38,8 @@
   import { router } from "../lib/router.svelte.ts";
   import { closePalette, palette } from "../lib/palette.svelte.ts";
   import { mayNameIds } from "../lib/paletteLookup.ts";
+  import { MEANING_MAX, wantsMeaning } from "../lib/paletteMeaning.ts";
+  import SimilarityNotice from "./SimilarityNotice.svelte";
   import SnippetText from "./SnippetText.svelte";
   import StatusBadge from "./StatusBadge.svelte";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
@@ -85,6 +93,7 @@
       activeKey = null;
       chosen = false;
       bodyFallback = false;
+      dropMeaning();
     }
   });
 
@@ -113,7 +122,7 @@
   // TCK-0094 follow-up: the trimmed query the listed id/search rows answer
   // (set only when a flight LANDS), and the latest flight's promise — Enter
   // on a query the rows don't answer yet waits on it (submit, below).
-  let settledQuery = "";
+  let settledQuery = $state("");
   let inflight: Promise<void> | null = null;
 
   /** The lookup takes a text, not a document: enough for any paste. */
@@ -155,6 +164,51 @@
     busy = false;
   }
 
+  // --- the search by meaning ------------------------------------------------------
+
+  /** Rows shown; a few more are asked for, as listed tickets are left out. */
+  const MEANING_ROWS = 5;
+
+  let meaning = $state<{ query: string; data: MeaningData } | null>(null);
+  let meaningBusy = $state(false);
+  let meaningFlight = 0;
+  let meaningTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function dropMeaning(): void {
+    meaningFlight += 1;
+    if (meaningTimer) clearTimeout(meaningTimer);
+    meaningTimer = null;
+    meaning = null;
+    meaningBusy = false;
+  }
+
+  async function findMeaning(text: string): Promise<void> {
+    const mine = ++meaningFlight;
+    try {
+      const data = await similarSearch(text.slice(0, MEANING_MAX), MEANING_ROWS + 8);
+      if (mine === meaningFlight) meaning = { query: text, data };
+    } catch {
+      // Degrades like the other rows: none, and no error.
+    }
+    if (mine === meaningFlight) meaningBusy = false;
+  }
+
+  function scheduleMeaning(text: string): void {
+    meaningFlight += 1;
+    if (meaningTimer) clearTimeout(meaningTimer);
+    meaningTimer = null;
+    meaningBusy = projectCode !== null && wantsMeaning(text);
+    if (!meaningBusy) return;
+    meaningTimer = setTimeout(() => {
+      meaningTimer = null;
+      void findMeaning(text);
+    }, 300);
+  }
+
+  let shownMeaning = $derived(meaning?.query === settledQuery ? meaning.data : null);
+  // The notice stays while one phrase turns into the next.
+  let meaningReason = $derived(wantsMeaning(query) ? (meaning?.data.reason ?? null) : null);
+
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   function onInput(value: string): void {
     query = value;
@@ -165,12 +219,14 @@
       searchTimer = null;
       inflight = runSearch(value);
     }, 160);
+    scheduleMeaning(value.trim());
   }
 
   type Row = { key: string } & (
     | { kind: "id"; hit: LookupRow }
     | { kind: "command"; command: PaletteCommand }
     | { kind: "text"; row: SearchRow }
+    | { kind: "meaning"; row: MeaningRow }
   );
   interface Section {
     id: string;
@@ -181,13 +237,15 @@
   const idRow = (hit: LookupRow): Row => ({ kind: "id", key: `id:${hit.project}/${hit.id}`, hit });
 
   // A ticket is listed once: by its id when that is what was asked for,
-  // else by its text.
+  // else by its text, else by its meaning.
   let sections = $derived.by((): Section[] => {
     const ids = idHits.filter((hit) => hit.match !== "word");
     const asked = new Set(ids.map((hit) => hit.id));
     const text = rows.filter((row) => !asked.has(row.id));
     const listed = new Set(text.map((row) => row.id));
     const words = idHits.filter((hit) => hit.match === "word" && !listed.has(hit.id));
+    for (const hit of idHits) listed.add(hit.id);
+    const close = (shownMeaning?.rows ?? []).filter((row) => !listed.has(row.id)).slice(0, MEANING_ROWS);
     return [
       { id: "ids", rows: ids.map(idRow) },
       {
@@ -196,6 +254,11 @@
       },
       { id: "text", rows: text.map((row): Row => ({ kind: "text", key: `text:${row.id}`, row })) },
       { id: "words", label: "By id", rows: words.map(idRow) },
+      {
+        id: "meaning",
+        label: shownMeaning?.engine === "fts" ? "Matching words" : "By meaning",
+        rows: close.map((row): Row => ({ kind: "meaning", key: `meaning:${row.id}`, row })),
+      },
     ].filter((section) => section.rows.length > 0);
   });
   let flat = $derived(sections.flatMap((section) => section.rows));
@@ -320,7 +383,7 @@
                 <button
                   type="button"
                   data-testid={row.kind === "command" ? "palette-command" : "palette-result"}
-                  data-id={row.kind === "id" ? row.hit.id : row.kind === "text" ? row.row.id : undefined}
+                  data-id={row.kind === "id" ? row.hit.id : row.kind === "command" ? undefined : row.row.id}
                   data-match={row.kind === "id" ? "id" : undefined}
                   onpointerenter={() => (activeKey = row.key)}
                   onclick={() => execute(row)}
@@ -337,6 +400,10 @@
                   {:else if row.kind === "command"}
                     <span class="label">{row.command.label}</span>
                     {#if row.command.hint}<span class="hint">{row.command.hint}</span>{/if}
+                  {:else if row.kind === "meaning"}
+                    <span class="mono">{row.row.id}</span>
+                    <span class="snippet">{row.row.title}</span>
+                    <StatusBadge status={row.row.status} />
                   {:else}
                     <span class="mono">{row.row.id}</span>
                     <span class="snippet"><SnippetText text={snippet(row.row)} /></span>
@@ -349,7 +416,9 @@
         {/each}
         {#if flat.length === 0 && !busy}
           <p class="none" data-testid="palette-empty">
-            {projectCode === null
+            {meaningBusy
+              ? "Searching by meaning…"
+              : projectCode === null
               ? "No command or id matches"
               : query.trim().length >= 2
                 ? "No tickets match"
@@ -357,6 +426,15 @@
           </p>
         {/if}
       </div>
+      {#if meaningReason}
+        <div class="similarity">
+          <SimilarityNotice
+            reason={meaningReason}
+            onReady={() => void findMeaning(query.trim())}
+            onPress={() => inputEl?.focus()}
+          />
+        </div>
+      {/if}
       <footer>
         <span>↑↓ choose · ↵ open · esc close</span>
         <button
@@ -474,6 +552,9 @@
     font-size: var(--tk-font-size-sm);
     margin: 0;
     padding: var(--tk-space-3);
+  }
+  .similarity {
+    padding: var(--tk-space-1) var(--tk-space-4) var(--tk-space-2);
   }
   footer {
     border-top: 1px solid var(--tk-border);

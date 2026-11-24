@@ -6,10 +6,9 @@
 //! GATE-3 constraint: `index build` writes ONLY the `embeddings` /
 //! `embeddings_state` tables. It never touches `tickets` (no
 //! `modified_at`/`revision` churn), `mirror_state`, the mirror files, or
-//! the SSE feed — the index is a pure derived cache, and embedding
-//! staleness is reported, not silently refreshed. (If embeddings are ever
-//! refreshed inline on ticket mutation, that hook rides the post-commit
-//! `*_with` seams — out of scope here.)
+//! the SSE feed — the index is a pure derived cache. Commands report its
+//! staleness and never refresh it; `ticket serve` does, in the background
+//! and under the same constraint (ADR 0006, `server::similarity`).
 //!
 //! Incremental rule (spec): a live ticket is re-embedded when
 //! - it has no `embeddings_state` row (new), or
@@ -40,6 +39,7 @@ use crate::embed::runner::Embedder;
 use crate::envelope::Output;
 use crate::error::TicketError;
 use crate::hashes::file_hash;
+use crate::model::Ticket;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::store::{encode_vec, NewEmbeddingChunk, TicketFilter};
 use crate::tty;
@@ -59,12 +59,43 @@ pub fn cmd_index(command: &IndexCommand, ctx: &CliContext) -> Result<Output, Tic
 
 /// One chunk ready for storage (owned twin of [`NewEmbeddingChunk`] —
 /// the borrow-based store input is built at the write boundary).
-struct StoredChunk {
+pub(crate) struct StoredChunk {
     source: &'static str,
     chunk_idx: i64,
     text: String,
     text_hash: String,
     vec: Vec<u8>,
+}
+
+impl StoredChunk {
+    pub(crate) fn row(&self) -> NewEmbeddingChunk<'_> {
+        NewEmbeddingChunk {
+            source: self.source,
+            chunk_idx: self.chunk_idx,
+            text: &self.text,
+            text_hash: &self.text_hash,
+            vec: &self.vec,
+        }
+    }
+}
+
+/// A ticket's chunks, each with the vector `vector` gives its text.
+pub(crate) fn embed_ticket(
+    ticket: &Ticket,
+    mut vector: impl FnMut(&str) -> Result<Vec<u8>, TicketError>,
+) -> Result<Vec<StoredChunk>, TicketError> {
+    chunks_for_ticket(ticket)
+        .into_iter()
+        .map(|chunk| {
+            Ok(StoredChunk {
+                source: chunk.source,
+                chunk_idx: chunk.chunk_idx as i64,
+                text_hash: file_hash(chunk.text.as_bytes()),
+                vec: vector(&chunk.text)?,
+                text: chunk.text,
+            })
+        })
+        .collect()
 }
 
 /// The staleness computation shared by both commands: for the live
@@ -240,30 +271,11 @@ pub fn index_build_with(
             let _ = writeln!(stderr, "  embedding {} ({}/{})", ticket.id, done + 1, total);
             let _ = stderr.flush();
         }
-        let mut stored: Vec<StoredChunk> = Vec::new();
-        for chunk in chunks_for_ticket(ticket) {
-            // ONE text per embed call — the determinism rule (see
-            // `embed::runner`).
-            let vector = embedder.embed(&chunk.text)?;
-            stored.push(StoredChunk {
-                source: chunk.source,
-                chunk_idx: chunk.chunk_idx as i64,
-                text_hash: file_hash(chunk.text.as_bytes()),
-                vec: encode_vec(&vector),
-                text: chunk.text,
-            });
-        }
+        // ONE text per embed call — the determinism rule (see
+        // `embed::runner`).
+        let stored = embed_ticket(ticket, |text| Ok(encode_vec(&embedder.embed(text)?)))?;
         embedded_chunks += stored.len();
-        let rows: Vec<NewEmbeddingChunk<'_>> = stored
-            .iter()
-            .map(|chunk| NewEmbeddingChunk {
-                source: chunk.source,
-                chunk_idx: chunk.chunk_idx,
-                text: &chunk.text,
-                text_hash: &chunk.text_hash,
-                vec: &chunk.vec,
-            })
-            .collect();
+        let rows: Vec<NewEmbeddingChunk<'_>> = stored.iter().map(StoredChunk::row).collect();
         resolved.store.replace_ticket_embeddings(
             &ticket.id,
             &ticket.revision,

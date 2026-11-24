@@ -374,6 +374,14 @@ discover a new gotcha, add it here under its area.
   `build.rs`'s `TICKET_SPA_STAMP` fixes rebuilds (a changed dist recompiles
   the crate), `TICKET_REQUIRE_SPA=1` catches it.
 
+- **The index is written behind the watchers' backs** (TCK-1qaa, ADR 0006):
+  the indexer's commits move `data_version` like any other. A new
+  fingerprint in `events.rs` has to keep an index-only commit silent
+  (`IndexPrint`), or every indexing pass makes every page refetch.
+- A debug server takes its embedding model from the JSON file
+  `TICKET_TEST_EMBED_MODEL` names (`tests/common/model.rs`); release builds
+  ignore it. Tests index the committed fixture and never reach the network.
+
 ## macOS menubar app
 
 - **launchctl's exit codes say little.** `bootstrap` fails with 5 for "already

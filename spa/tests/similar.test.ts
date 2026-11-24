@@ -3,8 +3,7 @@
 // Shares — the scales never mix), the current ticket is excluded
 // defensively, the empty state invites (the TCK-0052 idiom), a plain
 // error removes the panel entirely, and a 409 needs-attention (the stale
-// embeddings index) still renders its rows with the `ticket index build`
-// hint. Clicking a row navigates palette-style through the shared router.
+// embeddings index) still renders its rows, with the notice (TCK-1qaa). Clicking a row navigates palette-style through the shared router.
 
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,10 +11,21 @@ import SimilarPanel from "../src/components/SimilarPanel.svelte";
 import { envelopeError, jsonResponse, mountInto, navigate, ok, settled, apiUrl } from "./helpers.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { router } from "../src/lib/router.svelte.ts";
+import type { IndexState } from "../src/api/similarity.ts";
 import type { LinkIds } from "../src/api/types.ts";
 
 const CODE = "SIM";
 const ID = "SIM-0001";
+
+// TCK-1qaa: `GET`/`POST /api/index`.
+const READY: IndexState = {
+  available: true,
+  automatic: true,
+  model: { name: "m", size: 23_685_172, present: true },
+  tickets: { live: 9, stale: 0 },
+  job: { state: "idle", done: 0, total: 0, error: null },
+};
+let indexState = READY;
 
 let payload: unknown = null;
 let mode: "ok" | "conflict" | "error" = "ok";
@@ -37,6 +47,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     }
     return Promise.resolve(ok({ action: "added", from: ID, kind: "related", to: "SIM-0002" }));
   }
+  if (url.pathname === "/api/index") return Promise.resolve(ok(indexState));
   if (mode === "error") {
     return Promise.resolve(
       envelopeError(422, "invalid", "invalid search query: fts5: syntax error", null),
@@ -54,6 +65,7 @@ beforeEach(() => {
   resetQueries();
   navigate(`/${CODE}/t/${ID}`);
   payload = null;
+  indexState = READY;
   mode = "ok";
   linkMode = "ok";
   mutations = [];
@@ -317,7 +329,7 @@ describe("SimilarPanel (TCK-0060)", () => {
     expect(target.querySelector('[data-testid="similar-empty"]')).toBeNull();
   });
 
-  it("keeps the panel on a stale-index 409 and shows the ticket index build hint", async () => {
+  it("keeps the panel on a stale-index 409, with the notice and its button", async () => {
     mode = "conflict";
     payload = {
       engine: "embeddings",
@@ -337,18 +349,50 @@ describe("SimilarPanel (TCK-0060)", () => {
       shown: 1,
       total: 1,
     };
+    indexState = { ...READY, tickets: { live: 9, stale: 2 } };
     const target = mountPanel();
     await settled(() => {
-      if (!target.querySelector('[data-testid="similar-stale"]')) throw new Error("no hint");
+      expect(target.querySelector('[data-testid="similarity-notice"]')?.textContent).toContain(
+        "2 tickets are not in the similarity index yet.",
+      );
     });
-    expect(target.querySelector('[data-testid="similar-stale"]')!.textContent).toContain(
-      "ticket index build",
-    );
+    expect(target.querySelector('[data-testid="similarity-enable"]')?.textContent?.trim()).toBe("Index now");
     // The 409's rows are payload: still rendered, still navigable.
     expect(target.querySelector('[data-testid="similar-row"]')).toBeTruthy();
   });
 
-  it("hints on per-row stale flags even without warnings", async () => {
+  it("word matches say why; once the index is there the panel asks again (TCK-1qaa)", async () => {
+    payload = {
+      engine: "fts",
+      reason: "index_missing",
+      rows: [{ id: "SIM-0002", title: "Sibling", snippet: "title: «S»" }],
+      shown: 1,
+      total: 1,
+    };
+    indexState = { ...READY, automatic: false, tickets: { live: 2, stale: 2 } };
+    const target = mountPanel();
+    await settled(() => {
+      expect(target.querySelector('[data-testid="similarity-notice"]')?.textContent).toContain(
+        "Matching words only: 2 tickets are not in the similarity index yet.",
+      );
+    });
+    payload = {
+      engine: "embeddings",
+      rows: [
+        { id: "SIM-0002", score: 0.5, title: "Sibling", theme: null, release: null, stale: false, shares: "-" },
+      ],
+      shown: 1,
+      total: 1,
+    };
+    indexState = READY;
+    target.querySelector<HTMLButtonElement>('[data-testid="similarity-enable"]')!.click();
+    await settled(() => {
+      expect(target.querySelector('[data-testid="similar-row"]')?.getAttribute("data-engine")).toBe("embeddings");
+    });
+    expect(target.querySelector('[data-testid="similarity-notice"]')).toBeNull();
+  });
+
+  it("notices per-row stale flags even without warnings", async () => {
     payload = {
       engine: "embeddings",
       rows: [
@@ -357,9 +401,10 @@ describe("SimilarPanel (TCK-0060)", () => {
       shown: 1,
       total: 1,
     };
+    indexState = { ...READY, tickets: { live: 9, stale: 1 } };
     const target = mountPanel();
     await settled(() => {
-      if (!target.querySelector('[data-testid="similar-stale"]')) throw new Error("no hint");
+      expect(target.querySelector('[data-testid="similarity-notice"]')?.textContent).toContain("1 ticket is not");
     });
     expect(target.querySelector('[data-testid="similar-row"]')).toBeTruthy();
   });

@@ -58,6 +58,7 @@ pub use discussion::ReplayReport;
 #[cfg(feature = "embeddings")]
 pub use embeddings::{
     decode_vec, encode_vec, EmbedStateRow, EmbeddingCounts, EmbeddingRow, NewEmbeddingChunk,
+    NewTicketEmbedding,
 };
 pub use fts::{
     chunk_body, FtsConsistency, FtsHit, FtsRow, SOURCE_ASSET, SOURCE_COMMENT, SOURCE_DESC,
