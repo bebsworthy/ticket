@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-tdvj — Agreed artifacts: the rule is in the skill only.** The
+  AGENTS.md/CLAUDE.md block (v5) no longer carries the "attach agreed
+  artifacts" sentence. The skill's "Agreed artifacts" section, the assets in
+  `brief` and the `hint:` stay. **Upgrade:** re-run `ticket skill install` to
+  replace the block in place.
 - **TCK-a077 — Load remote content in an HTML or SVG preview.** The asset
   viewer still loads nothing remote by itself; a `Load remote content` button
   reloads the preview with the `https:` stylesheets, fonts and images it links.

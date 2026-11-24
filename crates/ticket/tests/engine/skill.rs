@@ -171,6 +171,24 @@ fn block_text_is_spec_verbatim() {
     // The exact managed block (delimiters + body), pinned byte-for-byte.
     let (text, _) = apply_block("").unwrap();
     let expected = "\
+<!-- ticket:skill:begin (v5) -->
+## Ticket — task tracker
+
+This project uses `ticket` (CLI). Track work there, not in chat:
+`ticket task <ID>` to read · `ticket task new <title>` to create ·
+`ticket task <ID> update` (stdin JSON) to change · ask humans via
+`ticket task <ID> question add` (a markdown heredoc on stdin; `question
+template` shows the form). Markdown by default, `--json` if you must parse.
+Full help: `ticket --help` and every subcommand.
+Your writes are recorded as `agent:<name> for <your human>`: set
+`TICKET_AGENT=<name>` if you are not detected or share a checkout.
+<!-- ticket:skill:end -->
+";
+    assert_eq!(text, expected);
+}
+
+/// The v4 block as installed.
+const V4_BLOCK: &str = "\
 <!-- ticket:skill:begin (v4) -->
 ## Ticket — task tracker
 
@@ -187,15 +205,28 @@ Your writes are recorded as `agent:<name> for <your human>`: set
 `TICKET_AGENT=<name>` if you are not detected or share a checkout.
 <!-- ticket:skill:end -->
 ";
-    assert_eq!(text, expected);
+
+/// TCK-tdvj: an installed v4 block is replaced by v5 in place (the
+/// agreed-artifact sentence leaves, the agent identity stays); the bytes
+/// around it survive exactly.
+#[test]
+fn v4_block_is_replaced_by_v5_in_place() {
+    let before = "# Notes\n\n";
+    let after = "\n## Mine\n";
+    let (new, action) = apply_block(&format!("{before}{V4_BLOCK}{after}")).unwrap();
+    assert_eq!(action, BlockAction::Replaced);
+    let (block, _) = apply_block("").unwrap();
+    assert_eq!(new, format!("{before}{block}{after}"));
+    assert!(new.contains("(v5)"));
+    assert!(!new.contains("asset add"));
+    assert!(new.contains("TICKET_AGENT"));
 }
 
-/// TCK-rcvp: an installed v3 block is replaced by v4 in place (the agent
-/// identity sentence joins); the bytes around it survive exactly.
+/// TCK-rcvp: an installed v3 block (no agent identity sentence) is replaced
+/// by the current one in place; the bytes around it survive exactly.
 #[test]
-fn v3_block_is_replaced_by_v4_in_place() {
-    let (block, _) = apply_block("").unwrap();
-    let v3 = block.replace("(v4)", "(v3)").replace(
+fn v3_block_is_replaced_by_the_current_block_in_place() {
+    let v3 = V4_BLOCK.replace("(v4)", "(v3)").replace(
         "Your writes are recorded as `agent:<name> for <your human>`: set\n\
          `TICKET_AGENT=<name>` if you are not detected or share a checkout.\n",
         "",
@@ -205,7 +236,9 @@ fn v3_block_is_replaced_by_v4_in_place() {
     let after = "\n## Mine\n";
     let (new, action) = apply_block(&format!("{before}{v3}{after}")).unwrap();
     assert_eq!(action, BlockAction::Replaced);
+    let (block, _) = apply_block("").unwrap();
     assert_eq!(new, format!("{before}{block}{after}"));
+    assert!(new.contains("TICKET_AGENT"));
 }
 
 /// TCK-rcvp: the skill gives each agent its own name through
@@ -217,8 +250,8 @@ fn skill_md_names_agents_through_ticket_agent() {
     assert!(!SKILL_MD.contains("set `TICKET_ACTOR`"));
 }
 
-/// TCK-5kha: an installed v2 block is replaced by the current one in place
-/// (the agreed-artifact sentence joins); the bytes around it survive exactly.
+/// TCK-5kha: an installed v2 block is replaced by the current one in
+/// place; the bytes around it survive exactly.
 #[test]
 fn v2_block_is_replaced_by_the_current_block_in_place() {
     let v2 = "\
@@ -240,7 +273,6 @@ Full help: `ticket --help` and every subcommand.
     let (block, _) = apply_block("").unwrap();
     assert_eq!(new, format!("{before}{block}{after}"));
     assert!(!new.contains("(v2)"));
-    assert!(new.contains("asset add <file> --caption"));
 }
 
 /// TCK-5kha: the skill teaches agreed artifacts, between asking the human

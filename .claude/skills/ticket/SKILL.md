@@ -32,6 +32,8 @@ ticket task <ID> update
 ticket task <ID> edit
 ticket task <ID> move
 ticket task <ID> claim
+ticket task <ID> heartbeat
+ticket task <ID> reclaim
 ticket task <ID> unclaim
 ticket task <ID> delete
 ticket task <ID> restore
@@ -77,6 +79,8 @@ ticket order
 ticket order get
 ticket order set
 ticket next
+ticket ready
+ticket changes
 ticket plan
 ticket plan set
 ticket plan ready
@@ -117,7 +121,8 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
 ## Data model in brief
 
 - **Statuses** (always lowercase): `idea` · `backlog` · `todo` · `doing` are
-  open; `done` · `canceled` are closed. New tickets start in `todo`.
+  open; `done` · `canceled` are closed. New tickets start in `backlog`;
+  `todo` means ready to implement, with a spec.
 - **Description** (`desc`) says what and why, for the human; **spec**
   (`spec`) holds the technical plan and your working notes.
 - **Themes** are a registry: `--theme <slug>` and `{"theme": …}` only accept
@@ -150,27 +155,50 @@ Exit codes:
 ## Workflow etiquette
 
 1. **Pick up work by claiming it.** `ticket next --claim` takes the first
-   unblocked, unassigned todo ticket for you — assignee + `doing` in one
-   atomic step (`--brief` prints its full briefing). If another agent
+   ready todo ticket for you — assignee + `doing` in one
+   atomic step (`--brief` prints its full briefing). Ready: no open ticket
+   blocks it or a parent of it, no open blocking question, no assignee. If another agent
    claims it first, it moves on to the next one; exit 1 only means every
    candidate was taken. Claim a specific ticket with
    `ticket task <ID> claim` (exit 1 = someone already holds it: pick
-   another, never take it over), and `ticket task <ID> unclaim` when you
-   stop without finishing (then `move todo`). Your identity is
+   another, never take it over unless its lease expired; a `warning: … open blockers` means other work
+   comes first: read it before you go on), and `ticket task <ID> unclaim` when you
+   stop without finishing (then `move todo`).
+   **Leases.** In unattended work, where you may be killed and nobody would
+   notice, claim with `--ttl` (`ticket next --claim --ttl 2h`): about twice
+   the time you go between two heartbeats, not the length of the whole task.
+   Then run `ticket task <ID> heartbeat` at every natural stop (a test run, a
+   commit); it costs nothing and touches no file. If it exits 1 with
+   `conflict`, someone else has the ticket now: stop, and do not push. Leave
+   `--ttl` out when your human is watching the session, or when you cannot
+   heartbeat: a claim without a lease is yours until you release it. The
+   project may set a default (`claim_ttl`): when `claim` prints a `lease:`
+   line, heartbeat. `next` and `ready` name leases that expired;
+   `ticket task <ID> reclaim` takes one over (exit 1 = it still runs, or
+   someone was faster). Read what the last holder left — branch, diff,
+   comments — before you go on. Never reclaim only because a ticket looks
+   idle: without an expired lease it is not yours to take. Your identity is
    the detected agent plus your human's git name (`agent:claude for Ada`).
    **Set `TICKET_AGENT` to a name of your own** (e.g. `TICKET_AGENT=auth`,
    recorded as `agent:auth for Ada`; lowercase letters, digits and `._-`)
    on every call when several agents share one checkout, or when you are
    not detected. `TICKET_ACTOR` overrides all of it and is used verbatim —
    leave it to humans. Plain `ticket next` only
-   names a ticket. `ticket list` shows the whole queue
+   names a ticket. `ticket ready` lists every ready ticket (`--explain`:
+   and why the others are not); `ticket list` shows the whole queue
    and `ticket search <query>` finds tickets by content. Read a ticket with
    `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
-   for handing it to a sub-agent.
-2. **Create → analyze → ask.** `ticket task new <title>`, put the what/why in
-   `desc set` and the plan in `spec set`, then batch your questions for the
-   human in one `ticket task <ID> question add` call (how to write them:
-   **Asking the human** below).
+   for handing it to a sub-agent. **If the ticket you picked up has no spec**
+   (`next`, `ready` and `plan` say so), write the spec first: that is the
+   first step of the work.
+2. **Create → analyze → ask → todo.** `ticket task new <title>` creates it in
+   `backlog`; put the what/why in `desc set` and the plan in `spec set`, then
+   batch your questions for the human in one `ticket task <ID> question add`
+   call (how to write them: **Asking the human** below). `move todo` once the
+   spec is written. Entering `todo` without one prints a warning: write the
+   spec, or `move backlog`. A create you may have to retry takes
+   `--key <any-unique-text>`: the same key again prints the first ticket
+   instead of creating a second one.
 3. **Never poll.** Questions are answered asynchronously by the human. Do
    not spin on `question list`; continue other work or end your turn.
 4. **Read answers with `question list`.** `ticket task <ID>` only counts the
@@ -191,23 +219,31 @@ Exit codes:
    each, then `ticket task <ID> comment close <cid>`.
 6. Keep status honest: claim (or `move doing`) when you start, `move done` only when
    the acceptance criteria hold, `move canceled` for work that will not
-   happen.
-7. **Board order is the priority order.** Each open column (idea, backlog,
+   happen. When a warning does not apply, or the reason is not obvious, say
+   why: `--reason "…"` (one line) on `move`, `update` or `claim`; repeating
+   `move` with the current status adds it afterwards.
+7. **Catch up with `ticket changes`.** It lists what happened to the tickets
+   since a point: `--since HEAD~5` (a commit), `--since 2026-11-24` (a UTC
+   date), or your own last mark (`ticket changes --mark` saves it; the list
+   alone never moves it). Use it when you come back to a project or after a
+   `git pull` and `ticket sync`; resuming one ticket is
+   `ticket task <ID> brief`.
+8. **Board order is the priority order.** Each open column (idea, backlog,
    todo, doing) is ordered top to bottom; `ticket list` prints it (the `#`
    column is the position in the column). To reprioritize, state the order
    you want in one call — `ticket order todo set` with IDs one per line on
    stdin (listed ones go first, the rest keep their order) — or
    `ticket task <ID> move <status> --top` for a single ticket.
-8. Description and spec changes go through `desc`/`spec set|append` — never
+9. Description and spec changes go through `desc`/`spec set|append` — never
    edit the mirror files by hand, and never use `task <ID> edit` (it needs a
    human's terminal).
-9. Splitting a feature: file each implementation ticket under it with
-   `ticket task new --parent <FEATURE-ID> <title>` (or
-   `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
-   `ticket list --parent <FEATURE-ID>` is the feature's queue. The parent's
-   status stays yours to move: act on the `note:`/`warning:` lines a child
-   move prints (they carry the exact `ticket task … move …` fix).
-10. Removing a ticket: `ticket task <ID> delete` is a soft delete that
+10. Splitting a feature: file each implementation ticket under it with
+    `ticket task new --parent <FEATURE-ID> <title>` (or
+    `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
+    `ticket list --parent <FEATURE-ID>` is the feature's queue. The parent's
+    status stays yours to move: act on the `note:`/`warning:` lines a child
+    move prints (they carry the exact `ticket task … move …` fix).
+11. Removing a ticket: `ticket task <ID> delete` is a soft delete that
     `restore` undoes. Never `--purge` — it destroys the ticket and its
     comments, questions and links for good; leave that to a human.
 
@@ -278,16 +314,15 @@ and large syncs stay slow (growing linearly with the ticket count).
 EOF
 ````
 
-**When to set `blocking`.** `blocking` is a marker only. Set
+**When to set `blocking`.** An open blocking question takes its ticket
+out of `ticket next` and `ticket ready` until the human decides. Set
 `blocking: true` only when you will not proceed on this point without
 an answer: an irreversible or costly choice (schema or public contract,
 deleting data, spending money), or a product call you have no basis to
 make. Then continue with other work, or end your turn; never poll.
 Otherwise leave it off, set `default`, proceed with the default, note
 in the spec that the answer may change it, and act on the answer when
-it comes. `blocking` is shown to the human (inbox, `question list`,
-`ticket task <ID>`) but does not stop `ticket next` handing out the
-ticket.
+it comes: a question without `blocking` never holds its ticket back.
 
 **When to set `multiple`.** Set `multiple: true` only when the options
 are not alternatives — the human may sensibly take several at once
@@ -349,7 +384,8 @@ a `blocks` link, and you may rewrite it whenever it stops matching
 reality. One plan per project.
 
 1. **Inspect** the queue: `ticket list --status todo` (and `ticket task
-   <ID>` where the scope is unclear).
+   <ID>` where the scope is unclear). `ticket plan` marks the tickets that
+   still need a spec (`no spec`).
 2. **Group** tickets that touch the same area (files, module, schema) into
    one stream, in the order they should land; tickets in different
    streams must be safe to build in parallel. Order streams with `after`
@@ -381,8 +417,8 @@ reality. One plan per project.
    `ticket next --stream <S> --claim` — claim the stream's current ticket,
    do it, `move done`, repeat. `next --stream` never skips ahead: when it
    prints `next: nothing — …` (exit 0, `data.id: null`) the stream is
-   done, waits on other streams, or its current ticket is blocked or held
-   by someone else. Stop then, and `ticket plan release <S>` when done.
+   done, waits on other streams, or its current ticket is blocked, waits
+   on a blocking question or is held by someone else. Stop then, and `ticket plan release <S>` when done.
 5. As streams finish, `ticket plan ready` shows the next wave. **Rewrite
    the plan** (`ticket plan set` again — claims of surviving stream names
    are kept) when tickets are added, split or turn out to overlap;
