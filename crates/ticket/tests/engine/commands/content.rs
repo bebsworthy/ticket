@@ -420,6 +420,8 @@ fn content_summary_format_is_pinned_by_the_spec_example() {
             spec,
             deleted_at: None,
             assignee: None,
+            claimed_at: None,
+            lease: None,
         }
     }
     let old = synthetic_ticket(doc(12), "4f2a000000000000", "77bd023100000000");
@@ -469,6 +471,8 @@ fn content_summary_with_comments_extends_the_frozen_line() {
             spec,
             deleted_at: None,
             assignee: None,
+            claimed_at: None,
+            lease: None,
         }
     }
     let old = synthetic_ticket(String::new(), "4f2a000000000000", "77bd023100000000");

@@ -914,6 +914,49 @@ fn claim_routes_answer_200_409_and_unclaim() {
     assert_eq!(code, 422);
 }
 
+/// TCK-6whs: the API twins of `claim --ttl`, `heartbeat` and `reclaim`.
+#[test]
+fn lease_routes_claim_renew_and_reclaim() {
+    let server = common::api::api_server_with_env("TCK", &[("TICKET_ACTOR", "server-agent")]);
+    let port = server.port;
+    let id = create(port, "Lease me")["ticket"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = |verb: &str| format!("/api/projects/TCK/tasks/{id}/{verb}");
+    let db = |sql: &str| {
+        let conn = rusqlite::Connection::open(server.root.join(".ticket/ticket.db")).unwrap();
+        conn.execute(sql, []).unwrap();
+    };
+    // The duration is judged before anything is written.
+    let bad = status(port, "POST", &path("claim"), Some(r#"{"ttl":"soon"}"#));
+    assert_eq!((bad.0, error_code(&bad.1)), (422, "invalid"), "{}", bad.1);
+    let claimed = ok(port, "POST", &path("claim"), Some(r#"{"ttl":"2h"}"#));
+    assert_eq!(claimed["ticket"]["lease"]["ttl"], json!(7200));
+    assert!(claimed["ticket"]["claimed_at"].is_string(), "{claimed}");
+    let beat = ok(port, "POST", &path("heartbeat"), None);
+    assert_eq!(beat["assignee"], "server-agent");
+    assert_eq!(beat["lease"]["ttl"], json!(7200), "its own length");
+    let beat = ok(port, "POST", &path("heartbeat"), Some(r#"{"ttl":"30m"}"#));
+    assert_eq!(beat["lease"]["ttl"], json!(1800));
+    // Running: 409, and it says until when.
+    let (code, body) = status(port, "POST", &path("reclaim"), None);
+    assert_eq!((code, error_code(&body)), (409, "conflict"), "{body}");
+    assert_eq!(body["error"]["details"]["lease"], beat["lease"]);
+    db("UPDATE tickets SET assignee = 'gone', lease_expires_at = '2020-01-01T00:00:00Z'");
+    let (code, body) = status(port, "POST", &path("claim"), None);
+    assert_eq!((code, error_code(&body)), (409, "conflict"), "{body}");
+    let taken = ok(port, "POST", &path("reclaim"), Some(r#"{"ttl":"1h"}"#));
+    assert_eq!(taken["ticket"]["assignee"], "server-agent");
+    assert_eq!(taken["ticket"]["lease"]["ttl"], json!(3600));
+    // Another holder's.
+    db("UPDATE tickets SET assignee = 'gone'");
+    let (code, body) = status(port, "POST", &path("heartbeat"), None);
+    assert_eq!((code, error_code(&body)), (409, "conflict"), "{body}");
+    let (code, _) = status(port, "POST", &path("heartbeat"), Some(r#"{"for":"1h"}"#));
+    assert_eq!(code, 422, "an unknown key");
+}
+
 /// TCK-ma7j: a POST without a status creates in backlog; a POST or PATCH
 /// into todo without a spec answers 200 with the CLI's warning object.
 #[test]

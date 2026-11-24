@@ -36,6 +36,10 @@ pub struct ProjectConfig {
     pub version: u32,
     /// When the project was initialized (canonical timestamp format).
     pub created_at: String,
+    /// The lease of an agent's claim that names none (TCK-6whs: `"4h"`);
+    /// absent = no lease. Written by hand, checked when a claim needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_ttl: Option<String>,
 }
 
 impl ProjectConfig {
@@ -54,6 +58,7 @@ impl ProjectConfig {
             task_dir: task_dir.to_string(),
             version: STORAGE_SCHEMA_VERSION,
             created_at: now_utc(),
+            claim_ttl: None,
         }
     }
 

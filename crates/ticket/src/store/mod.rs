@@ -13,6 +13,7 @@ mod assets;
 mod discussion;
 mod fts;
 mod keys;
+mod leases;
 mod links;
 mod mirror_lines;
 mod mirror_state;
@@ -59,6 +60,7 @@ pub use fts::{
     SOURCE_QUESTION, SOURCE_SPEC, SOURCE_TITLE,
 };
 pub(crate) use keys::validate_key;
+pub use leases::ExpiredLease;
 pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
 pub use mirror_lines::GeneratedLines;
 pub use mirror_state::{GenerationRecord, PriorGeneration};
@@ -79,8 +81,9 @@ pub(crate) use themes::{validate_color, validate_explicit_slug, validate_theme_n
 pub(crate) use tickets::deleted_mutation_error;
 pub use tickets::{
     format_ticket_id, invalid_status, is_lost_claim, reason_without_status, stale_revision_error,
-    AdoptTicket, BoardPosition, ContentTarget, ContentWrite, DeletedFilter, ListedTicket,
-    NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks, TicketOrder, TicketPatch,
+    AdoptTicket, BoardPosition, ClaimMode, ClaimRequest, ContentTarget, ContentWrite,
+    DeletedFilter, ListedTicket, NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks,
+    TicketOrder, TicketPatch,
 };
 
 /// How many times [`enable_wal`] retries the WAL switch while another
@@ -357,7 +360,7 @@ impl Store {
     pub fn get_ticket(&self, id: &str) -> Result<Option<Ticket>, TicketError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, num, title, status, theme, release, created_at, modified_at, \
-             closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, description, spec, \
+             closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, description, spec, \
              deleted_at, card_rank, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was \
              FROM tickets WHERE id = ?1",
@@ -552,6 +555,8 @@ fn map_ticket(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         spec_hash: row.get("spec_hash")?,
         revision: row.get("revision")?,
         assignee: row.get("assignee")?,
+        claimed_at: row.get("claimed_at")?,
+        lease: leases::from_row(row)?,
         description: row.get("description")?,
         spec: row.get("spec")?,
         deleted_at: row.get("deleted_at")?,

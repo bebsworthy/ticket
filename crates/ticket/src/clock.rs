@@ -21,10 +21,7 @@ pub const TS_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 /// format rather than calling this function; tests that only need the clock
 /// to *move* call [`advance_for_tests`] instead of sleeping.
 pub fn now_utc() -> String {
-    let offset = TEST_OFFSET_SECS.with(Cell::get);
-    (Utc::now() + chrono::TimeDelta::seconds(offset))
-        .format(TS_FORMAT)
-        .to_string()
+    after_now(0)
 }
 
 thread_local! {
@@ -40,6 +37,14 @@ thread_local! {
 #[doc(hidden)]
 pub fn advance_for_tests(secs: i64) {
     TEST_OFFSET_SECS.with(|offset| offset.set(offset.get().saturating_add(secs)));
+}
+
+/// [`now_utc`] plus `secs` seconds.
+pub fn after_now(secs: i64) -> String {
+    let offset = TEST_OFFSET_SECS.with(Cell::get);
+    (Utc::now() + chrono::TimeDelta::seconds(offset.saturating_add(secs)))
+        .format(TS_FORMAT)
+        .to_string()
 }
 
 /// `max(now, last + 1s)` in the canonical format — the strictly-monotonic

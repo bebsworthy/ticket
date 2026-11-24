@@ -106,8 +106,8 @@ pub enum Commands {
     ///
     /// Use `task new <title>` to create. `task <ID> <command>` operates on
     /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
-    /// (SPEC §6): update · edit · move <status> · claim · unclaim ·
-    /// delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
+    /// (SPEC §6): update · edit · move <status> · claim · heartbeat ·
+    /// reclaim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
     /// comment add|list|close|reopen|edit|remove ·
     /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
     /// link add|remove · links ·
@@ -178,8 +178,10 @@ pub enum Commands {
     /// column (board order; `ready` lists them all)
     ///
     /// Ready means: no open ticket blocks it or one of its ancestors, it
-    /// has no open blocking question, and nobody is assigned to it. Skipped
-    /// tickets are reported on stderr with the reasons. Exits 0
+    /// has no open blocking question, and nobody is assigned to it (an
+    /// expired lease is nobody). Skipped tickets are reported on stderr with
+    /// the reasons, and so are the tickets in doing whose lease expired: they
+    /// are not picked, `task <ID> reclaim` takes one. Exits 0
     /// with an empty result when no ticket in the column is ready or
     /// the column is empty. With --claim the pick is claimed for you
     /// (assignee + doing, atomically; needs TICKET_ACTOR or git
@@ -202,6 +204,9 @@ pub enum Commands {
         /// Claim the pick (as `task <ID> claim` does)
         #[arg(long)]
         claim: bool,
+        /// How long the claim holds without a heartbeat (30m, 4h, 2d)
+        #[arg(long, value_name = "DUR", requires = "claim")]
+        ttl: Option<String>,
         /// Pick the current ticket of this plan stream instead of a column
         #[arg(long, value_name = "S", conflicts_with = "status")]
         stream: Option<String>,
@@ -211,9 +216,11 @@ pub enum Commands {
     /// column, in board order
     ///
     /// Ready means: no open ticket blocks it or one of its ancestors, it
-    /// has no open blocking question, and nobody is assigned to it — the
-    /// rule of `next`, which hands out the first one. A blocker inside the
-    /// ancestor's own family does not count for its descendants. --explain
+    /// has no open blocking question, and nobody is assigned to it (an
+    /// expired lease is nobody) — the rule of `next`, which hands out the
+    /// first one. A blocker inside the ancestor's own family does not count
+    /// for its descendants. Tickets in doing whose lease expired are named
+    /// under the list. --explain
     /// also lists the rest of the column with the reasons (`--json` always
     /// has them). Exits 0 when nothing is ready.
     Ready {
@@ -544,8 +551,8 @@ pub enum TaskCommand {
 /// Operate on an existing ticket by ID (`ticket task <ID> …`)
 ///
 /// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
-/// update · edit · move <status> · claim · unclaim · delete [--purge] ·
-/// restore · desc [get|set|append] · spec [get|set|append] ·
+/// update · edit · move <status> · claim · heartbeat · reclaim · unclaim ·
+/// delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] ·
 /// comment add|list|close|reopen|edit|remove ·
 /// question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template ·
 /// link add|remove · links ·
@@ -638,11 +645,41 @@ pub enum TaskIdCommand {
     /// You are TICKET_ACTOR, else git config user.name (one is required).
     /// Only an unassigned ticket can be claimed — a ticket anyone holds,
     /// you included, exits 1 (conflict) naming the holder; a closed ticket
-    /// exits 1.
+    /// exits 1. With --ttl the claim is a lease: past it, unless you
+    /// heartbeat, anyone can reclaim the ticket. Without it an agent's claim
+    /// takes claim_ttl of .ticket/config.toml, if set, and a human's never
+    /// expires. A lease ends when the ticket leaves doing. Leases are not in
+    /// git: other clones see the assignee only.
     Claim {
         /// Why: a note on the status change (one line)
         #[arg(long, value_name = "TEXT")]
         reason: Option<String>,
+        /// How long the claim holds without a heartbeat (30m, 4h, 2d)
+        #[arg(long, value_name = "DUR")]
+        ttl: Option<String>,
+    },
+    /// Renew the lease on your claim: it runs its full time from now
+    ///
+    /// Writes no file and changes nothing else of the ticket. Only the
+    /// holder can: someone else's ticket exits 1 (conflict). A lease that
+    /// expired is renewed too, unless somebody reclaimed the ticket. A claim
+    /// without a lease gets one with --ttl, and exits 1 without.
+    Heartbeat {
+        /// Run this long from now on (default: as long as it did)
+        #[arg(long, value_name = "DUR")]
+        ttl: Option<String>,
+    },
+    /// Take over a ticket whose lease expired: assign it to you
+    ///
+    /// One of several reclaimers wins. A lease that still runs, a claim
+    /// without one and an unassigned ticket exit 1 (conflict). Look at what
+    /// the last holder left before you go on. An agent's new lease runs
+    /// --ttl, else claim_ttl, else as long as the old one; a human's claim
+    /// has none without --ttl.
+    Reclaim {
+        /// How long the claim holds without a heartbeat (30m, 4h, 2d)
+        #[arg(long, value_name = "DUR")]
+        ttl: Option<String>,
     },
     /// Release your claim (clears the assignee; the status is unchanged)
     ///

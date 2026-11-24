@@ -139,8 +139,16 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             status,
             brief,
             claim,
+            ttl,
             stream,
-        } => ticket::task::order::cmd_next(status, stream.as_deref(), *brief, *claim, ctx),
+        } => ticket::task::order::cmd_next(
+            status,
+            stream.as_deref(),
+            *brief,
+            *claim,
+            ttl.as_deref(),
+            ctx,
+        ),
         Commands::Ready { status, explain } => {
             ticket::task::order::cmd_ready(status, *explain, ctx)
         }
@@ -245,8 +253,14 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
                     ticket::task::cmd_delete(&target.id, *purge, *yes_purge, ctx)
                 }
                 Some(TaskIdCommand::Restore) => ticket::task::cmd_restore(&target.id, ctx),
-                Some(TaskIdCommand::Claim { reason }) => {
-                    ticket::task::cmd_claim(&target.id, reason.as_deref(), ctx)
+                Some(TaskIdCommand::Claim { reason, ttl }) => {
+                    ticket::task::cmd_claim(&target.id, reason.as_deref(), ttl.as_deref(), ctx)
+                }
+                Some(TaskIdCommand::Heartbeat { ttl }) => {
+                    ticket::task::cmd_heartbeat(&target.id, ttl.as_deref(), ctx)
+                }
+                Some(TaskIdCommand::Reclaim { ttl }) => {
+                    ticket::task::cmd_reclaim(&target.id, ttl.as_deref(), ctx)
                 }
                 Some(TaskIdCommand::Unclaim) => ticket::task::cmd_unclaim(&target.id, ctx),
                 // Link commands (TCK-0007, SPEC §4.4).

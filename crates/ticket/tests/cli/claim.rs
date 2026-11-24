@@ -14,7 +14,9 @@
 //! - `expect_revision` on `update`: stale → exit 1 `conflict`;
 //! - the mirror: `assignee:` written (omitted when null), actor-suffixed
 //!   `history.log` tokens, a hand edit imports, adoption keeps both;
-//! - comment / question events carry `by`.
+//! - comment / question events carry `by`;
+//! - leases (TCK-6whs): `claim --ttl`, `claim_ttl`, heartbeat, reclaim (its
+//!   race too), and how `next` / `ready` show an expired one.
 //!
 //! Hermetic (TCK-46ek): every spawn (ticket and git) runs through a
 //! `common::World` — an empty env plus the world's HOME, registry and
@@ -775,4 +777,303 @@ fn a_linked_worktree_suffixes_the_git_name_with_its_directory() {
     // The main checkout is the plain name.
     let main = world.new_ticket(None, "From main");
     assert_eq!(last_actor(&world.show(&main)), "Repo User");
+}
+
+// --- leases (TCK-6whs) ----------------------------------------------------------------
+
+/// Let every lease of the project run out: spawned binaries read the wall
+/// clock, so the stored end moves, not the clock.
+fn expire_leases(world: &World) {
+    rusqlite::Connection::open(world.root.join(".ticket/ticket.db"))
+        .unwrap()
+        .execute(
+            "UPDATE tickets SET lease_expires_at = '2020-01-01T00:00:00Z' \
+             WHERE lease_expires_at IS NOT NULL",
+            (),
+        )
+        .unwrap();
+}
+
+/// Every file under the mirror: path, bytes, mtime.
+fn mirror_files(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let mtime = entry.metadata().unwrap().modified().unwrap();
+                files.push((path.clone(), std::fs::read(&path).unwrap(), mtime));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn a_leased_claim_is_renewed_and_reclaimed_through_the_cli() {
+    let world = World::new();
+    let id = world.new_ticket(None, "Work");
+    let claimed = world.json(
+        Some("alice"),
+        &["task", &id, "claim", "--ttl", "2h"],
+        None,
+        0,
+    );
+    let ticket = &claimed["data"]["ticket"];
+    assert_eq!(ticket["lease"]["ttl"], 7200, "{claimed}");
+    let until = ticket["lease"]["expires_at"].as_str().unwrap().to_string();
+    let changed = claimed["data"]["changed"].to_string();
+    assert!(changed.contains(&format!("lease: (none) -> {until}")));
+    assert!(ticket["claimed_at"].is_string());
+    let row = world.json(None, &["list"], None, 0)["data"]["rows"][0].clone();
+    assert_eq!(row["lease"], ticket["lease"], "{row}");
+
+    // A heartbeat writes nothing but the lease, and prints one line.
+    let files = mirror_files(&world.root.join("docs/tasks"));
+    let before = world.show(&id);
+    let args = ["task", &id, "heartbeat", "--ttl", "3h"];
+    let beat = world.json(Some("alice"), &args, None, 0);
+    assert_eq!(beat["data"]["lease"]["ttl"], 10_800, "{beat}");
+    assert_eq!(beat["data"]["assignee"], "alice");
+    let out = world.run(Some("alice"), &["task", &id, "heartbeat"], None, 0);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.starts_with(&format!("heartbeat · {id} · lease until ")));
+    let after = world.show(&id);
+    assert_eq!(after["lease"]["ttl"], 10_800, "its length stays");
+    for key in ["modified_at", "revision", "claimed_at", "status_history"] {
+        assert_eq!(after[key], before[key], "{key}");
+    }
+    assert_eq!(mirror_files(&world.root.join("docs/tasks")), files);
+    assert!(
+        !files
+            .iter()
+            .any(|(_, bytes, _)| String::from_utf8_lossy(bytes).contains(&until)),
+        "a lease is not in the mirror"
+    );
+
+    // Held: neither claimed nor reclaimed, and the loser can tell.
+    let lost = |verb: &str, says: &str| {
+        let err = world.json(Some("bob"), &["task", &id, verb], None, 1);
+        assert_eq!(error_code(&err), "conflict", "{err}");
+        assert_eq!(err["error"]["details"]["claim"], "lost", "{err}");
+        assert_eq!(err["error"]["details"]["assignee"], "alice", "{err}");
+        let message = err["error"]["message"].as_str().unwrap();
+        assert!(message.contains(says), "{message}");
+    };
+    lost("claim", "already claimed by alice");
+    lost("reclaim", "whose lease runs until");
+    lost("heartbeat", "alice");
+
+    expire_leases(&world);
+    let shown = world.run(None, &["task", &id], None, 0);
+    assert!(String::from_utf8_lossy(&shown.stdout).contains(" · lease expired 2020-01-01 00:00"));
+    lost("claim", &format!("`ticket task {id} reclaim`"));
+    let taken = world.json(Some("bob"), &["task", &id, "reclaim"], None, 0);
+    assert_eq!(taken["data"]["ticket"]["assignee"], "bob", "{taken}");
+    assert_eq!(taken["data"]["ticket"]["lease"], Value::Null, "{taken}");
+    assert!(
+        taken.to_string().contains("taken over from alice"),
+        "{taken}"
+    );
+    let md = std::fs::read_to_string(world.dir(&id).join("ticket.md")).unwrap();
+    assert!(md.contains("\nassignee: bob\n"), "{md}");
+    // The first holder finds out.
+    let err = world.json(Some("alice"), &["task", &id, "heartbeat"], None, 1);
+    assert_eq!(err["error"]["details"]["assignee"], "bob", "{err}");
+
+    // A lease ends with the ticket's time in doing.
+    let args = ["task", &id, "heartbeat", "--ttl", "1h"];
+    world.json(Some("bob"), &args, None, 0);
+    world.run(None, &["task", &id, "move", "todo"], None, 0);
+    assert_eq!(world.show(&id)["lease"], Value::Null);
+    for ttl in ["0m", "forever", "31d"] {
+        let args = ["task", &id, "claim", "--ttl", ttl];
+        let err = world.json(Some("bob"), &args, None, 1);
+        assert_eq!(error_code(&err), "invalid", "{err}");
+    }
+}
+
+#[test]
+fn claim_ttl_leases_agents_claims_and_nobody_elses() {
+    let world = World::new();
+    let agent = Some("agent:auth for ada");
+    let lease = |actor: Option<&str>, args: &[&str]| {
+        let id = world.new_ticket(None, "Work");
+        let mut full = vec!["task", id.as_str(), "claim"];
+        full.extend_from_slice(args);
+        let out = world.json(actor, &full, None, 0);
+        out["data"]["ticket"]["lease"]["ttl"].clone()
+    };
+    // Off until configured.
+    assert_eq!(lease(agent, &[]), Value::Null);
+    let path = world.root.join(".ticket/config.toml");
+    let plain = std::fs::read_to_string(&path).unwrap();
+    let configure = |ttl: &str| {
+        std::fs::write(&path, format!("{plain}claim_ttl = \"{ttl}\"\n")).unwrap();
+    };
+    configure("4h");
+    assert_eq!(lease(agent, &[]), 14_400);
+    assert_eq!(lease(agent, &["--ttl", "30m"]), 1800, "its own length wins");
+    assert_eq!(
+        lease(Some("ada"), &[]),
+        Value::Null,
+        "a human's claim stays"
+    );
+    assert_eq!(lease(Some("ada"), &["--ttl", "1d"]), 86_400);
+    let id = world.new_ticket(None, "Next");
+    let out = world.json(agent, &["next", "--claim"], None, 0);
+    assert_eq!(out["data"]["view"]["ticket"]["id"], id.as_str(), "{out}");
+    assert_eq!(
+        out["data"]["view"]["ticket"]["lease"]["ttl"], 14_400,
+        "{out}"
+    );
+    let id = world.new_ticket(None, "Next");
+    let out = world.json(agent, &["next", "--claim", "--ttl", "5m"], None, 0);
+    assert_eq!(out["data"]["view"]["ticket"]["id"], id.as_str(), "{out}");
+    assert_eq!(out["data"]["view"]["ticket"]["lease"]["ttl"], 300, "{out}");
+    // Nonsense fails the claim that needs it, and writes nothing.
+    configure("a while");
+    let id = world.new_ticket(None, "Nonsense");
+    let err = world.json(agent, &["task", &id, "claim"], None, 1);
+    assert_eq!(error_code(&err), "invalid", "{err}");
+    let message = err["error"]["message"].as_str().unwrap();
+    assert!(message.contains("claim_ttl in .ticket/config.toml"));
+    assert_eq!(world.show(&id)["assignee"], Value::Null);
+    world.run(Some("ada"), &["task", &id, "claim"], None, 0);
+}
+
+#[test]
+fn eight_processes_racing_one_reclaim_have_exactly_one_winner() {
+    let world = World::new();
+    let id = world.new_ticket(None, "Contested");
+    world.run(
+        Some("gone"),
+        &["task", &id, "claim", "--ttl", "1h"],
+        None,
+        0,
+    );
+    expire_leases(&world);
+    let children: Vec<_> = (0..8)
+        .map(|n| {
+            let mut cmd = world.cmd(Some(&format!("agent-{n}")));
+            cmd.args(["--json", "task", &id, "reclaim", "--ttl", "1h"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            (n, cmd.spawn().expect("spawn"))
+        })
+        .collect();
+    let mut winners = Vec::new();
+    for (n, child) in children {
+        let out = child.wait_with_output().unwrap();
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        match out.status.code() {
+            Some(0) => winners.push(format!("agent-{n}")),
+            Some(1) => {
+                assert_eq!(error_code(&json), "conflict", "{json}");
+                assert_eq!(json["error"]["details"]["claim"], "lost", "{json}");
+            }
+            other => panic!("unexpected exit {other:?}: {json}"),
+        }
+    }
+    assert_eq!(winners.len(), 1, "exactly one winner: {winners:?}");
+    assert_eq!(world.show(&id)["assignee"], winners[0].as_str());
+}
+
+/// An expired lease is named where an agent looks for work, and taken over
+/// only by asking for work in doing or in its stream.
+#[test]
+fn next_and_ready_name_an_expired_lease_and_doing_hands_it_out() {
+    let world = World::new();
+    let stale = world.new_ticket(None, "Stale");
+    let fresh = world.new_ticket(None, "Fresh");
+    let args = ["task", &stale, "claim", "--ttl", "1h"];
+    world.run(Some("alice"), &args, None, 0);
+    let next = |args: &[&str]| world.json(Some("bob"), args, None, 0);
+    for args in [&["next"][..], &["ready"], &["next", "--status", "doing"]] {
+        let out = next(args);
+        assert!(out["data"].get("expired_leases").is_none(), "{out}");
+    }
+    expire_leases(&world);
+    let expired = serde_json::json!([{
+        "id": stale, "assignee": "alice", "expires_at": "2020-01-01T00:00:00Z",
+    }]);
+    let out = next(&["next"]);
+    assert_eq!(out["data"]["view"]["ticket"]["id"], fresh.as_str(), "{out}");
+    assert_eq!(out["data"]["expired_leases"], expired, "{out}");
+    let out = next(&["ready"]);
+    assert_eq!(out["data"]["ready"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(out["data"]["expired_leases"], expired, "{out}");
+    let out = world.run(None, &["ready"], None, 0);
+    let says = format!("expired lease: {stale} — alice until 2020-01-01T00:00:00Z");
+    assert!(String::from_utf8_lossy(&out.stdout).contains(&says));
+    // The todo queue hands out fresh work only.
+    let out = next(&["next", "--claim"]);
+    assert_eq!(out["data"]["view"]["ticket"]["id"], fresh.as_str(), "{out}");
+    let out = next(&["next", "--claim"]);
+    assert_eq!(out["data"]["id"], Value::Null, "{out}");
+    assert_eq!(out["data"]["expired_leases"], expired, "{out}");
+    // Doing hands out the expired one, and not the one just claimed.
+    let out = next(&["next", "--status", "doing"]);
+    assert_eq!(out["data"]["view"]["ticket"]["id"], stale.as_str(), "{out}");
+    let out = next(&["next", "--status", "doing", "--claim"]);
+    assert_eq!(out["data"]["view"]["ticket"]["id"], stale.as_str(), "{out}");
+    assert_eq!(out["data"]["view"]["ticket"]["assignee"], "bob", "{out}");
+    assert!(out.to_string().contains("taken over from alice"), "{out}");
+}
+
+#[test]
+fn a_stream_hands_out_an_expired_lease() {
+    let world = World::new();
+    let id = world.new_ticket(None, "Current");
+    let plan = format!("## core\n- {id}\n");
+    world.run(None, &["plan", "set"], Some(&plan), 0);
+    let claim = ["next", "--stream", "core", "--claim"];
+    let leased = [&claim[..], &["--ttl", "1h"]].concat();
+    let out = world.json(Some("alice"), &leased, None, 0);
+    assert_eq!(out["data"]["view"]["ticket"]["lease"]["ttl"], 3600, "{out}");
+    let out = world.json(Some("bob"), &claim, None, 0);
+    assert_eq!(out["data"]["reason"], "assigned", "{out}");
+    expire_leases(&world);
+    let shown = world.json(None, &["plan"], None, 0);
+    let item = &shown["data"]["streams"][0]["tickets"][0];
+    assert_eq!(item["lease_expired"], true, "{shown}");
+    let out = world.json(Some("bob"), &claim, None, 0);
+    assert_eq!(out["data"]["view"]["ticket"]["assignee"], "bob", "{out}");
+}
+
+/// Another clone sees who holds a ticket and no lease: there it never
+/// expires, and cannot be reclaimed. A holder that arrives from another
+/// clone ends this one's lease.
+#[test]
+fn a_lease_stays_in_its_clone() {
+    let world = World::new();
+    let id = world.new_ticket(None, "Work");
+    let args = ["task", &id, "claim", "--ttl", "1h"];
+    world.run(Some("alice"), &args, None, 0);
+    expire_leases(&world);
+    let other = World::new();
+    let dir = world.dir(&id);
+    let target = other.root.join("docs/tasks").join(dir.file_name().unwrap());
+    common::copy_tree(&dir, &target);
+    other.run(None, &["sync"], None, 0);
+    let adopted = other.show(&id);
+    assert_eq!(adopted["assignee"], "alice");
+    assert_eq!(adopted["claimed_at"], adopted["status_changed_at"]);
+    assert_eq!(adopted["lease"], Value::Null);
+    let err = other.json(Some("bob"), &["task", &id, "reclaim"], None, 1);
+    let message = err["error"]["message"].as_str().unwrap();
+    assert!(message.contains("without a lease"), "{message}");
+
+    let md = dir.join("ticket.md");
+    let text = std::fs::read_to_string(&md).unwrap();
+    std::fs::write(&md, text.replace("assignee: alice", "assignee: zed")).unwrap();
+    world.run(None, &["sync"], None, 0);
+    let imported = world.show(&id);
+    assert_eq!(imported["assignee"], "zed");
+    assert_eq!(imported["lease"], Value::Null);
 }

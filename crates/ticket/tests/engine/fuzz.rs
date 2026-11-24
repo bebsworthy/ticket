@@ -411,6 +411,8 @@ fn gen_ticket(rng: &mut Rng, vocab: &[&str]) -> GenTicket {
         desc_hash: "0123456789abcdef".to_string(),
         spec_hash: "fedcba9876543210".to_string(),
         revision: "0123456789abcdef".to_string(),
+        claimed_at: None,
+        lease: None,
         description: gen_description(rng),
         spec: String::new(),
         deleted_at: rng.chance(5).then(|| gen_ts(rng)),
@@ -467,6 +469,8 @@ fn seed_ticket(index: u64) -> Vec<u8> {
         spec: String::new(),
         deleted_at: None,
         assignee: None,
+        claimed_at: None,
+        lease: None,
     };
     render_ticket_md(&ticket, &["TCK-0002".to_string()], &[]).into_bytes()
 }
@@ -867,6 +871,8 @@ fn ticket_md_round_trip_regressions() {
         spec: String::new(),
         deleted_at: None,
         assignee: None,
+        claimed_at: None,
+        lease: None,
     };
     for (title, assignee, description) in [
         ("? key \u{2028}", None, ""),

@@ -51,6 +51,10 @@ export interface Ticket {
   /** TCK-0137: who holds the ticket (set by `claim`), null when nobody.
    * Optional — absent on an older server. */
   assignee?: string | null;
+  /** TCK-6whs: since when it is held. */
+  claimed_at?: string;
+  /** TCK-6whs: the claim's time limit; `ttl` in seconds. */
+  lease?: { ttl: number; expires_at: string };
   description: string;
   spec: string;
   deleted_at: string | null;

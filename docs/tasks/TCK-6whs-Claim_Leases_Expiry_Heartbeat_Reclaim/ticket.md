@@ -3,9 +3,9 @@ id: TCK-6whs
 
 title: 'Claim leases — expiry, heartbeat, reclaim'
 
-status: backlog
-closed:
-status_changed: 2026-11-14T17:56:54Z
+status: done
+closed: 2026-11-24T11:15:31Z
+status_changed: 2026-11-24T11:15:31Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: [TCK-1znc, TCK-sc5p]
 
 parent:
 
-rank: 5210112
+rank:
 ---
 
 # Description

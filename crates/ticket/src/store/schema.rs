@@ -543,6 +543,18 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   ON discussion_events(ticket, at, n, eid) WHERE op = 'status.note';",
             post_fn: None,
         },
+        Migration {
+            // TCK-6whs: since when a ticket is held, and the claim's lease.
+            // Database-only. A ticket already held is held since it entered
+            // its status, the closest stamp there is; no lease exists
+            // before this level.
+            version: 25,
+            sql: "ALTER TABLE tickets ADD COLUMN claimed_at TEXT;\n\
+                  ALTER TABLE tickets ADD COLUMN lease_ttl INTEGER;\n\
+                  ALTER TABLE tickets ADD COLUMN lease_expires_at TEXT;\n\
+                  UPDATE tickets SET claimed_at = status_changed_at WHERE assignee IS NOT NULL;",
+            post_fn: None,
+        },
     ]
 }
 
@@ -1050,6 +1062,27 @@ mod tests {
                 .expect("add events");
             assert_eq!(without_add, 0, "v13 add events, n={n}");
         }
+        if n < 25 && seeded {
+            // Only levels from 16 on seed a holder (alice).
+            let claimed: Option<String> = conn
+                .query_row(
+                    "SELECT claimed_at FROM tickets WHERE id = ?1",
+                    params![open],
+                    |row| row.get(0),
+                )
+                .expect("claimed_at");
+            let held = (n >= 16).then_some(MODIFIED);
+            assert_eq!(claimed.as_deref(), held, "v25 claimed_at, n={n}");
+            let leases: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM tickets WHERE lease_ttl IS NOT NULL OR \
+                     lease_expires_at IS NOT NULL",
+                    (),
+                    |row| row.get(0),
+                )
+                .expect("leases");
+            assert_eq!(leases, 0, "v25 leases, n={n}");
+        }
         if n < 18 {
             let unowned: i64 = conn
                 .query_row(
@@ -1097,7 +1130,7 @@ mod tests {
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 24);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 25);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

@@ -12,7 +12,7 @@
 //!   parent blocked by its own children must not stop the children;
 //! - it has an open `blocking` question of its own (q-m2as7pr) — other
 //!   questions, and answered ones, do not count;
-//! - it has an assignee.
+//! - it has an assignee, unless the claim's lease expired (TCK-6whs).
 //!
 //! The rows are set-based SQL, so a list filter can reuse them as
 //! `id NOT IN (SELECT ticket FROM (<NOT_READY_SQL>))` beside `open_only`.
@@ -20,9 +20,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use rusqlite::{params, Connection};
+use rusqlite::{named_params, Connection};
 use serde_json::{json, Value};
 
+use crate::clock::now_utc;
 use crate::error::TicketError;
 
 use super::Store;
@@ -30,11 +31,12 @@ use super::Store;
 /// `(ticket, kind, ref, via)`: one row per reason an open, live ticket is
 /// not ready. `kind` is `blocked` (`ref` the blocker, `via` the blocked
 /// ancestor or NULL), `question` (`ref` the question) or `assigned` (`ref`
-/// the holder). An inherited blocker may repeat a direct one; [`reasons`]
+/// the holder, `via` the end of its lease or NULL). `:now` is the moment a
+/// lease is judged at. An inherited blocker may repeat a direct one; [`reasons`]
 /// keeps one.
 pub(super) const NOT_READY_SQL: &str = "\
     WITH RECURSIVE \
-    open_tickets(id, assignee) AS (SELECT id, assignee FROM tickets \
+    open_tickets(id, assignee, until) AS (SELECT id, assignee, lease_expires_at FROM tickets \
      WHERE deleted_at IS NULL AND status IN ('idea','backlog','todo','doing')), \
     open_blocks(blocked, blocker) AS (SELECT b.blocked, b.blocker FROM blocks b \
      JOIN open_tickets t ON t.id = b.blocker), \
@@ -54,7 +56,8 @@ pub(super) const NOT_READY_SQL: &str = "\
      SELECT ticket, 'question', id, NULL FROM questions \
       WHERE status = 'open' AND blocking = 1 \
      UNION ALL \
-     SELECT id, 'assigned', assignee, NULL FROM open_tickets WHERE assignee IS NOT NULL) \
+     SELECT id, 'assigned', assignee, until FROM open_tickets \
+      WHERE assignee IS NOT NULL AND (until IS NULL OR until > :now)) \
     SELECT r.ticket, r.kind, r.ref, r.via FROM reasons r \
      JOIN open_tickets t ON t.id = r.ticket";
 
@@ -69,8 +72,11 @@ pub enum NotReady {
     },
     /// An open blocking question.
     Question { question: String },
-    /// Someone holds it.
-    Assigned { assignee: String },
+    /// Someone holds it, until `expires_at` when under a lease.
+    Assigned {
+        assignee: String,
+        expires_at: Option<String>,
+    },
 }
 
 impl NotReady {
@@ -83,9 +89,14 @@ impl NotReady {
             NotReady::Question { question } => {
                 json!({ "kind": "question", "question": question })
             }
-            NotReady::Assigned { assignee } => {
-                json!({ "kind": "assigned", "assignee": assignee })
-            }
+            NotReady::Assigned {
+                assignee,
+                expires_at: None,
+            } => json!({ "kind": "assigned", "assignee": assignee }),
+            NotReady::Assigned {
+                assignee,
+                expires_at: Some(until),
+            } => json!({ "kind": "assigned", "assignee": assignee, "expires_at": until }),
         }
     }
 }
@@ -124,7 +135,21 @@ impl NotReadyReasons {
 
     pub fn assignee(&self) -> Option<&str> {
         self.0.iter().find_map(|reason| match reason {
-            NotReady::Assigned { assignee } => Some(assignee.as_str()),
+            NotReady::Assigned { assignee, .. } => Some(assignee.as_str()),
+            _ => None,
+        })
+    }
+
+    /// `assigned to X`, `assigned to X (lease until <stamp>)`.
+    pub fn assigned_phrase(&self) -> Option<String> {
+        self.0.iter().find_map(|reason| match reason {
+            NotReady::Assigned {
+                assignee,
+                expires_at,
+            } => Some(match expires_at {
+                Some(until) => format!("assigned to {assignee} (lease until {until})"),
+                None => format!("assigned to {assignee}"),
+            }),
             _ => None,
         })
     }
@@ -184,8 +209,7 @@ impl fmt::Display for NotReadyReasons {
         let phrases: Vec<String> = [
             self.blocked_phrase(),
             self.question_phrase(),
-            self.assignee()
-                .map(|holder| format!("assigned to {holder}")),
+            self.assigned_phrase(),
         ]
         .into_iter()
         .flatten()
@@ -218,11 +242,11 @@ fn reasons(
 ) -> Result<HashMap<String, NotReadyReasons>, TicketError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT ticket, kind, ref, via FROM ({NOT_READY_SQL}) \
-         WHERE ?1 IS NULL OR ticket = ?1 \
+         WHERE :id IS NULL OR ticket = :id \
          ORDER BY ticket, CASE kind WHEN 'blocked' THEN 0 WHEN 'question' THEN 1 ELSE 2 END, \
          via IS NOT NULL, ref, via"
     ))?;
-    let mut rows = stmt.query(params![id])?;
+    let mut rows = stmt.query(named_params! { ":id": id, ":now": now_utc() })?;
     let mut all: HashMap<String, NotReadyReasons> = HashMap::new();
     while let Some(row) = rows.next()? {
         let ticket: String = row.get("ticket")?;
@@ -237,7 +261,10 @@ fn reasons(
                 via: row.get("via")?,
             }),
             "question" => entry.0.push(NotReady::Question { question: value }),
-            _ => entry.0.push(NotReady::Assigned { assignee: value }),
+            _ => entry.0.push(NotReady::Assigned {
+                assignee: value,
+                expires_at: row.get("via")?,
+            }),
         }
     }
     Ok(all)

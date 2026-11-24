@@ -107,6 +107,8 @@ fn resolved_ticket(conn: &Connection, id: &str) -> ticket::model::Ticket {
                 spec: row.get(13)?,
                 deleted_at: row.get(14)?,
                 assignee: None,
+                claimed_at: None,
+                lease: None,
             })
         },
     )

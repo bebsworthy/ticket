@@ -40,7 +40,10 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::server::events;
-use crate::store::{NotReadyReasons, PlanStreamRow, PlanStreamSpec, TicketFilter, TicketOrder};
+use crate::store::{
+    ClaimMode, ClaimRequest, NotReadyReasons, PlanStreamRow, PlanStreamSpec, TicketFilter,
+    TicketOrder,
+};
 
 // --- parsing -------------------------------------------------------------------
 
@@ -254,6 +257,8 @@ pub struct PlanTicket {
     pub status: String,
     pub deleted: bool,
     pub assignee: Option<String>,
+    /// The holder's lease ran out (TCK-6whs), so it is not a reason.
+    pub lease_expired: bool,
     /// Why it cannot start (empty for a closed ticket), by the store's one
     /// readiness rule (TCK-sc5p).
     pub reasons: NotReadyReasons,
@@ -312,6 +317,7 @@ impl StreamView {
                 "closed": t.closed(),
                 "deleted": t.deleted,
                 "assignee": t.assignee,
+                "lease_expired": t.lease_expired,
                 "blocked_by": t.reasons.blockers(),
                 "blocking_questions": t.reasons.questions(),
                 "no_spec": t.no_spec,
@@ -437,7 +443,7 @@ impl PlanView {
     }
 }
 
-/// `- <ID> · <status>[ · current][ · assignee: X][ · blocked by A, B]
+/// `- <ID> · <status>[ · current][ · assignee: X[ (lease expired)]][ · blocked by A, B]
 /// [ · waiting on blocking question Q][ · no spec] · <title>`
 /// (a soft-deleted ticket: `- ~~<ID>~~ · deleted · <title>`).
 fn item_line(ticket: &PlanTicket, current: bool) -> String {
@@ -450,6 +456,9 @@ fn item_line(ticket: &PlanTicket, current: bool) -> String {
     }
     if let Some(holder) = &ticket.assignee {
         line.push_str(&format!(" · assignee: {holder}"));
+        if ticket.lease_expired {
+            line.push_str(" (lease expired)");
+        }
     }
     for phrase in [
         ticket.reasons.blocked_phrase(),
@@ -554,6 +563,7 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
                 status: ticket.status.clone(),
                 deleted: ticket.deleted_at.is_some(),
                 assignee: ticket.assignee.clone(),
+                lease_expired: ticket.lease.as_ref().is_some_and(|lease| lease.expired()),
                 no_spec: ticket.todo_without_spec(),
                 reasons: not_ready.remove(id).unwrap_or_default(),
                 facets: PlanFacets::of(&ticket, &parents),
@@ -1116,8 +1126,9 @@ pub fn next_stream_with(
     stream: &str,
     brief: bool,
     claim: bool,
+    ttl: Option<i64>,
 ) -> Result<Output, TicketError> {
-    let out = next_stream_pick(resolved, stream, brief, claim)?;
+    let out = next_stream_pick(resolved, stream, brief, claim, ttl)?;
     Ok(crate::task::order::Clarify::scan(resolved)?.attach(out))
 }
 
@@ -1127,6 +1138,7 @@ fn next_stream_pick(
     stream: &str,
     brief: bool,
     claim: bool,
+    ttl: Option<i64>,
 ) -> Result<Output, TicketError> {
     let actor = if claim {
         Some(crate::actor::require(resolved)?)
@@ -1185,11 +1197,14 @@ fn next_stream_pick(
             }),
         ));
     }
-    if let Some(holder) = &current.assignee {
-        if actor.as_deref() != Some(holder.as_str()) {
+    if let (Some(holder), Some(phrase)) = (
+        current.reasons.assignee(),
+        current.reasons.assigned_phrase(),
+    ) {
+        if actor.as_deref() != Some(holder) {
             return Ok(nothing(
                 format!(
-                    "next: nothing — {} (current in stream {stream}) is assigned to {holder}",
+                    "next: nothing — {} (current in stream {stream}) is {phrase}",
                     current.id
                 ),
                 json!({ "reason": "assigned", "current": current.id, "assignee": holder }),
@@ -1200,7 +1215,11 @@ fn next_stream_pick(
     let advice = crate::task::picked_advice(&id, current.no_spec);
     let state = found.state.as_str();
     if let (true, Some(actor)) = (claim, actor.as_deref()) {
-        let claimed = crate::task::claim_as(resolved, &id, actor, None, true)?;
+        let request = ClaimRequest {
+            ttl: crate::lease::claim_ttl(resolved, actor, ttl)?,
+            ..ClaimRequest::new(actor, ClaimMode::Ready)
+        };
+        let claimed = crate::task::claim_as(resolved, &id, &request)?;
         let out = view_of_ticket(resolved, &id, brief)?;
         let data = json!({
             "id": id,

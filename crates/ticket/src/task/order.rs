@@ -27,7 +27,9 @@ use crate::model::TicketStatus;
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::server::events;
-use crate::store::{ListedTicket, NotReadyReasons, TicketFilter, TicketOrder};
+use crate::store::{
+    ClaimMode, ClaimRequest, ExpiredLease, ListedTicket, NotReadyReasons, TicketFilter, TicketOrder,
+};
 
 use super::{list_row_json, list_with, picked_advice, read_stdin, show_with, ListQuery};
 
@@ -258,17 +260,19 @@ pub fn cmd_next(
     stream: Option<&str>,
     brief: bool,
     claim: bool,
+    ttl: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
+    let ttl = crate::lease::asked_ttl(ttl)?;
     if let Some(stream) = stream {
         // TCK-0138: the current ticket of a plan stream.
         let mut resolved = resolve(ctx)?;
-        return crate::plan::next_stream_with(&mut resolved, stream, brief, claim);
+        return crate::plan::next_stream_with(&mut resolved, stream, brief, claim, ttl);
     }
     let status = open_status(status)?;
     let mut resolved = resolve(ctx)?;
     if claim {
-        next_claim_with(&mut resolved, status, brief)
+        next_claim_with(&mut resolved, status, brief, ttl)
     } else {
         next_with(&mut resolved, status, brief)
     }
@@ -305,10 +309,11 @@ pub fn next_with(
             .with_notes(seen.notes)
             .with_advice(picked_advice(&id, entry.row.ticket.todo_without_spec()));
         next.raw = out.raw;
-        return Ok(clarify.attach(next));
+        return Ok(clarify.attach(Expired::scan(resolved, status)?.attach(next)));
     }
     let clarify = Clarify::scan(resolved)?;
-    Ok(clarify.attach(column.nothing(seen)))
+    let expired = Expired::scan(resolved, status)?;
+    Ok(clarify.attach(expired.attach(column.nothing(seen))))
 }
 
 /// `ticket next --claim` (TCK-0137): [`next_with`]'s pick, claimed for the
@@ -317,12 +322,18 @@ pub fn next_with(
 /// fail (exit 1, a Conflict). Nothing eligible at all stays the ordinary
 /// exit-0 `data.id: null` answer. The output is the claimed ticket's view
 /// (or briefing) with `data.claimed: true` and the claim's `changed`.
+/// `ttl` is the claim's lease (TCK-6whs).
 pub fn next_claim_with(
     resolved: &mut ResolvedProject,
     status: TicketStatus,
     brief: bool,
+    ttl: Option<i64>,
 ) -> Result<Output, TicketError> {
     let actor = crate::actor::require(resolved)?;
+    let request = ClaimRequest {
+        ttl: crate::lease::claim_ttl(resolved, &actor, ttl)?,
+        ..ClaimRequest::new(&actor, ClaimMode::Ready)
+    };
     let column = scan(resolved, status)?;
     let mut seen = Seen::default();
     let mut lost = 0usize;
@@ -332,7 +343,7 @@ pub fn next_claim_with(
             seen.skip_not_ready(entry);
             continue;
         }
-        let claimed = match super::claim_as(resolved, &id, &actor, None, true) {
+        let claimed = match super::claim_as(resolved, &id, &request) {
             Ok(out) => out,
             Err(err) if crate::store::is_lost_claim(&err) => {
                 let holder = err
@@ -366,11 +377,13 @@ pub fn next_claim_with(
             .with_warnings(claimed.warnings)
             .with_advice(picked_advice(&id, entry.row.ticket.todo_without_spec()));
         next.raw = out.raw;
+        let next = Expired::scan(resolved, status)?.attach(next);
         return Ok(Clarify::scan(resolved)?.attach(next));
     }
     if lost == 0 {
         let clarify = Clarify::scan(resolved)?;
-        return Ok(clarify.attach(column.nothing(seen)));
+        let expired = Expired::scan(resolved, status)?;
+        return Ok(clarify.attach(expired.attach(column.nothing(seen))));
     }
     Err(TicketError::new(
         ErrorKind::Conflict,
@@ -434,6 +447,46 @@ impl Clarify {
                     .collect(),
             );
         }
+        out
+    }
+}
+
+/// The claims whose lease expired (TCK-6whs), beside the queue of another
+/// column: such a ticket stays in doing, where no default `next` or `ready`
+/// looks, and its work may be half done — so they name it and `reclaim`
+/// takes it, instead of handing it out like fresh work. The doing column's
+/// own queue holds them, so nothing is named there.
+struct Expired(Vec<ExpiredLease>);
+
+impl Expired {
+    fn scan(resolved: &ResolvedProject, status: TicketStatus) -> Result<Expired, TicketError> {
+        Ok(Expired(if status == TicketStatus::Doing {
+            Vec::new()
+        } else {
+            resolved.store.expired_leases()?
+        }))
+    }
+
+    fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.iter().map(|lease| {
+            format!(
+                "expired lease: {} — {} until {}; `ticket task {} reclaim` takes it over",
+                lease.id, lease.assignee, lease.expires_at, lease.id
+            )
+        })
+    }
+
+    /// `data.expired_leases`, the key only when there is one.
+    fn attach_data(&self, data: &mut serde_json::Value) {
+        if let (false, serde_json::Value::Object(map)) = (self.0.is_empty(), data) {
+            map.insert("expired_leases".into(), json!(self.0));
+        }
+    }
+
+    /// `out` with one note per lease after its own.
+    fn attach(self, mut out: Output) -> Output {
+        out.notes.extend(self.lines());
+        self.attach_data(&mut out.data);
         out
     }
 }
@@ -564,7 +617,8 @@ pub fn ready_with(
         .entries
         .into_iter()
         .partition(|entry| entry.reasons.is_empty());
-    let data = json!({
+    let expired = Expired::scan(resolved, status)?;
+    let mut data = json!({
         "status": status.as_str(),
         "ready": ready.iter().map(|entry| {
             let mut row = list_row_json(&entry.row);
@@ -603,6 +657,10 @@ pub fn ready_with(
         }
         out
     };
+    expired.attach_data(&mut data);
+    for line in expired.lines() {
+        out.push_str(&format!("\n\n{line}"));
+    }
     if explain && !deferred.is_empty() {
         out.push_str(&format!("\n\n# Deferred · {}\n", deferred.len()));
         for entry in &deferred {

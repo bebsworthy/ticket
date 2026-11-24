@@ -86,6 +86,8 @@ fn ticket_row(project: &TempDir, id: &str) -> Ticket {
                     spec: r.get(13)?,
                     deleted_at: r.get(14)?,
                     assignee: None,
+                    claimed_at: None,
+                    lease: None,
                 })
             },
         )

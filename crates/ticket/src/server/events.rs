@@ -649,7 +649,7 @@ struct HubInner {
     /// that already bounds every reconcile. (LOGGED deviation from the
     /// spec sketch; the shape — external change ⇒ synthetic event — is
     /// unchanged.)
-    known_tickets: HashMap<String, (String, bool)>,
+    known_tickets: HashMap<String, SeenTicket>,
     /// Last covered `comments`/`questions` rowid (insert-only tables, so
     /// rowid is a clean high-water mark).
     watermark_comment_rowid: i64,
@@ -1119,27 +1119,34 @@ impl EventHub {
             .filter(|id| !scanned.contains_key(*id))
             .cloned()
             .collect();
-        for (id, (revision, tombstoned)) in &scanned {
+        for (id, now) in &scanned {
+            let mut since = 0;
             let kind = match inner.known_tickets.get(id) {
                 // New row since the last pass.
                 None => "created",
-                Some((seen_revision, seen_tombstoned)) => {
-                    match (seen_tombstoned, tombstoned) {
+                Some(seen) => {
+                    match (seen.tombstoned, now.tombstoned) {
                         (false, true) => "deleted",
                         (true, false) => "restored",
+                        // TCK-6whs: a heartbeat keeps the revision, so an
+                        // older event of this very revision is not its twin.
+                        (_, _) if seen.revision == now.revision && seen.hold != now.hold => {
+                            since = floor.max(inner.synthetic_seq);
+                            "updated"
+                        }
                         // Same revision, same tombstone: comment/question
                         // ops bump only `modified_at` — the child sweep
                         // (in-process) or rowid/fingerprint sweep
                         // (external) owns the announcement; a task event
                         // here would be noise.
-                        (_, _) if seen_revision == revision => continue,
+                        (_, _) if seen.revision == now.revision => continue,
                         _ => "updated",
                     }
                 }
             };
             candidates.push(Candidate {
-                change: Change::task_synthetic(id.clone(), revision.clone(), kind),
-                since: 0,
+                change: Change::task_synthetic(id.clone(), now.revision.clone(), kind),
+                since,
             });
         }
         for id in gone {
@@ -1428,21 +1435,34 @@ fn max_rowid(conn: &Connection, table: &str) -> Option<i64> {
     conn.query_row(&sql, (), |row| row.get::<_, i64>(0)).ok()
 }
 
-/// The full ticket world for the reconcile diff: id → (revision,
-/// tombstoned). Two narrow columns — no documents — so even a scan of
+/// What the reconcile diff compares of a ticket. `hold` is the claim's stamp
+/// and lease (TCK-6whs): a heartbeat moves nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SeenTicket {
+    revision: String,
+    tombstoned: bool,
+    hold: String,
+}
+
+/// The full ticket world for the reconcile diff. A few narrow columns — no documents — so even a scan of
 /// the whole table is cheap at this tool's scale, and it only runs when
 /// `data_version` says something changed.
-fn scan_tickets(conn: &Connection) -> HashMap<String, (String, bool)> {
+fn scan_tickets(conn: &Connection) -> HashMap<String, SeenTicket> {
     let mut world = HashMap::new();
     let Ok(mut stmt) = conn.prepare(
-        "SELECT id, revision, CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END FROM tickets",
+        "SELECT id, revision, CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, \
+         COALESCE(claimed_at, '') || ' ' || COALESCE(lease_expires_at, '') FROM tickets",
     ) else {
         return world;
     };
     let Ok(rows) = stmt.query_map((), |row| {
         Ok((
             row.get::<_, String>(0)?,
-            (row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0),
+            SeenTicket {
+                revision: row.get(1)?,
+                tombstoned: row.get::<_, i64>(2)? != 0,
+                hold: row.get(3)?,
+            },
         ))
     }) else {
         return world;
@@ -1455,7 +1475,8 @@ fn scan_tickets(conn: &Connection) -> HashMap<String, (String, bool)> {
 
 /// One phase-1 synthetic candidate: the change plus the ring-seq
 /// vintage of the world it was diffed against. Task and row-id twins
-/// ignore the vintage (their match is exact); per-ticket fingerprint
+/// ignore the vintage (their match is exact; a heartbeat's is not, so it
+/// carries one); per-ticket fingerprint
 /// synthetics dedupe only against twins YOUNGER than `since` — a twin
 /// at or below it belongs to a delta an earlier scan already consumed.
 struct Candidate {
@@ -2201,7 +2222,9 @@ fn ring_covers_change(
             event.change.ty == ChangeType::Task
                 && event.change.id == change.id
                 && (change.kind == "created"
-                    || (event.change.kind == change.kind && event.change.rev == change.rev))
+                    || (event.change.kind == change.kind
+                        && event.change.rev == change.rev
+                        && event.seq > since))
         }),
         ChangeType::Comment
         | ChangeType::Question

@@ -610,13 +610,24 @@ fn cli_and_api_produce_identical_worlds() {
     // append, comment reopen → edit → remove, a field update, link
     // remove, asset remove, theme add → delete, delete → restore, and
     // board order.
-    for verb in ["claim", "unclaim"] {
-        cli_expect(&cli.world, &cli.root, ["task", "TCK-0001", verb], None, 0);
+    // TCK-6whs: under a lease, renewed at another length.
+    for (verb, ttl) in [("claim", "2h"), ("heartbeat", "30m"), ("unclaim", "")] {
+        let args = ["task", "TCK-0001", verb, "--ttl", ttl];
+        let args = &args[..if ttl.is_empty() { 3 } else { 5 }];
+        cli_expect(&cli.world, &cli.root, args, None, 0);
+        let body = format!(r#"{{"ttl":"{ttl}"}}"#);
         expect_ok(
             port,
             "POST",
             &format!("/api/projects/TCK/tasks/TCK-0001/{verb}"),
-            None,
+            (!ttl.is_empty()).then_some(body.as_str()),
+        );
+        assert_worlds_equal(
+            &cli.root,
+            &api.root,
+            &api.root.join("docs/tasks"),
+            cli_fake,
+            api_fake,
         );
     }
     let appended = "Appended description line.\n";

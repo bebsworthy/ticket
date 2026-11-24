@@ -277,6 +277,17 @@ discover a new gotcha, add it here under its area.
 - States are computed on read (`plan::plan_view`); never store one.
 - Any code that re-keys ticket ids must re-key `plan_items.ticket_id` too.
 
+## Claim leases
+
+- `tickets.claimed_at`, `lease_ttl` and `lease_expires_at` are database-only
+  and outside the revision. Only `update_ticket_tx`, the claim core and
+  `store/leases.rs` write them; anything else that changes an assignee goes
+  through `update_ticket_tx`, so that the lease ends with its holder.
+- A heartbeat moves nothing a revision covers: code that detects changes by
+  revision (the SSE watcher) must compare the lease too.
+- A test ages a lease with `clock::advance_for_tests` in process, and with an
+  UPDATE of `lease_expires_at` for spawned binaries. It never sleeps.
+
 ## Server and SPA
 
 - Project-scoped API paths are written project-relative (`/api/tasks/…`)

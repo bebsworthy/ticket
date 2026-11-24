@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-6whs — Claims can expire.** `claim --ttl 4h` (also `next --claim` and
+  the API) puts a claim under a lease; `claim_ttl = "4h"` in
+  `.ticket/config.toml` does it for agents' claims, off by default. The holder
+  renews it with `ticket task <ID> heartbeat`; once it ran out anyone takes the
+  ticket over with `ticket task <ID> reclaim`, and one of several wins. Human
+  claims never expire unless asked to. `next` and `ready` name expired leases;
+  cards show since when, until when, and how long a lease has been over.
+  Leases are in the database only: a heartbeat touches no file, and other
+  clones see the assignee alone. Storage schema 25.
 - **TCK-s19b — Say why a status changed.** `--reason` on `task <ID> move`,
   `update` and `claim` (and `reason` on the API) leaves a one-line note on the
   change; on the current status it goes on the latest one. A warned change

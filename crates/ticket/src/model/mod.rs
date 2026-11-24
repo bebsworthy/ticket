@@ -117,6 +117,14 @@ pub struct Ticket {
     /// Mirrored (`assignee:`, omitted when `None`) and revision-covered
     /// only when `Some` (unassigned tickets keep their revisions).
     pub assignee: Option<String>,
+    /// Since when the assignee holds the ticket (TCK-6whs). Database-only,
+    /// like the lease: never mirrored, never revision-covered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claimed_at: Option<String>,
+    /// The time limit on the claim, if it has one (TCK-6whs). Only a ticket
+    /// in `doing` with an assignee has a lease.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease: Option<Lease>,
     pub description: String,
     pub spec: String,
     /// Soft-delete tombstone.
@@ -128,6 +136,21 @@ impl Ticket {
     /// not a readiness reason.
     pub fn todo_without_spec(&self) -> bool {
         self.status == TicketStatus::Todo.as_str() && self.spec.trim().is_empty()
+    }
+}
+
+/// The time limit on a claim (TCK-6whs, SPEC §4.1 "Leases").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Lease {
+    /// How long it runs, in seconds; what a heartbeat renews it by.
+    pub ttl: i64,
+    /// Canonical UTC timestamp: from then on the claim can be taken.
+    pub expires_at: String,
+}
+
+impl Lease {
+    pub fn expired(&self) -> bool {
+        self.expires_at <= crate::clock::now_utc()
     }
 }
 

@@ -44,6 +44,8 @@ fn base_ticket() -> Ticket {
         spec: String::new(),
         deleted_at: None,
         assignee: None,
+        claimed_at: None,
+        lease: None,
     }
 }
 
@@ -321,6 +323,8 @@ fn ten_thousand_distinct_tickets_yield_distinct_revisions() {
             spec: String::new(),
             deleted_at: None,
             assignee: None,
+            claimed_at: None,
+            lease: None,
         }
     }
 

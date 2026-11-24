@@ -111,7 +111,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -155,26 +155,28 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append] · spec [get|set|append] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
 Commands:
-  update    Merge a JSON patch from stdin into the ticket (fields: title, status, theme, release, position, assignee)
-  edit      Open the description in $EDITOR (humans; needs a TTY — scripts use `desc set`)
-  move      Set the status (convenience for `update {"status": …}`); the ticket lands at the bottom of the target column unless --top is given
-  delete    Soft-delete the ticket (hidden from list; `restore` recovers it)
-  restore   Restore a soft-deleted ticket (clears the tombstone)
-  claim     Claim the ticket: assign it to you and move it to doing, atomically
-  unclaim   Release your claim (clears the assignee; the status is unchanged)
-  desc      Description markdown (`get` is the default)
-  spec      Technical spec markdown (`get` is the default)
-  comment   Anchored comments on the description or spec (SPEC §4.2)
-  question  Agent↔human question loop (SPEC §4.3)
-  link      Links to other tickets (SPEC §4.4)
-  asset     Media files attached to the ticket (SPEC §4.6)
-  links     List all links of the ticket
-  brief     Print the paste-ready agent briefing: meta, description, spec, questions (open + answered), links, open comments, and the report-back footer as one markdown prompt (TCK-0064)
+  update     Merge a JSON patch from stdin into the ticket (fields: title, status, theme, release, position, assignee)
+  edit       Open the description in $EDITOR (humans; needs a TTY — scripts use `desc set`)
+  move       Set the status (convenience for `update {"status": …}`); the ticket lands at the bottom of the target column unless --top is given
+  delete     Soft-delete the ticket (hidden from list; `restore` recovers it)
+  restore    Restore a soft-deleted ticket (clears the tombstone)
+  claim      Claim the ticket: assign it to you and move it to doing, atomically
+  heartbeat  Renew the lease on your claim: it runs its full time from now
+  reclaim    Take over a ticket whose lease expired: assign it to you
+  unclaim    Release your claim (clears the assignee; the status is unchanged)
+  desc       Description markdown (`get` is the default)
+  spec       Technical spec markdown (`get` is the default)
+  comment    Anchored comments on the description or spec (SPEC §4.2)
+  question   Agent↔human question loop (SPEC §4.3)
+  link       Links to other tickets (SPEC §4.4)
+  asset      Media files attached to the ticket (SPEC §4.6)
+  links      List all links of the ticket
+  brief      Print the paste-ready agent briefing: meta, description, spec, questions (open + answered), links, open comments, and the report-back footer as one markdown prompt (TCK-0064)
 
 Arguments:
   <ID>
@@ -265,13 +267,60 @@ Options:
 ===== ticket task <ID> claim --help =====
 Claim the ticket: assign it to you and move it to doing, atomically
 
-You are TICKET_ACTOR, else git config user.name (one is required). Only an unassigned ticket can be claimed — a ticket anyone holds, you included, exits 1 (conflict) naming the holder; a closed ticket exits 1.
+You are TICKET_ACTOR, else git config user.name (one is required). Only an unassigned ticket can be claimed — a ticket anyone holds, you included, exits 1 (conflict) naming the holder; a closed ticket exits 1. With --ttl the claim is a lease: past it, unless you heartbeat, anyone can reclaim the ticket. Without it an agent's claim takes claim_ttl of .ticket/config.toml, if set, and a human's never expires. A lease ends when the ticket leaves doing. Leases are not in git: other clones see the assignee only.
 
 Usage: ticket task <ID> claim [OPTIONS]
 
 Options:
       --reason <TEXT>
           Why: a note on the status change (one line)
+
+      --ttl <DUR>
+          How long the claim holds without a heartbeat (30m, 4h, 2d)
+
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== ticket task <ID> heartbeat --help =====
+Renew the lease on your claim: it runs its full time from now
+
+Writes no file and changes nothing else of the ticket. Only the holder can: someone else's ticket exits 1 (conflict). A lease that expired is renewed too, unless somebody reclaimed the ticket. A claim without a lease gets one with --ttl, and exits 1 without.
+
+Usage: ticket task <ID> heartbeat [OPTIONS]
+
+Options:
+      --ttl <DUR>
+          Run this long from now on (default: as long as it did)
+
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== ticket task <ID> reclaim --help =====
+Take over a ticket whose lease expired: assign it to you
+
+One of several reclaimers wins. A lease that still runs, a claim without one and an unassigned ticket exit 1 (conflict). Look at what the last holder left before you go on. An agent's new lease runs --ttl, else claim_ttl, else as long as the old one; a human's claim has none without --ttl.
+
+Usage: ticket task <ID> reclaim [OPTIONS]
+
+Options:
+      --ttl <DUR>
+          How long the claim holds without a heartbeat (30m, 4h, 2d)
 
       --json
           Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
@@ -963,7 +1012,7 @@ Options:
 ===== ticket next --help =====
 Show the next ticket to work on: the first ready ticket of the todo column (board order; `ready` lists them all)
 
-Ready means: no open ticket blocks it or one of its ancestors, it has no open blocking question, and nobody is assigned to it. Skipped tickets are reported on stderr with the reasons. Exits 0 with an empty result when no ticket in the column is ready or the column is empty. With --claim the pick is claimed for you (assignee + doing, atomically; needs TICKET_ACTOR or git user.name): a ticket someone else claims first is skipped for the next ready one, and only when every one is lost does it exit 1.
+Ready means: no open ticket blocks it or one of its ancestors, it has no open blocking question, and nobody is assigned to it (an expired lease is nobody). Skipped tickets are reported on stderr with the reasons, and so are the tickets in doing whose lease expired: they are not picked, `task <ID> reclaim` takes one. Exits 0 with an empty result when no ticket in the column is ready or the column is empty. With --claim the pick is claimed for you (assignee + doing, atomically; needs TICKET_ACTOR or git user.name): a ticket someone else claims first is skipped for the next ready one, and only when every one is lost does it exit 1.
 
 With --stream S the pick is the current ticket of plan stream S (`ticket plan`): its first ticket that is not closed — never a later one. Exits 0 with an empty result and one explanatory line when the stream is done, waits on other streams, or its current ticket is blocked, waiting on a blocking question or assigned to someone else. With --claim a lost claim exits 1 (no other ticket is tried).
 
@@ -989,6 +1038,9 @@ Options:
       --claim
           Claim the pick (as `task <ID> claim` does)
 
+      --ttl <DUR>
+          How long the claim holds without a heartbeat (30m, 4h, 2d)
+
       --stream <S>
           Pick the current ticket of this plan stream instead of a column
 
@@ -1001,7 +1053,7 @@ Options:
 ===== ticket ready --help =====
 List the tickets that can start now: the ready tickets of the todo column, in board order
 
-Ready means: no open ticket blocks it or one of its ancestors, it has no open blocking question, and nobody is assigned to it — the rule of `next`, which hands out the first one. A blocker inside the ancestor's own family does not count for its descendants. --explain also lists the rest of the column with the reasons (`--json` always has them). Exits 0 when nothing is ready.
+Ready means: no open ticket blocks it or one of its ancestors, it has no open blocking question, and nobody is assigned to it (an expired lease is nobody) — the rule of `next`, which hands out the first one. A blocker inside the ancestor's own family does not count for its descendants. Tickets in doing whose lease expired are named under the list. --explain also lists the rest of the column with the reasons (`--json` always has them). Exits 0 when nothing is ready.
 
 Usage: ticket ready [OPTIONS]
 

@@ -1036,6 +1036,8 @@ mod tests {
             spec: String::new(),
             deleted_at: Some("2026-08-25T10:00:00Z".to_string()),
             assignee: None,
+            claimed_at: None,
+            lease: None,
         };
         let text = crate::mirror::render_ticket_md_with_parent(
             &ticket,

@@ -40,10 +40,11 @@
 /// update columns + the legacy-id backfill); `23` since TCK-218a
 /// (`ticket_keys`, the `task new --key` idempotency keys); `24` since
 /// TCK-s19b (the status-note index over `discussion_events`, whose v3 lines
-/// an older binary cannot read);
+/// an older binary cannot read); `25` since TCK-6whs (`tickets.claimed_at`,
+/// `lease_ttl`, `lease_expires_at` — the claim leases);
 /// migrations are append-only, so
 /// this only ever grows.
-pub const STORAGE_SCHEMA_VERSION: u32 = 24;
+pub const STORAGE_SCHEMA_VERSION: u32 = 25;
 
 /// Earlier generations kept per `(ticket, mirror file)` in
 /// `mirror_history` (TCK-0134): a file whose bytes equal one of them (and

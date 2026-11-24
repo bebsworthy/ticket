@@ -784,6 +784,8 @@ fn changed_lines_are_pinned() {
             spec: "## Plan".to_string(),
             deleted_at: None,
             assignee: None,
+            claimed_at: None,
+            lease: None,
         }
     }
     let mut old = base_ticket();
@@ -873,6 +875,8 @@ fn show_relation_titles_truncate_at_40_chars() {
         spec: String::new(),
         deleted_at: None,
         assignee: None,
+        claimed_at: None,
+        lease: None,
     };
     let counts = Default::default();
     let rendered = render::ticket_show(&ticket, &entries, &counts, &[], &[], &[]);
@@ -992,6 +996,8 @@ fn actor_ticket() -> Ticket {
         spec_hash: ticket::hashes::doc_hash(""),
         revision: "0123456789abcdef".to_string(),
         assignee: Some("agent-auth (wt-auth)".to_string()),
+        claimed_at: None,
+        lease: None,
         description: "Line one.\n".to_string(),
         spec: String::new(),
         deleted_at: None,
@@ -1027,6 +1033,30 @@ fn assigned_show_is_pinned() {
         &[]
     )
     .contains("assignee"));
+}
+
+/// TCK-6whs: a leased claim says until when, or since when it expired.
+#[test]
+fn a_leased_show_is_pinned() {
+    for (name, expires_at) in [
+        ("show-leased.md", "2999-08-24T14:00:00Z"),
+        ("show-lease-expired.md", "2026-08-24T14:00:00Z"),
+    ] {
+        let mut ticket = actor_ticket();
+        ticket.lease = Some(ticket::model::Lease {
+            ttl: 7200,
+            expires_at: expires_at.to_string(),
+        });
+        let rendered = render::ticket_show(
+            &ticket,
+            &Default::default(),
+            &Default::default(),
+            &[],
+            &[],
+            &[],
+        );
+        check_or_bless(name, &rendered);
+    }
 }
 
 /// TCK-s19b: the notes on the current status render one `reason:` line
@@ -1245,6 +1275,47 @@ fn ready_renders_are_pinned() {
         .update_ticket(&fx.id(1), &held)
         .expect("hold");
     check_or_bless("ready-none.md", &ready(true));
+}
+
+/// TCK-6whs: `ready` and the plan with a running lease (TCK-0001) and an
+/// expired one (TCK-0006).
+#[test]
+fn lease_renders_are_pinned() {
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
+    for n in [1, 6] {
+        let request = ticket::store::ClaimRequest {
+            ttl: Some(7200),
+            ..ticket::store::ClaimRequest::new(
+                "agent:auth for Ada",
+                ticket::store::ClaimMode::Unassigned,
+            )
+        };
+        resolved.store.claim(&fx.id(n), &request).expect("claim");
+    }
+    let conn = rusqlite::Connection::open(resolved.root.join(".ticket/ticket.db")).unwrap();
+    for (n, expires_at) in [(1, "2999-08-24T14:00:00Z"), (6, "2026-08-24T14:00:00Z")] {
+        conn.execute(
+            "UPDATE tickets SET lease_expires_at = ?2 WHERE id = ?1",
+            [fx.id(n).as_str(), expires_at],
+        )
+        .unwrap();
+    }
+    let ready = |status| {
+        ticket::task::order::ready_with(&resolved, status, true)
+            .expect("ready")
+            .markdown
+    };
+    let both = format!(
+        "{}\n{}",
+        ready(ticket::model::TicketStatus::Todo),
+        ready(ticket::model::TicketStatus::Doing)
+    );
+    check_or_bless("ready-leases.md", &both);
+    let plan = fx.ids.real("## core\n- TCK-0006\n- TCK-0001\n");
+    ticket::plan::plan_set_with(&resolved, &plan).expect("plan set");
+    let shown = ticket::plan::plan_show_with(&resolved).expect("plan");
+    check_or_bless("plan-leases.md", &shown.markdown);
 }
 
 // --- the root help / visible CLI tree (TCK-47ms) -------------------------------------------

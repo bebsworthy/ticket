@@ -90,7 +90,8 @@ Invariants:
   `parent` (one per ticket, cycles refused; `children` derived). The
   advisory parent-status rule lives in `task/parent.rs`.
 - **Readiness** — can this ticket start now: no open blocker (its own or
-  an ancestor's), no open `blocking` question, no assignee. One rule
+  an ancestor's), no open `blocking` question, no assignee (an expired
+  lease is none). One rule
   (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `plan`
   and `ready`; advisory, it never refuses a write (starting a blocked
   ticket warns: `open_blockers`). A todo ticket without
@@ -122,6 +123,11 @@ Invariants:
   An agent's write reads `agent:<name> for <that human>`: the name comes
   from `TICKET_AGENT` or a marker its harness sets; the server never looks.
   Recorded on status-history entries, discussion events and assignees.
+- **Leases** — an optional time limit on a claim (SPEC §4.1): three
+  `tickets` columns that are database-only and outside the revision, so a
+  heartbeat moves no file. `update_ticket_tx` (`store/tickets.rs`) ends one
+  with the holder or with doing; the claim core and `store/leases.rs` set
+  it; `store/readiness.rs` and `Lease::expired` judge it on read.
 - **Plan** — one per project, database only: named streams of tickets with
   `after` dependencies, for parallel implementers. Advisory: it never
   changes a ticket, link or rank. All states are computed on read
@@ -140,7 +146,7 @@ Rust, `crates/ticket/src/`:
 | `ids.rs` | ticket-id rules: suffix length, shapes, case, directory names |
 | `status_notes.rs` | reason notes on status changes: the text rule, and which history entry a note is shown on (worked out on read) |
 | `hashes.rs` | document hashes and the composite revision |
-| `actor.rs` | actor resolution and validation |
+| `actor.rs` · `lease.rs` | actor resolution and validation · how long a claim's lease runs (`--ttl`, `claim_ttl`) |
 | `eventlog.rs` | the event-log core both logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
 | `discussion.rs` · `asset_log.rs` | the comment/question log · the asset log: their ops and folds, pure |
 | `model/` | typed entities, the status-history fold |
@@ -159,7 +165,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/lock.rs` · `mirror/git.rs` | cross-process mirror lock · the one way to spawn git |
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
-| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `reader.rs` the read-only handle and the change probe of the cross-project routes |
+| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `reader.rs` the read-only handle and the change probe of the cross-project routes |
 | `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `inbox.rs` (`GET /api/questions`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
@@ -334,7 +340,8 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
   `help-tree.txt`, TCK-5akk), and so are the mirror file bytes
   (`golden/mirror/`, TCK-5akk).
 - **Concurrency:** WAL and last-write-wins by default. Preconditions:
-  `expect_revision` on writes; `claim` (one guarded UPDATE, strict);
+  `expect_revision` on writes; `claim` (one guarded UPDATE, strict),
+  `reclaim` (an expired lease, compare-and-set on its holder);
   stream claims in the plan. Mirror work is serialized across processes by
   the mirror lock (`mirror/lock.rs`, SPEC §10).
 - **Perf budgets:** `crates/ticket/tests/perf.rs` (10k-ticket fixture):

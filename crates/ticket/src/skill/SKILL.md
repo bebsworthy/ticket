@@ -32,6 +32,8 @@ ticket task <ID> update
 ticket task <ID> edit
 ticket task <ID> move
 ticket task <ID> claim
+ticket task <ID> heartbeat
+ticket task <ID> reclaim
 ticket task <ID> unclaim
 ticket task <ID> delete
 ticket task <ID> restore
@@ -158,9 +160,23 @@ Exit codes:
    claims it first, it moves on to the next one; exit 1 only means every
    candidate was taken. Claim a specific ticket with
    `ticket task <ID> claim` (exit 1 = someone already holds it: pick
-   another, never take it over; a `warning: … open blockers` means other work
+   another, never take it over unless its lease expired; a `warning: … open blockers` means other work
    comes first: read it before you go on), and `ticket task <ID> unclaim` when you
-   stop without finishing (then `move todo`). Your identity is
+   stop without finishing (then `move todo`).
+   **Leases.** In unattended work, where you may be killed and nobody would
+   notice, claim with `--ttl` (`ticket next --claim --ttl 2h`): about twice
+   the time you go between two heartbeats, not the length of the whole task.
+   Then run `ticket task <ID> heartbeat` at every natural stop (a test run, a
+   commit); it costs nothing and touches no file. If it exits 1 with
+   `conflict`, someone else has the ticket now: stop, and do not push. Leave
+   `--ttl` out when your human is watching the session, or when you cannot
+   heartbeat: a claim without a lease is yours until you release it. The
+   project may set a default (`claim_ttl`): when `claim` prints a `lease:`
+   line, heartbeat. `next` and `ready` name leases that expired;
+   `ticket task <ID> reclaim` takes one over (exit 1 = it still runs, or
+   someone was faster). Read what the last holder left — branch, diff,
+   comments — before you go on. Never reclaim only because a ticket looks
+   idle: without an expired lease it is not yours to take. Your identity is
    the detected agent plus your human's git name (`agent:claude for Ada`).
    **Set `TICKET_AGENT` to a name of your own** (e.g. `TICKET_AGENT=auth`,
    recorded as `agent:auth for Ada`; lowercase letters, digits and `._-`)

@@ -40,12 +40,17 @@
   // children are their keyboard/AT path (the TCK-0024 split).
   //
   // TCK-ma7j: a todo card without a spec says so (`no spec`).
+  //
+  // TCK-6whs: a doing card says since when its holder has it, until when a
+  // lease runs, and once that is over how long ago.
   import type { BadgeCounts, ParentCounts, Ticket } from "../api/types.ts";
   import { lacksSpec } from "../lib/advice.ts";
   import { childProgress, isMismatch } from "../lib/parents.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { absoluteStamp, compactAge } from "../lib/questions.ts";
   import { actorText } from "../lib/actor.ts";
+  import { holdOf } from "../lib/lease.ts";
+  import { currentTime } from "../state/now.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import ThemeChip from "./ThemeChip.svelte";
@@ -161,6 +166,8 @@
   // blockers are all done/canceled (or tombstoned) is free to start, so
   // the badge counts `open_blockers`, never the raw blocked-by edges.
   let openBlockers = $derived(ticket.open_blockers ?? 0);
+
+  let hold = $derived(holdOf(ticket, currentTime()));
 
   let root: HTMLElement | undefined;
   let press: (DragGrab & { active: boolean }) | null = null;
@@ -358,9 +365,15 @@
       {/if}
       {#if ticket.assignee}
         <!-- TCK-0137: who holds it (read-only). -->
-        <span class="badge assignee" data-testid="card-assignee" title="claimed by {ticket.assignee}">
-          {actorText(ticket.assignee, true)}
+        <span class="badge assignee" class:expired={hold?.expired} title={hold?.title ?? `claimed by ${ticket.assignee}`}>
+          <span class="who" data-testid="card-assignee">{actorText(ticket.assignee, true)}</span>
+          {#if hold}
+            <span class="hold" data-testid="card-hold">{hold.text}</span>
+          {/if}
         </span>
+        {#if hold?.until}
+          <span class="until" data-testid="card-until" title={hold.title}>{hold.until}</span>
+        {/if}
       {/if}
       {#if lacksSpec(ticket)}
         <span class="badge no-spec" data-testid="card-no-spec" title="In todo without a spec. Todo means ready to implement.">
@@ -687,6 +700,15 @@
     .card.row .progress .bar {
       display: none;
     }
+    /* TCK-6whs: the title keeps the room; an expired lease still shows. */
+    .card.row .badge.assignee:not(.expired) .hold,
+    .card.row .badge.assignee.expired .who,
+    .card.row .until {
+      display: none;
+    }
+    .card.row .badge.assignee.expired .hold::before {
+      content: none;
+    }
     /* TCK-ma7j: room for `no spec` and the age on one line; the other
        badges wrap above it. */
     .card.row .badges:has(.no-spec) {
@@ -700,11 +722,37 @@
     border: 1px solid var(--tk-border);
     border-radius: 999px;
     color: var(--tk-text-muted);
+    display: inline-flex;
+    gap: 0.5ch;
     line-height: 1;
+    max-width: 100%;
+    padding: 2px 7px;
+    white-space: nowrap;
+  }
+  /* TCK-6whs: the name yields, the time never does. */
+  .badge.assignee .who {
+    line-height: 1.2;
+    margin: -0.1em 0;
     max-width: 18ch;
     overflow: hidden;
-    padding: 2px 7px;
     text-overflow: ellipsis;
+  }
+  .badge.assignee .hold {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .badge.assignee .hold::before {
+    content: "· ";
+  }
+  .badge.assignee.expired {
+    border: 1px dashed color-mix(in srgb, var(--tk-status-doing) 60%, transparent);
+    color: var(--tk-status-doing-ink);
+  }
+  .until {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
     white-space: nowrap;
   }
   .badge.no-spec {

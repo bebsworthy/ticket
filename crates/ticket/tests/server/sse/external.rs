@@ -73,6 +73,38 @@ fn cli_subprocess_writes_surface() {
     assert_eq!(frame.data_json()["id"], json!(r("TCK-0002")));
 }
 
+/// TCK-6whs: a heartbeat keeps the revision, so the watcher tells it by the
+/// lease: every one is an `updated`, also right after the claim's own.
+#[test]
+fn an_external_heartbeat_reaches_open_pages() {
+    let server = Server::spawn(ServeOpts::new("TCK").env("TICKET_ACTOR", "Ada"));
+    let as_ada = |args: &[&str]| {
+        server.world.cli(&server.root).actor("Ada").run(args).ok();
+    };
+    cli(&server, &["task", "new", "Leased"], None);
+    let id = r("TCK-0001");
+    let _ = server.sentinel();
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(EXPECT); // hello
+    as_ada(&["task", &id, "claim", "--ttl", "1h"]);
+    let mut rev = serde_json::Value::Null;
+    for ttl in [None, Some("2h"), Some("3h"), Some("4h")] {
+        if let Some(ttl) = ttl {
+            as_ada(&["task", &id, "heartbeat", "--ttl", ttl]);
+        }
+        let frame = client.next_named("task", EXPECT).expect("updated event");
+        let data = frame.data_json();
+        assert_eq!(
+            (&data["kind"], &data["id"]),
+            (&json!("updated"), &json!(id))
+        );
+        if ttl.is_some() {
+            assert_eq!(data["rev"], rev, "the revision stands still");
+        }
+        rev = data["rev"].clone();
+    }
+}
+
 /// TCK-s19b: a reason alone moves no revision and no child row, so it has no
 /// event of its own: the watcher's gap frame has the pages refetch.
 #[test]

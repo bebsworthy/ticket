@@ -7,6 +7,7 @@ mod fts;
 mod hashes;
 mod ids;
 mod keys;
+mod leases;
 mod links;
 mod open;
 mod questions;

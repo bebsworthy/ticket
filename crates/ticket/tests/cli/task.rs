@@ -161,6 +161,8 @@ fn binary_write_paths_persist_hashes_matching_recomputation() {
                     spec: r.get(13)?,
                     deleted_at: r.get(14)?,
                     assignee: None,
+                    claimed_at: None,
+                    lease: None,
                 })
             },
         )

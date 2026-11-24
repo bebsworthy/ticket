@@ -43,9 +43,9 @@ use crate::render;
 use crate::server::events;
 use crate::status_notes::{self, StatusNote};
 use crate::store::{
-    self, invalid_link_kind, invalid_status, BoardPosition, ContentTarget, DeletedFilter,
-    LinkEntries, LinkEntry, LinkKind, ListedTicket, NewTicket, TicketFilter, TicketOrder,
-    TicketPatch,
+    self, invalid_link_kind, invalid_status, BoardPosition, ClaimMode, ClaimRequest, ContentTarget,
+    DeletedFilter, LinkEntries, LinkEntry, LinkKind, ListedTicket, NewTicket, TicketFilter,
+    TicketOrder, TicketPatch,
 };
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
@@ -716,68 +716,146 @@ pub fn move_reasoned_with(
 // --- claim / unclaim (TCK-0137) -------------------------------------------------
 
 /// `task <ID> claim` (env wrapper).
-pub fn cmd_claim(id: &str, reason: Option<&str>, ctx: &CliContext) -> Result<Output, TicketError> {
+pub fn cmd_claim(
+    id: &str,
+    reason: Option<&str>,
+    ttl: Option<&str>,
+    ctx: &CliContext,
+) -> Result<Output, TicketError> {
     let mut resolved = resolve(ctx)?;
-    claim_with(&mut resolved, id, reason)
+    claim_with(&mut resolved, id, reason, ttl)
 }
 
 /// Claim a ticket for the current actor: assignee + `doing` in one guarded
 /// UPDATE (`Store::claim_ticket` — strict: a ticket already held, by
 /// anyone, is a Conflict, exit 1; a closed ticket is Invalid). Needs an
 /// actor identity (`TICKET_ACTOR` or git `user.name`). Prints the updated
-/// ticket plus `changed:` lines, like `move`; `reason` is its note.
+/// ticket plus `changed:` lines, like `move`; `reason` is its note, `ttl`
+/// its lease (TCK-6whs).
 pub fn claim_with(
     resolved: &mut ResolvedProject,
     id: &str,
     reason: Option<&str>,
+    ttl: Option<&str>,
 ) -> Result<Output, TicketError> {
     let reason = reason.map(status_notes::reason).transpose()?;
-    let id = &resolved.store.resolve_ticket_id(id)?;
-    let id: &str = id;
-    let actor = crate::actor::require(resolved)?;
-    claim_as(resolved, id, &actor, reason.as_deref(), false)
+    claim_by(resolved, id, reason.as_deref(), ttl, ClaimMode::Unassigned)
 }
 
-/// [`claim_with`] for a resolved id and actor (`next --claim` retries it);
-/// `must_be_ready` is [`crate::store::Store::claim_ready_ticket`].
+/// `task <ID> reclaim` (env wrapper).
+pub fn cmd_reclaim(id: &str, ttl: Option<&str>, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    reclaim_with(&mut resolved, id, ttl)
+}
+
+/// Take over a claim whose lease expired (TCK-6whs), for the current actor.
+/// Anything else is a Conflict (exit 1): an unassigned ticket is `claim`'s.
+/// The output is `claim`'s.
+pub fn reclaim_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    ttl: Option<&str>,
+) -> Result<Output, TicketError> {
+    claim_by(resolved, id, None, ttl, ClaimMode::Expired)
+}
+
+/// [`claim_as`] for the current actor and the `--ttl` text.
+fn claim_by(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    reason: Option<&str>,
+    ttl: Option<&str>,
+    mode: ClaimMode,
+) -> Result<Output, TicketError> {
+    let ttl = crate::lease::asked_ttl(ttl)?;
+    let id = resolved.store.resolve_ticket_id(id)?;
+    let actor = crate::actor::require(resolved)?;
+    let ttl = crate::lease::claim_ttl(resolved, &actor, ttl)?;
+    claim_as(
+        resolved,
+        &id,
+        &ClaimRequest {
+            reason,
+            ttl,
+            ..ClaimRequest::new(&actor, mode)
+        },
+    )
+}
+
+/// One claim of a resolved id (`next --claim` retries it).
 pub(crate) fn claim_as(
     resolved: &mut ResolvedProject,
     id: &str,
-    actor: &str,
-    reason: Option<&str>,
-    must_be_ready: bool,
+    request: &ClaimRequest<'_>,
 ) -> Result<Output, TicketError> {
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
     let _lock = mirror::lock::acquire(resolved)?;
-    resolved.store.set_actor(Some(actor.to_string()));
+    resolved.store.set_actor(Some(request.actor.to_string()));
     let mut report = mirror::import_pass(resolved, id)?;
     let before = parent_snapshot(resolved, id)?;
-    let (old, new, rekeyed) = if must_be_ready {
-        resolved.store.claim_ready_ticket(id, actor)?
-    } else {
-        resolved.store.claim_ticket(id, actor, reason)?
-    };
+    let (old, new, rekeyed) = resolved.store.claim(id, request)?;
     events::emit(resolved, events::Change::task("updated", &new));
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
     for other in &rekeyed {
         report.merge(&mirror::regenerate_ticket(resolved, other)?);
     }
-    let hints = status_hints(resolved, &old, &new, &before, reason.is_some())?;
-    // A claim starts the ticket whatever its status was; `must_be_ready`
+    let reasoned = request.reason.is_some();
+    let hints = status_hints(resolved, &old, &new, &before, reasoned)?;
+    // A claim starts the ticket whatever its status was; `next --claim`
     // has just refused an open blocker.
-    let advice = if must_be_ready {
+    let advice = if request.mode == ClaimMode::Ready {
         Vec::new()
     } else {
-        open_blockers(resolved, &new, reason.is_some())?
+        open_blockers(resolved, &new, reasoned)?
     };
+    let taken_over = old.assignee.as_ref().zip(old.lease.as_ref());
+    let taken_over = taken_over.map(|(holder, lease)| {
+        format!(
+            "{id} taken over from {holder}, whose lease expired at {} — its work may be half done",
+            lease.expires_at
+        )
+    });
     mutation_output(resolved, &old, &new).map(|out| {
+        let mut notes = import_notes(std::slice::from_ref(&report));
+        notes.extend(taken_over);
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
-            .with_notes(import_notes(&[report]))
+            .with_notes(notes)
             .with_advice(advice);
         parent::attach(out, hints)
     })
+}
+
+/// `task <ID> heartbeat` (env wrapper).
+pub fn cmd_heartbeat(id: &str, ttl: Option<&str>, ctx: &CliContext) -> Result<Output, TicketError> {
+    let mut resolved = resolve(ctx)?;
+    heartbeat_with(&mut resolved, id, ttl)
+}
+
+/// Renew the lease of a ticket the current actor holds
+/// ([`store::Store::heartbeat`]). Database only: no mirror lock, no import
+/// pass, no file (TCK-6whs), like the plan's writes.
+pub fn heartbeat_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    ttl: Option<&str>,
+) -> Result<Output, TicketError> {
+    let ttl = crate::lease::asked_ttl(ttl)?;
+    let id = resolved.store.resolve_ticket_id(id)?;
+    let actor = crate::actor::require(resolved)?;
+    let ticket = resolved.store.heartbeat(&id, &actor, ttl)?;
+    events::emit(resolved, events::Change::task("updated", &ticket));
+    let until = ticket.lease.as_ref().map(|lease| lease.expires_at.as_str());
+    Ok(Output::new(
+        format!("heartbeat · {id} · lease until {}", until.unwrap_or("-")),
+        json!({
+            "id": id,
+            "assignee": ticket.assignee,
+            "claimed_at": ticket.claimed_at,
+            "lease": ticket.lease,
+        }),
+    ))
 }
 
 /// `task <ID> unclaim` (env wrapper).

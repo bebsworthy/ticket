@@ -142,7 +142,12 @@ pub fn resolve(resolved: &ResolvedProject) -> Result<Option<String>, TicketError
 /// `true` when `TICKET_ACTOR` names an agent — the one way an agent reaches
 /// a server's writes.
 pub fn env_actor_is_agent() -> bool {
-    matches!(env_actor(), Ok(Some(value)) if value.starts_with(AGENT_PREFIX))
+    matches!(env_actor(), Ok(Some(value)) if is_agent(&value))
+}
+
+/// Whether an actor is an agent (any other text is a human).
+pub fn is_agent(actor: &str) -> bool {
+    actor.starts_with(AGENT_PREFIX)
 }
 
 /// `[a-z0-9][a-z0-9._-]{0,31}`.

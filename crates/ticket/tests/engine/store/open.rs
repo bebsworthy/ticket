@@ -583,6 +583,8 @@ fn ticket_rows_map_fully_onto_the_typed_struct() {
             spec: "## Plan".to_string(),
             deleted_at: None,
             assignee: None,
+            claimed_at: None,
+            lease: None,
         }
     );
     // Serialize (the later `--json` payloads ride on this).

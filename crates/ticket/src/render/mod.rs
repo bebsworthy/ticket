@@ -255,7 +255,14 @@ use crate::store::{
 /// the ticket's current status. A ticket without one renders the exact
 /// earlier bytes; MD_FMT_VERSION moves to `26` with the re-pinned golden and
 /// the new show-reason.md.
-pub const MD_FMT_VERSION: u32 = 26;
+/// TCK-6whs **adds `heartbeat` and `reclaim`** and `--ttl` to `claim` and
+/// `next` (help-tree.txt), a ` · lease until <stamp>` (or `expired`) meta
+/// segment, an `expired lease:` line under `ready` and `(lease expired)` in
+/// the plan. Without a lease everything renders the exact earlier bytes;
+/// MD_FMT_VERSION moves to `27` with the re-pinned golden and the new
+/// show-leased.md, show-lease-expired.md, ready-leases.md and
+/// plan-leases.md.
+pub const MD_FMT_VERSION: u32 = 27;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -335,6 +342,14 @@ pub fn ticket_show(
     // TCK-0137: who holds it.
     if let Some(assignee) = &ticket.assignee {
         meta.push_str(&format!(" · assignee: {assignee}"));
+    }
+    // TCK-6whs: for how long.
+    if let Some(lease) = &ticket.lease {
+        meta.push_str(&format!(
+            " · lease {} {}",
+            if lease.expired() { "expired" } else { "until" },
+            header_datetime(&lease.expires_at)
+        ));
     }
     // TCK-s19b: why it is in its status, one line per note.
     for note in status_notes::current(ticket, notes) {
@@ -1030,7 +1045,7 @@ pub fn list_table(rows: &[ListedTicket], total: usize) -> String {
 
 /// The bare `field: old -> new` entry per mutated field (TCK-0004 spec:
 /// agents verify without re-reading). Field order is fixed: title, status,
-/// theme, release, closed, deleted, description (metadata first,
+/// theme, release, assignee, lease, closed, deleted, description (metadata first,
 /// content last). `None` renders as `(none)`; description renders as char
 /// counts. The TCK-0041 priority entry is gone (TCK-0080 removed the
 /// field); the board-order position deliberately renders no `changed:`
@@ -1069,6 +1084,14 @@ pub fn changed_entries(old: &Ticket, new: &Ticket) -> Vec<String> {
             "assignee: {} -> {}",
             optional(&old.assignee),
             optional(&new.assignee)
+        ));
+    }
+    let until = |ticket: &Ticket| ticket.lease.as_ref().map(|lease| lease.expires_at.clone());
+    if old.lease != new.lease {
+        entries.push(format!(
+            "lease: {} -> {}",
+            optional(&until(old)),
+            optional(&until(new))
         ));
     }
     if old.closed_at != new.closed_at {

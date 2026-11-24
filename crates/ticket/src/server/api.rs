@@ -109,6 +109,8 @@ fn project_router() -> axum::Router<AppState> {
         )
         .route("/tasks/{id}/restore", axum::routing::post(task_restore))
         .route("/tasks/{id}/claim", axum::routing::post(task_claim))
+        .route("/tasks/{id}/heartbeat", axum::routing::post(task_heartbeat))
+        .route("/tasks/{id}/reclaim", axum::routing::post(task_reclaim))
         .route("/tasks/{id}/unclaim", axum::routing::post(task_unclaim))
         .route(
             "/tasks/{id}/desc",
@@ -1126,7 +1128,8 @@ async fn task_restore(
 /// `POST /api/projects/{code}/tasks/{id}/claim` (TCK-0137) — `task <ID> claim`: the
 /// server's actor (its `TICKET_ACTOR`, else the project's git
 /// `user.name`; never a detected agent) takes the ticket; a held ticket is 409 `ok:false`
-/// `conflict`. Empty body, or `{"reason": "…"}` (TCK-s19b).
+/// `conflict`. Empty body, or `{"reason": "…"}` (TCK-s19b) and
+/// `{"ttl": "4h"}` (TCK-6whs).
 async fn task_claim(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
@@ -1136,25 +1139,80 @@ async fn task_claim(
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
     };
-    let reason = if require_empty_body(&bytes).is_ok() {
-        None
+    let body = if require_empty_body(&bytes).is_ok() {
+        ClaimBody::default()
     } else {
         match strict_json::<ClaimBody>(&bytes, "the claim body") {
-            Ok(body) => body.reason,
+            Ok(body) => body,
             Err(err) => return error_response(err),
         }
     };
     respond_with(project, move |resolved| {
-        task::claim_with(resolved, &id, reason.as_deref())
+        task::claim_with(resolved, &id, body.reason.as_deref(), body.ttl.as_deref())
     })
     .await
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClaimBody {
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    ttl: Option<String>,
+}
+
+/// `POST /api/projects/{code}/tasks/{id}/heartbeat` (TCK-6whs) —
+/// `task <ID> heartbeat` as the server's actor. Empty body, or
+/// `{"ttl": "4h"}`.
+async fn task_heartbeat(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    match lease_body(request).await {
+        Ok(ttl) => {
+            respond_with(project, move |resolved| {
+                task::heartbeat_with(resolved, &id, ttl.as_deref())
+            })
+            .await
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+/// `POST /api/projects/{code}/tasks/{id}/reclaim` (TCK-6whs) —
+/// `task <ID> reclaim` as the server's actor. Empty body, or
+/// `{"ttl": "4h"}`.
+async fn task_reclaim(
+    ProjectPath(project): ProjectPath,
+    axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
+    request: Request,
+) -> Response {
+    match lease_body(request).await {
+        Ok(ttl) => {
+            respond_with(project, move |resolved| {
+                task::reclaim_with(resolved, &id, ttl.as_deref())
+            })
+            .await
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+/// The optional `{"ttl"}` of the heartbeat and reclaim routes.
+async fn lease_body(request: Request) -> Result<Option<String>, TicketError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LeaseBody {
+        #[serde(default)]
+        ttl: Option<String>,
+    }
+    let bytes = read_body(request).await?;
+    if require_empty_body(&bytes).is_ok() {
+        return Ok(None);
+    }
+    Ok(strict_json::<LeaseBody>(&bytes, "the lease body")?.ttl)
 }
 
 /// `POST /api/projects/{code}/tasks/{id}/unclaim` (TCK-0137) — `task <ID> unclaim`.
@@ -2641,7 +2699,7 @@ async fn plan_stream_next(
         Err(err) => return error_response(err),
     };
     respond_with(project, move |resolved| {
-        crate::plan::next_stream_with(resolved, &name, brief, false)
+        crate::plan::next_stream_with(resolved, &name, brief, false, None)
     })
     .await
 }

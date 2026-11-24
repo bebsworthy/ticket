@@ -91,7 +91,10 @@ complete):
   `move <status> --top|--bottom`.
 - **Reasons:** `--reason "…"` on `move`, `update` and `claim` notes why a
   status changed.
-- **Coordination:** `task <ID> claim|unclaim`, `TICKET_ACTOR` (else
+- **Coordination:** `task <ID> claim|unclaim`; `claim --ttl 4h` with
+  `heartbeat` and `reclaim`, so a claim whose agent died can be taken over
+  (`claim_ttl = "4h"` in `.ticket/config.toml`: every agent's claim);
+  `TICKET_ACTOR` (else
   `git config user.name`) records who did what, and an agent's writes read
   `agent:<name> for <you>`; `update` takes an
   `expect_revision` precondition.

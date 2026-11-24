@@ -562,6 +562,19 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             no_actor,
         ),
         row(
+            "task <ID> heartbeat",
+            &["task", t, "heartbeat"],
+            "invalid",
+            no_actor,
+        ),
+        row(
+            "task <ID> reclaim",
+            &["task", t, "reclaim", "--ttl", "soon"],
+            "invalid",
+            "--ttl \"soon\" is not a duration",
+        )
+        .also("30m, 4h, 2d"),
+        row(
             "task <ID> unclaim",
             &["task", t, "unclaim"],
             "invalid",

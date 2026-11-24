@@ -241,7 +241,23 @@ fn task_id_crud_commands_parse() {
     // TCK-0137: the claim verbs take no arguments.
     assert!(matches!(
         parse_task(&["PRJ-0001", "claim"]).command,
-        Some(TaskIdCommand::Claim { reason: None })
+        Some(TaskIdCommand::Claim {
+            reason: None,
+            ttl: None
+        })
+    ));
+    // TCK-6whs: the lease verbs.
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "claim", "--ttl", "4h"]).command,
+        Some(TaskIdCommand::Claim { reason: None, ttl: Some(ttl) }) if ttl == "4h"
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "heartbeat"]).command,
+        Some(TaskIdCommand::Heartbeat { ttl: None })
+    ));
+    assert!(matches!(
+        parse_task(&["PRJ-0001", "reclaim", "--ttl", "30m"]).command,
+        Some(TaskIdCommand::Reclaim { ttl: Some(ttl) }) if ttl == "30m"
     ));
     assert!(matches!(
         parse_task(&["PRJ-0001", "unclaim"]).command,
@@ -604,17 +620,23 @@ fn order_and_next_parse() {
     ));
     assert!(matches!(
         parse(&["next"]).command,
-        Commands::Next { ref status, brief: false, claim: false, stream: None } if status == "todo"
+        Commands::Next { ref status, brief: false, claim: false, ttl: None, stream: None } if status == "todo"
     ));
     assert!(matches!(
         parse(&["next", "--status", "doing", "--brief"]).command,
-        Commands::Next { ref status, brief: true, claim: false, stream: None } if status == "doing"
+        Commands::Next { ref status, brief: true, claim: false, ttl: None, stream: None } if status == "doing"
     ));
     // TCK-0137: `next --claim`.
     assert!(matches!(
         parse(&["next", "--claim"]).command,
-        Commands::Next { ref status, brief: false, claim: true, stream: None } if status == "todo"
+        Commands::Next { ref status, brief: false, claim: true, ttl: None, stream: None } if status == "todo"
     ));
+    // TCK-6whs: a lease needs a claim.
+    assert!(matches!(
+        parse(&["next", "--claim", "--ttl", "2h"]).command,
+        Commands::Next { claim: true, ttl: Some(ref ttl), .. } if ttl == "2h"
+    ));
+    assert!(Cli::try_parse_from(["ticket", "next", "--ttl", "2h"]).is_err());
 }
 
 #[test]

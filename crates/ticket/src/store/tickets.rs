@@ -39,7 +39,7 @@ use crate::clock::{monotonic_after, now_utc};
 use crate::comments::ReanchorReport;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, recompute_hashes};
-use crate::model::{encode_status_history, StatusEntry, Ticket, TicketStatus};
+use crate::model::{encode_status_history, Lease, StatusEntry, Ticket, TicketStatus};
 
 use super::rank::{self, RankExhausted};
 use super::{map_ticket, Store};
@@ -154,6 +154,41 @@ pub struct TicketPatch {
     /// TCK-s19b (not a field): the reason of the status change, appended as
     /// a note on the entry the write ends on. Needs `status`.
     pub reason: Option<String>,
+}
+
+/// Which tickets a [`Store::claim`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimMode {
+    /// `claim`: an unassigned one.
+    Unassigned,
+    /// `next --claim`: one that is still ready, so unassigned or under an
+    /// expired lease.
+    Ready,
+    /// `reclaim`: only one under an expired lease.
+    Expired,
+}
+
+/// One claim ([`Store::claim`]).
+#[derive(Debug, Clone)]
+pub struct ClaimRequest<'a> {
+    pub actor: &'a str,
+    pub mode: ClaimMode,
+    /// The note on the status change (TCK-s19b).
+    pub reason: Option<&'a str>,
+    /// The lease, in seconds (TCK-6whs); `None` is no lease, except that an
+    /// agent taking over an expired one keeps its length.
+    pub ttl: Option<i64>,
+}
+
+impl<'a> ClaimRequest<'a> {
+    pub fn new(actor: &'a str, mode: ClaimMode) -> ClaimRequest<'a> {
+        ClaimRequest {
+            actor,
+            mode,
+            reason: None,
+            ttl: None,
+        }
+    }
 }
 
 impl TicketPatch {
@@ -545,14 +580,20 @@ impl Store {
     /// `{assignee}`); a Closed or soft-deleted ticket is Invalid. The
     /// status entry the move appends records `actor`. Third value: the
     /// re-keyed neighbours ([`Store::update_ticket_rekeyed`]). `reason` is
-    /// the move's note (TCK-s19b).
+    /// the move's note (TCK-s19b). No lease ([`Store::claim`]).
     pub fn claim_ticket(
         &self,
         id: &str,
         actor: &str,
         reason: Option<&str>,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
-        self.claim(id, actor, reason, false)
+        self.claim(
+            id,
+            &ClaimRequest {
+                reason,
+                ..ClaimRequest::new(actor, ClaimMode::Unassigned)
+            },
+        )
     }
 
     /// [`Store::claim_ticket`] for `next --claim` (TCK-sc5p): a ticket that
@@ -563,22 +604,25 @@ impl Store {
         id: &str,
         actor: &str,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
-        self.claim(id, actor, None, true)
+        self.claim(id, &ClaimRequest::new(actor, ClaimMode::Ready))
     }
 
-    fn claim(
+    /// Take a ticket as [`ClaimRequest`] asks, in one transaction. A claim
+    /// whose lease expired is taken over by compare-and-set on its holder;
+    /// the first one in gets a new claim, so a second one finds no expired
+    /// lease (TCK-6whs).
+    pub fn claim(
         &self,
         id: &str,
-        actor: &str,
-        reason: Option<&str>,
-        must_be_ready: bool,
+        request: &ClaimRequest<'_>,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
+        let actor = request.actor;
         crate::actor::validate("actor", actor)?;
-        let patch = TicketPatch {
+        let mut patch = TicketPatch {
             status: Some(TicketStatus::Doing),
             assignee: Some(Some(actor.to_string())),
             expect_assignee: Some(None),
-            reason: reason.map(str::to_string),
+            reason: request.reason.map(str::to_string),
             ..TicketPatch::default()
         };
         validate_patch(&self.conn, &patch)?;
@@ -601,7 +645,7 @@ impl Store {
                 )
                 .with_details(serde_json::json!({ "status": old.status, "claim": "lost" })));
             }
-            if must_be_ready {
+            if request.mode == ClaimMode::Ready {
                 // The holder is left to the guarded UPDATE below.
                 let reasons = super::readiness::not_ready_tx(conn, id)?;
                 if !reasons.blockers().is_empty() || !reasons.questions().is_empty() {
@@ -614,7 +658,21 @@ impl Store {
                     ));
                 }
             }
-            reasoned_update_tx(conn, id, &patch, Some(actor), &mut rekeyed)
+            let expired = old.lease.as_ref().filter(|lease| lease.expired());
+            let inherited = match (request.mode, expired) {
+                (ClaimMode::Unassigned, Some(lease)) => return Err(expired_error(&old, lease)),
+                (ClaimMode::Unassigned, None) | (ClaimMode::Ready, None) => None,
+                (ClaimMode::Expired, None) => return Err(not_expired_error(&old)),
+                (ClaimMode::Ready | ClaimMode::Expired, Some(lease)) => {
+                    patch.expect_assignee = Some(old.assignee.clone());
+                    // An agent's claim stays under a lease; a human's has
+                    // one only when asked for.
+                    crate::actor::is_agent(actor).then_some(lease.ttl)
+                }
+            };
+            let (old, _) = reasoned_update_tx(conn, id, &patch, Some(actor), &mut rekeyed)?;
+            let new = super::leases::start_tx(conn, id, request.ttl.or(inherited))?;
+            Ok((old, new))
         })();
         self.finish_tx(result).map(|(old, new)| (old, new, rekeyed))
     }
@@ -1038,7 +1096,7 @@ impl Store {
     pub fn list_tickets(&self, filter: &TicketFilter) -> Result<Vec<Ticket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, \
+             modified_at, closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, \
              description, spec, deleted_at, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
@@ -1076,7 +1134,7 @@ impl Store {
     ) -> Result<Vec<ListedTicket>, TicketError> {
         const TICKET_COLUMNS: &str =
             "id, num, title, status, theme, release, card_rank, created_at, \
-             modified_at, closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, \
+             modified_at, closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, \
              description, spec, deleted_at, \
              (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) AS was";
         let (clauses, mut values) = filter_clauses(filter);
@@ -1478,6 +1536,8 @@ fn create_ticket_tx(
         spec_hash: String::new(),
         revision: String::new(),
         assignee: None,
+        claimed_at: None,
+        lease: None,
         description: String::new(),
         spec: String::new(),
         deleted_at: None,
@@ -1568,11 +1628,18 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
         created_at: input.created_at,
         modified_at: input.modified_at,
         closed_at: input.closed_at,
+        // TCK-6whs: the file has no claim stamp; entering the status is the
+        // closest one.
+        claimed_at: input
+            .assignee
+            .as_ref()
+            .map(|_| input.status_changed_at.clone()),
         status_changed_at: input.status_changed_at,
         status_history: input.status_history,
         desc_hash: String::new(),
         spec_hash: String::new(),
         revision: String::new(),
+        lease: None,
         assignee: input.assignee,
         description: input.description,
         spec: input.spec,
@@ -1582,9 +1649,9 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     conn.execute(
         "INSERT INTO tickets (id, num, title, status, theme, release, card_rank, created_at, \
          modified_at, closed_at, status_changed_at, status_history, desc_hash, spec_hash, \
-         revision, description, spec, deleted_at, assignee) \
+         revision, description, spec, deleted_at, assignee, claimed_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?17, ?12, ?13, ?14, ?15, ?16, ?18, \
-         ?19)",
+         ?19, ?20)",
         params![
             draft.id,
             draft.num,
@@ -1604,7 +1671,8 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
             draft.spec,
             encode_status_history(&draft.status_history),
             draft.deleted_at,
-            draft.assignee
+            draft.assignee,
+            draft.claimed_at
         ],
     )?;
     // TCK-0016: adopted tickets are searchable immediately — the index row
@@ -1633,7 +1701,9 @@ fn reasoned_update_tx(
     Ok((old, new))
 }
 
-/// The patch application, inside the caller's `BEGIN IMMEDIATE`.
+/// The patch application, inside the caller's `BEGIN IMMEDIATE`. The one
+/// place an assignee changes, so also where `claimed_at` follows it and the
+/// lease ends (TCK-6whs).
 fn update_ticket_tx(
     conn: &Connection,
     id: &str,
@@ -1852,6 +1922,25 @@ fn update_ticket_tx(
         None
     };
 
+    // TCK-6whs: held since the change that set the holder; the lease ends
+    // with the holder and with the ticket leaving doing.
+    let assignee_changed = assignee != old.assignee;
+    let claimed_at = if assignee_changed {
+        assignee.as_ref().map(|_| {
+            if status_changed {
+                status_changed_at.clone()
+            } else {
+                modified_at.clone()
+            }
+        })
+    } else {
+        old.claimed_at.clone()
+    };
+    let lease = old
+        .lease
+        .clone()
+        .filter(|_| !assignee_changed && status == TicketStatus::Doing.as_str());
+
     // Metadata changed → the revision changes; the document hashes are
     // recomputed by the same helper and reproduce their previous values
     // deterministically (content untouched). Writing all three columns also
@@ -1870,6 +1959,8 @@ fn update_ticket_tx(
     next.status_changed_at = status_changed_at;
     next.status_history = status_history;
     next.assignee = assignee;
+    next.claimed_at = claimed_at;
+    next.lease = lease;
     recompute_hashes(&mut next);
     // TCK-0137: with a compare-and-set guard the UPDATE carries it, and the
     // rows-affected count decides (0 = lost: the caller's transaction rolls
@@ -1878,9 +1969,10 @@ fn update_ticket_tx(
     let sql = format!(
         "UPDATE tickets SET title = ?1, status = ?2, theme = ?3, release = ?4, card_rank = ?5, \
          modified_at = ?6, closed_at = ?7, desc_hash = ?8, spec_hash = ?9, revision = ?10, \
-         status_changed_at = ?12, status_history = ?13, assignee = ?14 WHERE id = ?11{}",
+         status_changed_at = ?12, status_history = ?13, assignee = ?14, claimed_at = ?15, \
+         lease_ttl = ?16, lease_expires_at = ?17 WHERE id = ?11{}",
         if guard.is_some() {
-            " AND assignee IS ?15"
+            " AND assignee IS ?18"
         } else {
             ""
         }
@@ -1900,6 +1992,12 @@ fn update_ticket_tx(
         next.status_changed_at.clone().into(),
         encode_status_history(&next.status_history).into(),
         next.assignee.clone().into(),
+        next.claimed_at.clone().into(),
+        next.lease.as_ref().map(|lease| lease.ttl).into(),
+        next.lease
+            .as_ref()
+            .map(|lease| lease.expires_at.clone())
+            .into(),
     ];
     if let Some(expected) = guard {
         values.push(expected.clone().into());
@@ -1926,7 +2024,7 @@ fn update_ticket_tx(
 pub(super) fn require_ticket(conn: &Connection, id: &str) -> Result<Ticket, TicketError> {
     conn.query_row(
         "SELECT id, num, title, status, theme, release, card_rank, created_at, modified_at, \
-         closed_at, status_changed_at, status_history, assignee, desc_hash, spec_hash, revision, description, spec, \
+         closed_at, status_changed_at, status_history, assignee, claimed_at, lease_ttl, lease_expires_at, desc_hash, spec_hash, revision, description, spec, \
          deleted_at, (SELECT old_id FROM ticket_aliases WHERE ticket_aliases.new_id = tickets.id) \
          AS was FROM tickets WHERE id = ?1",
         params![id],
@@ -2012,9 +2110,49 @@ pub fn stale_revision_error(id: &str, expected: &str, current: &str) -> TicketEr
     }))
 }
 
+/// A claim of a ticket whose holder's lease ran out (TCK-6whs): taking it
+/// over is a verb of its own, since its work may be half done.
+fn expired_error(ticket: &Ticket, lease: &Lease) -> TicketError {
+    let (id, holder) = (&ticket.id, ticket.assignee.as_deref().unwrap_or("nobody"));
+    lost_lease_error(
+        ticket,
+        format!(
+            "{id} is already claimed by {holder}, whose lease expired at {} — take it over: \
+             `ticket task {id} reclaim`",
+            lease.expires_at
+        ),
+    )
+}
+
+/// A reclaim of a ticket without an expired lease (TCK-6whs).
+fn not_expired_error(ticket: &Ticket) -> TicketError {
+    let id = &ticket.id;
+    let message = match (&ticket.assignee, &ticket.lease) {
+        (None, _) => format!("{id} is not claimed — claim it: `ticket task {id} claim`"),
+        (Some(holder), None) => format!("{id} is claimed by {holder} without a lease"),
+        (Some(holder), Some(lease)) => format!(
+            "{id} is claimed by {holder}, whose lease runs until {}",
+            lease.expires_at
+        ),
+    };
+    lost_lease_error(ticket, message)
+}
+
+fn lost_lease_error(ticket: &Ticket, message: String) -> TicketError {
+    TicketError::new(ErrorKind::Conflict, message).with_details(serde_json::json!({
+        "assignee": ticket.assignee,
+        "lease": ticket.lease,
+        "claim": "lost",
+    }))
+}
+
 /// TCK-0137's lost compare-and-set: the row's assignee is `current`, not
 /// the `expected` the writer guarded on. Details `{assignee}`.
-fn claimed_error(id: &str, current: Option<&str>, expected: Option<&str>) -> TicketError {
+pub(super) fn claimed_error(
+    id: &str,
+    current: Option<&str>,
+    expected: Option<&str>,
+) -> TicketError {
     let message = match (current, expected) {
         (Some(holder), None) => format!("{id} is already claimed by {holder}"),
         (Some(holder), Some(expected)) => {

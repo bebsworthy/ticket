@@ -110,6 +110,8 @@
   import { notesOn } from "../lib/statusNotes.ts";
   import { newTicketIn, originOf, views } from "../lib/ticketViews.svelte.ts";
   import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
+  import { holdOf } from "../lib/lease.ts";
+  import { currentTime } from "../state/now.svelte.ts";
   import ActorLabel from "../components/ActorLabel.svelte";
   import ToastReason from "../components/ToastReason.svelte";
   import AnswerText from "../components/AnswerText.svelte";
@@ -799,6 +801,7 @@
   let metaSeqs: Record<string, number> = {};
 
   let ticket = $derived(show.data ? layerMeta(show.data.ticket, metaOverrides) : null);
+  let hold = $derived(ticket && holdOf(ticket, currentTime()));
 
   // The header facts line (TCK-0034): computed once, phrased inline.
   const openComments = $derived(show.data ? openCommentCount(show.data.comments) : 0);
@@ -2083,7 +2086,13 @@
           <!-- TCK-0137: who holds it (read-only; claim/unclaim are CLI verbs). -->
           <div class="tk-field-label assignee" data-testid="meta-assignee">
             Assignee
-            <span class="assignee-name" title="claimed by {ticket.assignee}"><ActorLabel actor={ticket.assignee} /></span>
+            <span class="assignee-name" title={hold?.title ?? `claimed by ${ticket.assignee}`}><ActorLabel actor={ticket.assignee} /></span>
+            {#if hold}
+              <!-- TCK-6whs: since when, and its lease. -->
+              <span class="hold" class:expired={hold.expired} title={hold.title} data-testid="meta-hold"
+                >{hold.expired ? `lease ${hold.text}` : hold.until ? `${hold.text} · lease ${hold.until}` : hold.text}</span
+              >
+            {/if}
           </div>
         {/if}
         <dl class="dates">
@@ -3067,6 +3076,14 @@
     font-weight: 500;
     color: var(--tk-text);
     overflow-wrap: anywhere;
+  }
+  .hold {
+    font-size: var(--tk-font-size-sm);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+  }
+  .hold.expired {
+    color: var(--tk-status-doing-ink);
   }
   .toasts {
     bottom: calc(var(--tk-space-4) + env(safe-area-inset-bottom, 0px));
