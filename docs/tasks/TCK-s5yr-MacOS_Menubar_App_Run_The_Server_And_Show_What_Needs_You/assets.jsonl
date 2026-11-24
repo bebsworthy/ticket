@@ -1,0 +1,12 @@
+{"v":1,"eid":"268a2f916b6cf73c","at":"2026-11-23T09:32:41Z","n":0,"op":"asset.add","id":"a-sqhb4n9","by":null,"file":"menubar-icons.html","sha256":"c642b2629f9910c0b51177a4c69ec0de9c9151545cbfa6ba49e5cd3594620ecf","size":10709,"caption":null}
+{"v":1,"eid":"2358f828359662de","at":"2026-11-23T09:32:41Z","n":1,"op":"asset.caption","id":"a-sqhb4n9","by":null,"caption":"Menubar status icons mockup, six states — agreed 2026-11-23"}
+{"v":1,"eid":"1aa79078c9acf370","at":"2026-11-23T09:32:41Z","n":2,"op":"asset.add","id":"a-y0qtcyh","by":null,"file":"menubar-running.svg","sha256":"e4527ae0845dc17869a30ccf9e970abf8e7c2f15a846b5600e1ebb1f83aa7dc6","size":460,"caption":null}
+{"v":1,"eid":"3a02fc1474279e7d","at":"2026-11-23T09:32:41Z","n":3,"op":"asset.caption","id":"a-y0qtcyh","by":null,"caption":"Menubar icon source: running — agreed 2026-11-23"}
+{"v":1,"eid":"ef396397cd288687","at":"2026-11-23T09:32:41Z","n":4,"op":"asset.add","id":"a-jjk9qtf","by":null,"file":"menubar-stale.svg","sha256":"cff201f0722ce84905dc5f837c620f78e7061ef9ad93c8d815413bf5b97e2d42","size":520,"caption":null}
+{"v":1,"eid":"21d3f30fe435cc26","at":"2026-11-23T09:32:41Z","n":5,"op":"asset.caption","id":"a-jjk9qtf","by":null,"caption":"Menubar icon source: stale — agreed 2026-11-23"}
+{"v":1,"eid":"e3d0ef29bb7404d8","at":"2026-11-23T09:32:41Z","n":6,"op":"asset.add","id":"a-s519y01","by":null,"file":"menubar-busy.svg","sha256":"13e49caefb05a918b619a36ec93308e9d467a1cd16e752aa43b7c0d0a5706442","size":493,"caption":null}
+{"v":1,"eid":"8befa81b54e72ab2","at":"2026-11-23T09:32:41Z","n":7,"op":"asset.caption","id":"a-s519y01","by":null,"caption":"Menubar icon source: busy — agreed 2026-11-23"}
+{"v":1,"eid":"b42a32212eae68e1","at":"2026-11-23T09:32:41Z","n":8,"op":"asset.add","id":"a-jz6sk6q","by":null,"file":"menubar-stopped.svg","sha256":"929fbec0395d8bb289dc8dd67ca34e735176d096476910fcf93664433e7b7634","size":365,"caption":null}
+{"v":1,"eid":"d8779f1612f172a5","at":"2026-11-23T09:32:41Z","n":9,"op":"asset.caption","id":"a-jz6sk6q","by":null,"caption":"Menubar icon source: stopped — agreed 2026-11-23"}
+{"v":1,"eid":"2c44d1d6c9cfefa3","at":"2026-11-23T09:32:41Z","n":10,"op":"asset.add","id":"a-7x6q2vt","by":null,"file":"menubar-failed.svg","sha256":"f3d8917349cf58990e1cc3d9b9b9be1e7ad9387443cf4af46439b9619d78b6ad","size":495,"caption":null}
+{"v":1,"eid":"6c76f1d04c7e1a74","at":"2026-11-23T09:32:41Z","n":11,"op":"asset.caption","id":"a-7x6q2vt","by":null,"caption":"Menubar icon source: failed — agreed 2026-11-23"}

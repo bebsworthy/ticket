@@ -1,0 +1,4 @@
+{"v":1,"eid":"5bbddc81c457cdcf","at":"2026-11-23T18:12:50Z","n":0,"op":"asset.add","id":"a-zbvpaev","by":null,"file":"sf0w-mockup.html","sha256":"38f9664c3444fa378bf54d4fee3b0bce51a1a2a7b24b62165f6dbe7d3acfd532","size":68335,"caption":null}
+{"v":1,"eid":"197368bf402c319d","at":"2026-11-23T18:12:50Z","n":1,"op":"asset.caption","id":"a-zbvpaev","by":null,"caption":"Assets panel mockup, 11 states, light and dark — agreed 2026-11-23"}
+{"v":1,"eid":"94cd4fbb28081df5","at":"2026-11-23T18:12:50Z","n":2,"op":"asset.add","id":"a-v9sr67m","by":null,"file":"mock.png","sha256":"8e8ffbcedb4de10d5b8f01c219a3bb32138093306861afd16789318e376d5f44","size":744432,"caption":null}
+{"v":1,"eid":"055c6662b3071602","at":"2026-11-23T18:12:50Z","n":3,"op":"asset.caption","id":"a-v9sr67m","by":null,"caption":"Screenshot of the assets panel mockup — agreed 2026-11-23"}

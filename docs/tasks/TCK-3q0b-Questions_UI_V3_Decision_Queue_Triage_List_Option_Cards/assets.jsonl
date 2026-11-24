@@ -1,0 +1,4 @@
+{"v":1,"eid":"fa872abc3a7e562b","at":"2026-11-16T20:06:34Z","n":0,"op":"asset.add","id":"a-vmprrda","by":null,"file":"decision-queue-mockup.html","sha256":"0927ff1283171871930f1c833a8b70fe0e550b7c7838723f1ca7b7a97a623192","size":64924,"caption":null}
+{"v":1,"eid":"2abebdde6511a688","at":"2026-11-16T20:06:34Z","n":1,"op":"asset.caption","id":"a-vmprrda","by":null,"caption":"Agreed decision-queue mockup (2026-11-16, approved by the user): interactive HTML, renders without JS; sections 1–8 plus spec notes"}
+{"v":1,"eid":"b4030ff6895da73a","at":"2026-11-16T20:06:34Z","n":2,"op":"asset.add","id":"a-498a8xw","by":null,"file":"decision-queue-mockup.png","sha256":"b15807a1a927a2aca9a16241e335226e5f45777138f9b86de5a3e700aea1756f","size":1107367,"caption":null}
+{"v":1,"eid":"74f6353a16f5419c","at":"2026-11-16T20:06:34Z","n":3,"op":"asset.caption","id":"a-498a8xw","by":null,"caption":"Agreed decision-queue mockup (2026-11-16): full-page screenshot, light theme"}

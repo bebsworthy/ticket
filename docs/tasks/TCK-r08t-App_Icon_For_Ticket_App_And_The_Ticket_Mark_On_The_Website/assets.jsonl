@@ -1,0 +1,11 @@
+{"v":1,"eid":"326f028b36c628ee","at":"2026-11-23T16:29:02Z","n":0,"op":"asset.add","id":"a-3bg33e9","by":null,"file":"ticket-icons.html","sha256":"5579aa0e76120bccd6d4b50feace52240488698f43c081f6f521f46fadd0cfdc","size":93673,"caption":null}
+{"v":1,"eid":"9b9c0f7c909c0548","at":"2026-11-23T16:29:02Z","n":1,"op":"asset.caption","id":"a-3bg33e9","by":null,"caption":"Icon mockup, candidates A to C; A (Blue) agreed 2026-11-23"}
+{"v":1,"eid":"80022722b1ccb6c4","at":"2026-11-23T16:29:02Z","n":2,"op":"asset.add","id":"a-w2eymn5","by":null,"file":"app-icon.svg","sha256":"76e972975bdd166a08a4358853b1430caa673f37a7e3d8f0ee880210ebd6c8dd","size":4287,"caption":null}
+{"v":1,"eid":"54bf1e2dc483e13f","at":"2026-11-23T16:29:02Z","n":3,"op":"asset.caption","id":"a-w2eymn5","by":null,"caption":"App icon source, A (Blue) — agreed 2026-11-23"}
+{"v":1,"eid":"3d5ce1e639cd5d1d","at":"2026-11-23T16:29:03Z","n":0,"op":"asset.add","id":"a-q2rch0g","by":null,"file":"favicon.svg","sha256":"41c6ad1a5be43b06d6bce2a613212746c8e14855d8788240c3c370c21508c6a2","size":491,"caption":null}
+{"v":1,"eid":"20717e772d0503a2","at":"2026-11-23T16:29:03Z","n":1,"op":"asset.caption","id":"a-q2rch0g","by":null,"caption":"Favicon source, A (Blue) — agreed 2026-11-23"}
+{"v":1,"eid":"88d07dec1d47ee89","at":"2026-11-23T16:44:32Z","n":0,"op":"asset.add","id":"a-5w4qr6a9","by":null,"file":"AppIcon-small.svg","sha256":"54841c7ae49fa459eb559c0f97f1bb0f3b9e1040381811d102a947a2c3c8e348","size":1445,"caption":null}
+{"v":1,"eid":"cbf1fbeccb5ee253","at":"2026-11-23T16:44:32Z","n":1,"op":"asset.caption","id":"a-5w4qr6a9","by":null,"caption":"App icon below 32 px: A drawn upright; added by the agent on 2026-11-23, not ruled on"}
+{"v":1,"eid":"1b828e3b5607836a","at":"2026-11-23T16:44:36Z","n":0,"op":"asset.remove","id":"a-5w4qr6a9","by":null}
+{"v":1,"eid":"cdaaaaccf1422052","at":"2026-11-23T16:44:36Z","n":1,"op":"asset.add","id":"a-5w4qr6a","by":null,"file":"AppIcon-small.svg","sha256":"54841c7ae49fa459eb559c0f97f1bb0f3b9e1040381811d102a947a2c3c8e348","size":1445,"caption":null}
+{"v":1,"eid":"e94b9ddbfd411c54","at":"2026-11-23T16:44:36Z","n":2,"op":"asset.caption","id":"a-5w4qr6a","by":null,"caption":"App icon at 32 px and smaller: A drawn upright; added by the agent on 2026-11-23, not ruled on"}
