@@ -286,7 +286,10 @@ use crate::store::{
 /// is in every brief; its help names the report (help-tree.txt).
 /// MD_FMT_VERSION moves to `32` with the re-pinned brief goldens and the new
 /// brief-reports.md.
-pub const MD_FMT_VERSION: u32 = 32;
+/// TCK-071v **counts the report among the documents** of `brief`'s `## Assets`
+/// section: its first line, and `linked from … report`. MD_FMT_VERSION moves
+/// to `33` with the re-pinned brief-assets.md.
+pub const MD_FMT_VERSION: u32 = 33;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -1574,16 +1577,21 @@ pub fn report_template(id: &str) -> String {
 
 /// The brief's `## Assets` section (TCK-5kha): where the files live, then
 /// one row per live asset in the caller's order (newest first) — id,
-/// filename, kind, size and a `linked from description|spec` marker when
+/// filename, kind, size and a `linked from description|spec|report` marker when
 /// the document references it by its name or a former one that still
 /// resolves to it ([`crate::assets::doc_references_asset`]), the caption on a continuation line as in the show view's section.
 fn brief_assets_section(ticket: &Ticket, assets: &[Asset], mirror_dir: &str) -> String {
     let mut section = format!(
-        "## Assets\n\nFiles in {mirror_dir}/{}/ — `linked` marks the ones the description or spec references.\n",
+        "## Assets\n\nFiles in {mirror_dir}/{}/ — `linked` marks the ones the description, spec or report references.\n",
         crate::assets::ASSET_DIR
     );
     for asset in assets {
-        let linked_from: Vec<&str> = [("description", &ticket.description), ("spec", &ticket.spec)]
+        let documents = [
+            ("description", &ticket.description),
+            ("spec", &ticket.spec),
+            ("report", &ticket.report),
+        ];
+        let linked_from: Vec<&str> = documents
             .into_iter()
             .filter(|(_, doc)| {
                 std::iter::once(&asset.filename)

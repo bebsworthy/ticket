@@ -12,7 +12,8 @@
   // statuses (unlike /api/tasks' open-scope list), so done/canceled
   // tickets are reachable too. A title miss at the server's 3-char
   // threshold falls back to a full-text pass (`scope=all`) — body/spec
-  // hits jump as well, labelled "body match" (TCK-0055, audit J9).
+  // hits jump as well, labelled "body match" (TCK-0055, audit J9) — or
+  // "report match", which opens the report tab (TCK-071v).
   //
   // Ids (TCK-0094, TCK-9hkw): FTS never indexes them, so a query that may
   // name some (lib/paletteLookup.ts) is also sent to GET /api/lookup, which
@@ -312,16 +313,19 @@
       row.command.run();
     } else if (row) {
       const { id } = row.row;
-      router.go(`/${id.slice(0, id.lastIndexOf("-"))}/t/${encodeURIComponent(id)}`);
+      const tab = row.kind === "text" && inReport(row.row) ? "?tab=report" : "";
+      router.go(`/${id.slice(0, id.lastIndexOf("-"))}/t/${encodeURIComponent(id)}${tab}`);
     }
     if (row) closePalette();
   }
 
-  // TCK-0095: the raw `«…»`-marked snippet — SnippetText renders the hits.
-  function snippet(row: SearchRow): string {
-    const titleHit = row.hits.find((hit) => hit.source === "title");
-    return (titleHit ?? row.hits[0])?.snippet ?? "";
+  /** The hit a row shows. TCK-0095: its snippet is the raw `«…»`-marked
+   * one — SnippetText renders the hits. */
+  function shownHit(row: SearchRow): SearchRow["hits"][number] | undefined {
+    return row.hits.find((hit) => hit.source === "title") ?? row.hits[0];
   }
+
+  const inReport = (row: SearchRow): boolean => shownHit(row)?.source === "report";
 
   // AT wiring: the input is a combobox whose options live in the listbox
   // below; aria-activedescendant names the highlighted row's id.
@@ -406,8 +410,8 @@
                     <StatusBadge status={row.row.status} />
                   {:else}
                     <span class="mono">{row.row.id}</span>
-                    <span class="snippet"><SnippetText text={snippet(row.row)} /></span>
-                    {#if bodyFallback}<span class="hint">body match</span>{/if}
+                    <span class="snippet"><SnippetText text={shownHit(row.row)?.snippet ?? ""} /></span>
+                    {#if bodyFallback}<span class="hint">{inReport(row.row) ? "report match" : "body match"}</span>{/if}
                   {/if}
                 </button>
               </li>

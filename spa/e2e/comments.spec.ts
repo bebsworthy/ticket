@@ -616,8 +616,8 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(row).toHaveAttribute("data-status", "closed");
   });
 
-  // TCK-5mw7: no report tab yet (TCK-071v); the thread is listed, not lost.
-  test("(i) a comment on the report is listed and does not break the page", async ({ page }) => {
+  // TCK-5mw7, TCK-071v.
+  test("(i) a comment on the report is listed, and opens on the report", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
     cli(["task", "new", "Report host", "--status", "todo"]); // CMT-0008
@@ -632,7 +632,9 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(row).toContainText("Report");
     await expect(row.getByTestId("comment-row-text")).toContainText("Does it?");
     await row.getByTestId("comment-row-open").click();
-    await expect(page.getByText(`is on the report: ticket task ${id} report`)).toBeVisible();
+    await expect(page.getByTestId("tab-report")).toHaveClass(/active/);
+    await expect(page.getByTestId("comment-thread")).toContainText("Does it?");
+    await page.getByTestId("thread-dismiss").click();
     await page.getByTestId("tab-desc").click();
     await expect(page.getByText("Plain description.")).toBeVisible();
     await expect(page.locator('[data-testid="comment-mark"]')).toHaveCount(0);

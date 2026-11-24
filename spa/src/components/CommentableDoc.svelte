@@ -45,10 +45,11 @@
     visibleComments,
     type AnchorSpan,
   } from "../lib/commentDoc.ts";
+  import { DOC_NAMES } from "../lib/documents.ts";
   import { commentAdd, commentDelete, commentEdit, commentSetStatus } from "../api/comments.ts";
   import { getActiveProject } from "../api/project.ts";
   import { invalidate } from "../state/queries.svelte.ts";
-  import type { AssetRow, CommentView } from "../api/types.ts";
+  import type { AssetRow, CommentView, ContentTarget } from "../api/types.ts";
 
   let {
     id,
@@ -72,11 +73,11 @@
     id: string;
     /** Its project. */
     code?: string | null;
-    /** Which document this instance renders ("desc" | "spec"). */
-    target: "desc" | "spec";
+    /** Which document this instance renders. */
+    target: ContentTarget;
     /** The CANONICAL content to render (what a save lands). */
     content?: string;
-    /** The server's visible comment rows (both targets; filtered here). */
+    /** The server's visible comment rows (every document; filtered here). */
     comments?: CommentView[];
     /** This session's removal tombstones (visible only under the toggle). */
     tombstones?: CommentView[];
@@ -653,7 +654,7 @@
           data-testid="thread-meta"
           title="{threadRow.id} · {absoluteStamp(threadRow.date)} · {threadRow.target} {threadRow.from}→{threadRow.to}"
         >
-          {ageAgo(threadRow.date)} · {threadRow.target === "desc" ? "description" : threadRow.target}
+          {ageAgo(threadRow.date)} · {DOC_NAMES[threadRow.target]}
         </span>
         <button
           type="button"

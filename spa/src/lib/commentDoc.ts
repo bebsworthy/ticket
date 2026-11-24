@@ -14,7 +14,8 @@
 //   removed (soft)    -> visible ONLY under the show-removed toggle
 
 import { applyDriftNotice, parseAnchor, RenderContext, type Anchor, type RenderedLeaf } from "./markdown/anchor.ts";
-import type { CommentView } from "../api/types.ts";
+import type { CommentView, ContentTarget } from "../api/types.ts";
+import { DOCUMENTS } from "./documents.ts";
 
 /** A selection's anchor triple — `selectionToAnchor`'s shape. */
 export interface AnchorSpan {
@@ -25,7 +26,7 @@ export interface AnchorSpan {
 
 /** The composer's POST body — exactly the CLI `comment add` flag set. */
 export function buildCommentBody(
-  target: "desc" | "spec",
+  target: ContentTarget,
   span: AnchorSpan,
   text: string,
 ): { target: string; from: string; to: string; src_text: string; text: string } {
@@ -103,7 +104,7 @@ export function commentThreads(rows: CommentView[]): CommentView[] {
       return { line: Number.MAX_SAFE_INTEGER, char: Number.MAX_SAFE_INTEGER };
     }
   };
-  const rank = (target: string): number => ["desc", "spec", "report"].indexOf(target);
+  const rank = (target: ContentTarget): number => DOCUMENTS.indexOf(target);
   return [...rows].sort((a, b) => {
     const aa = key(a.from);
     const bb = key(b.from);

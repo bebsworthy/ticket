@@ -2,7 +2,7 @@
   // Detail route (/:code/t/:id) — the ticket editor (TCK-0025): a tabbed
   // source/preview split over the CANONICALIZED draft (the ADR port's
   // canonicalizeDocument twin — what the preview shows is what a save
-  // lands), explicit Save (PUT desc|spec) with the mutation-summary toast
+  // lands), explicit Save (PUT desc|spec|report) with the mutation-summary toast
   // (incl. the re-anchor counts), a localStorage crash guard, and the
   // last-write-wins concurrency etiquette (clean pane → silent refetch,
   // dirty pane → sticky "changed externally" banner, sidebar always live
@@ -61,6 +61,7 @@
   import type {
     ContentData,
     ContentSetData,
+    ContentTarget,
     QuestionListData,
     QuestionView,
     TaskBriefData,
@@ -107,6 +108,7 @@
     specEditHref,
     todoWithoutSpec,
   } from "../lib/advice.ts";
+  import { DOC_NAMES, docTitle, isDocument, perDocument } from "../lib/documents.ts";
   import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
   import { reasonTarget, type ReasonTarget } from "../lib/reason.ts";
   import { notesOn } from "../lib/statusNotes.ts";
@@ -203,14 +205,12 @@
       );
     }
   });
-  const desc = useQuery<ContentData>(key(`/api/tasks/${ticketId}/desc`), () =>
-    contentGet(ticketId, "desc"),
-  );
-  const spec = useQuery<ContentData>(key(`/api/tasks/${ticketId}/spec`), () =>
-    contentGet(ticketId, "spec"),
+  // TCK-071v: one fetched content per document (`lib/documents.ts`).
+  const contents = perDocument((target) =>
+    useQuery<ContentData>(key(`/api/tasks/${ticketId}/${target}`), () => contentGet(ticketId, target)),
   );
   const themes = useQuery<ThemeRow[]>(key("/api/themes"), themesList);
-  // TCK-0088: filename → byte-route URL for the description/spec
+  // TCK-0088: filename → byte-route URL for the document
   // renderer's canonical `assets/<name>` image and link references (they
   // render on GitHub as mirror-relative links; here they rewrite to the API
   // route). One builder, `assetUrlMap` (via `assetBytesUrl`), so the URL names the project
@@ -263,22 +263,18 @@
   );
 
   $effect(() => {
-    for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
-      entry.mounted = true;
-    }
+    const entries = [show, ...Object.values(contents), themes, chain, qOpen, qAnswered, qResolved];
+    for (const entry of entries) entry.mounted = true;
     return () => {
-      for (const entry of [show, desc, spec, themes, chain, qOpen, qAnswered, qResolved]) {
-        entry.mounted = false;
-      }
+      for (const entry of entries) entry.mounted = false;
     };
   });
 
   // --- the editor panes ------------------------------------------------------------
 
-  const panes = {
-    desc: new EditorPane(ticketId, "desc"),
-    spec: new EditorPane(ticketId, "spec"),
-  };
+  const panes = perDocument((target) => new EditorPane(ticketId, target));
+  const allPanes = Object.values(panes);
+  const anyDirty = (): boolean => allPanes.some((pane) => pane.dirty);
 
   // --- the comment surface (TCK-0026) -------------------------------------------------
   //
@@ -312,20 +308,17 @@
 
   // Server content -> panes: clean pane adopts (silent refetch), dirty
   // pane never merges (the sticky stale banner is the offer to reload).
-  $effect(() => {
-    const content = desc.data?.content;
-    if (content !== undefined) panes.desc.onServerContent(content, desc.data?.revision ?? null);
-  });
-  $effect(() => {
-    const content = spec.data?.content;
-    if (content !== undefined) panes.spec.onServerContent(content, spec.data?.revision ?? null);
-  });
+  for (const pane of allPanes) {
+    $effect(() => {
+      const data = contents[pane.tab].data;
+      if (data?.content !== undefined) pane.onServerContent(data.content, data.revision ?? null);
+    });
+  }
 
   /** TCK-0137: this view's own write moved the ticket `from` → `to`;
    * drafts based on `from` follow (our own write never stales them). */
   function rebasePanes(from: string | null | undefined, to: string): void {
-    panes.desc.rebase(from, to);
-    panes.spec.rebase(from, to);
+    for (const pane of allPanes) pane.rebase(from, to);
     if (from && titleRevision === from) titleRevision = to;
   }
 
@@ -333,9 +326,7 @@
    * changed on the server). */
   const STALE_TEXT = "changed elsewhere — reload sources, or save again to overwrite";
 
-  type Tab = "desc" | "spec" | "comments" | "questions";
-  /** The two editor-backed tabs (Comments/Questions have no pane). */
-  const isDocTab = (value: Tab): value is "desc" | "spec" => value === "desc" || value === "spec";
+  type Tab = ContentTarget | "comments" | "questions";
   // The Questions deep link (`?tab=questions&focus=q-000045`, the inbox's
   // row target): read ONCE at mount — the shell remounts per navigation.
   const deepLink = untrack(() => parseQuestionsParams(location.search));
@@ -349,7 +340,7 @@
   let editing = $state(untrack(() => new URLSearchParams(location.search).get("edit") === "1"));
 
   $effect(() => {
-    if (!editing && isDocTab(tab) && panes[tab].dirty) editing = true;
+    if (!editing && activePane?.dirty) editing = true;
   });
 
   // TCK-xfx1: where an asset inserted into a pane's source lands. An upload
@@ -367,15 +358,15 @@
     write: (text) => pane.setDraft(text),
     area: () => (activePane === pane ? sourceArea : null),
   });
-  const surfaces = { desc: sourceSurface(panes.desc), spec: sourceSurface(panes.spec) };
+  const surfaces = perDocument((target) => sourceSurface(panes[target]));
 
-  const activePane = $derived(tab === "desc" ? panes.desc : tab === "spec" ? panes.spec : null);
+  /** The document on screen (Comments and Questions have no pane). */
+  const activePane = $derived(isDocument(tab) ? panes[tab] : null);
 
   function switchTab(next: Tab): void {
     if (next === tab) return;
     if (
-      isDocTab(tab) &&
-      panes[tab].dirty &&
+      activePane?.dirty &&
       !confirm(`The ${tab} pane has unsaved changes — leave it? (kept as a draft)`)
     ) {
       return;
@@ -645,23 +636,19 @@
           return;
         }
       }
-      // The other pane's draft was based on the pre-save revision too.
-      const other = pane === panes.desc ? panes.spec : panes.desc;
-      other.rebase(data.old_revision, data.new_revision);
+      // The other panes' drafts were based on the pre-save revision too.
+      rebasePanes(data.old_revision, data.new_revision);
       pane.markSaved(data.new_revision);
       editing = false; // D4: a clean save lands back on the read view
       knownRevs.add(data.new_revision); // suppress our own SSE echo
       toast(formatContentSummary(data));
       if (show.data) {
-        const ticket = show.data.ticket;
         show.data = {
           ...show.data,
           ticket: {
-            ...ticket,
+            ...show.data.ticket,
             revision: data.new_revision,
-            ...(pane.tab === "desc"
-              ? { desc_hash: data.new_hash }
-              : { spec_hash: data.new_hash }),
+            [`${pane.tab}_hash`]: data.new_hash,
           },
         };
       }
@@ -745,7 +732,7 @@
   }
 
   function onBeforeUnload(event: BeforeUnloadEvent): void {
-    if (panes.desc.dirty || panes.spec.dirty) {
+    if (anyDirty()) {
       event.preventDefault();
       event.returnValue = ""; // the legacy trigger for the native dialog
     }
@@ -792,8 +779,7 @@
         ((event.type === "comment" || event.type === "question") && event.ticket === ticketId);
       if (!forThisTicket) return;
       if (event.type === "task" && event.rev !== undefined && knownRevs.has(event.rev)) return;
-      panes.desc.onExternalEvent();
-      panes.spec.onExternalEvent();
+      for (const pane of allPanes) pane.onExternalEvent();
     });
   });
 
@@ -802,7 +788,7 @@
   $effect(() => {
     router.setLeaveGuard(() => {
       if (assetEditorDirty && !confirm("This asset has unsaved edits — leave and lose them?")) return false;
-      if (!panes.desc.dirty && !panes.spec.dirty) return true;
+      if (!anyDirty()) return true;
       return confirm("This ticket has unsaved edits — leave? (kept as a draft)");
     });
     return () => router.setLeaveGuard(null);
@@ -839,7 +825,6 @@
 
   // TCK-0099: the Comments tab — every visible thread on every document
   // (the filter's levels apply), description first, anchor order within.
-  const docNames = { desc: "description", spec: "spec", report: "report" };
   const threadRows = $derived(
     show.data
       ? commentThreads(visibleComments(show.data.comments, removedComments, showRemoved, showResolved))
@@ -859,11 +844,6 @@
    * dirty pane has no overlays (the lock), so it says so instead. */
   async function jumpToComment(row: CommentView): Promise<void> {
     const target = row.target;
-    if (target === "report") {
-      // TCK-5mw7: the page has no report tab to jump to yet (TCK-071v).
-      toast(`${row.id} is on the report: ticket task ${ticketId} report`);
-      return;
-    }
     switchTab(target);
     if (tab !== target) return; // the dirty-leave confirm said no
     await tick();
@@ -871,7 +851,7 @@
       toast(
         panes[target].dirty
           ? "save or revert the draft to see its comments"
-          : `${row.id} has no anchor in the ${docNames[target]}`,
+          : `${row.id} has no anchor in the ${DOC_NAMES[target]}`,
       );
     }
   }
@@ -883,7 +863,15 @@
   // counts as empty, and the lines chip hides with it (a "1 lines" chip
   // under the invitation is the same noise the fix removes).
   const paneEmpty = $derived(activePane !== null && activePane.canonical.trim() === "");
-  const emptyNoun = $derived(activePane?.tab === "spec" ? "spec" : "description");
+  const EMPTY_PROMPTS: Record<ContentTarget, string> = {
+    desc: "what does done look like?",
+    spec: "what does done look like?",
+    report: "what changed, and what was decided?",
+  };
+  /** The empty pane's CLI twin: `report template` prints the sections as a
+   * ready-to-paste `report set`. */
+  const emptyCli = (target: ContentTarget): string =>
+    `ticket task ${ticketId} ${target} ${target === "report" ? "template" : "set"}`;
 
   async function patchMeta(field: MetaField, value: MetaValue): Promise<void> {
     if (!ticket || isDeleted) return;
@@ -1317,9 +1305,8 @@
     });
   });
 
-  /** The CLI twin on the banner: click copies it. */
-  async function copyRestoreCli(): Promise<void> {
-    const text = `ticket task ${ticketId} restore`;
+  /** A CLI twin (the deleted banner, an empty document): click copies it. */
+  async function copyCli(text: string): Promise<void> {
     try {
       await copyText(text);
       toast(`copied ${text}`);
@@ -1344,6 +1331,12 @@
   }}
   onbeforeunload={onBeforeUnload}
 />
+
+{#snippet cliTwin(command: string, testid: string)}
+  <button type="button" class="cli" title="copy the CLI command" onclick={() => void copyCli(command)}
+    ><code data-testid={testid}>{command}</code></button
+  >
+{/snippet}
 
 <section
   class="detail"
@@ -1379,12 +1372,7 @@
           >
             {restoring ? "Restoring…" : "Restore"}
           </button>
-          <button
-            type="button"
-            class="cli"
-            title="copy the CLI command"
-            onclick={() => void copyRestoreCli()}
-          ><code data-testid="detail-restore-cli">ticket task {ticketId} restore</code></button>
+          {@render cliTwin(`ticket task ${ticketId} restore`, "detail-restore-cli")}
         </span>
       </div>
     {/if}
@@ -1564,23 +1552,17 @@
         {/if}
 
         <div class="tabs" data-testid="editor-tabs">
-          <button
-            type="button"
-            data-testid="tab-desc"
-            class:active={tab === "desc"}
-            onclick={() => switchTab("desc")}
-          >
-            Description{#if panes.desc.dirty}<span class="mark dirty" title="unsaved changes">•</span>{/if}{#if panes.desc.stale}<span class="mark stale" title="changed externally">!</span>{/if}
-          </button>
-          <button
-            type="button"
-            data-testid="tab-spec"
-            class:active={tab === "spec"}
-            onclick={() => switchTab("spec")}
-          >
-            Spec{#if panes.spec.dirty}<span class="mark dirty" title="unsaved changes">•</span>{/if}{#if panes.spec.stale}<span class="mark stale" title="changed externally">!</span>{/if}
-          </button>
-          <!-- TCK-0099: every thread on both documents, beside Questions. -->
+          {#each allPanes as pane (pane.tab)}
+            <button
+              type="button"
+              data-testid={`tab-${pane.tab}`}
+              class:active={tab === pane.tab}
+              onclick={() => switchTab(pane.tab)}
+            >
+              {docTitle(pane.tab)}{#if pane.dirty}<span class="mark dirty" title="unsaved changes">•</span>{/if}{#if pane.stale}<span class="mark stale" title="changed externally">!</span>{/if}
+            </button>
+          {/each}
+          <!-- TCK-0099: every thread on every document, beside Questions. -->
           <button
             type="button"
             data-testid="tab-comments"
@@ -1735,11 +1717,11 @@
                        Edit (or `e`) is the one CTA, and the copy says so. -->
                   <div class="doc-empty" data-testid="editor-empty">
                     {#if isDeleted}
-                      <p class="headline">No {emptyNoun}.</p>
+                      <p class="headline">No {DOC_NAMES[activePane.tab]}.</p>
                     {:else}
-                      <p class="headline">No {emptyNoun} yet — what does done look like?</p>
+                      <p class="headline">No {DOC_NAMES[activePane.tab]} yet — {EMPTY_PROMPTS[activePane.tab]}</p>
                       <p class="dim">Press <kbd>e</kbd> or Edit above to write it.</p>
-                      <p class="dim">From the CLI: <code>ticket task {ticketId} {activePane.tab} set</code></p>
+                      <p class="dim">From the CLI: {@render cliTwin(emptyCli(activePane.tab), "editor-empty-cli")}</p>
                     {/if}
                   </div>
                 {:else}
@@ -1807,14 +1789,11 @@
               </div>
             {/if}
           </div>
-          {#if desc.error && activePane.tab === "desc"}
-            <p class="error">{(desc.error as Error).message}</p>
-          {/if}
-          {#if spec.error && activePane.tab === "spec"}
-            <p class="error">{(spec.error as Error).message}</p>
+          {#if contents[activePane.tab].error}
+            <p class="error">{(contents[activePane.tab].error as Error).message}</p>
           {/if}
         {:else if tab === "comments"}
-          <!-- TCK-0099: the Comments tab — every thread, both documents.
+          <!-- TCK-0099: the Comments tab — every thread, every document.
                A row opens its thread on the anchor (switching tabs); the
                filter's levels decide whether resolved/removed rows list.
                No author column: comments are author-blind (SPEC §4.2). -->
@@ -1831,7 +1810,7 @@
                   ? "No comments match the filter."
                   : isDeleted
                     ? "No comments."
-                    : "No comments yet — select text in the description or spec to comment."}
+                    : "No comments yet — select text in the description, spec or report to comment."}
               </p>
             {:else}
               <ul class="threads">
@@ -1848,7 +1827,7 @@
                     data-status={row.status}
                   >
                     <p class="thread-meta">
-                      <span class="thread-doc">{docNames[row.target].replace(/^./, (c) => c.toUpperCase())}</span>
+                      <span class="thread-doc">{docTitle(row.target)}</span>
                       <span class="thread-status" data-status={row.status}>{row.status === "closed" ? "resolved" : row.status}</span>
                       {#if row.drifted}<span class="thread-flag">drifted</span>{/if}
                       {#if row.deleted_at}<span class="thread-flag">removed</span>{/if}
@@ -1858,7 +1837,7 @@
                       type="button"
                       class="thread-quote"
                       data-testid="comment-row-open"
-                      title="show this thread in the {docNames[row.target]}"
+                      title="show this thread in the {DOC_NAMES[row.target]}"
                       onclick={() => void jumpToComment(row)}
                     >{excerpt(row.src_text)}</button>
                     <div class="thread-body" data-testid="comment-row-text">
@@ -2201,6 +2180,14 @@
                 {ticket.spec_hash.slice(0, 8)}
               </dd>
             </div>
+            {#if ticket.report && ticket.report_hash}
+              <div>
+                <dt>Report hash</dt>
+                <dd class="mono" data-testid="meta-report-hash" title={ticket.report_hash}>
+                  {ticket.report_hash.slice(0, 8)}
+                </dd>
+              </div>
+            {/if}
           </dl>
           <section class="sync" data-testid="sync-probe">
             <button type="button" class="tk-btn tk-btn-secondary" onclick={() => void checkSync()} disabled={syncState === "checking"}>
@@ -2575,8 +2562,10 @@
   select {
     padding-right: var(--tk-select-pad-end);
   }
+  /* TCK-071v: wraps, so that the page never scrolls sideways. */
   .tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--tk-space-2);
     margin-bottom: var(--tk-space-3);
   }
@@ -2596,6 +2585,13 @@
   .tabs button.active {
     border-bottom-color: var(--tk-accent);
     color: var(--tk-text);
+  }
+  /* Five tabs in one row on most phones. */
+  .tight .tabs {
+    gap: var(--tk-space-1);
+  }
+  .tight .tabs button {
+    padding-inline: var(--tk-space-1);
   }
   .mark.stale {
     color: var(--tk-danger);
@@ -2630,15 +2626,16 @@
     flex-wrap: wrap;
     gap: var(--tk-space-2);
   }
-  .deleted .cli {
+  .cli {
     background: none;
     border: none;
     color: var(--tk-text-muted);
     cursor: copy;
+    font: inherit;
     padding: 0;
   }
-  .deleted .cli:hover code,
-  .deleted .cli:focus-visible code {
+  .cli:hover code,
+  .cli:focus-visible code {
     color: var(--tk-accent);
   }
   .status-text {

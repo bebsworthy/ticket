@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-071v — The report in the web UI.** The ticket page has a Report tab
+  between Spec and Comments: read it, edit it, comment on a selection, like the
+  description and the spec; a comment on the report opens there. An empty report
+  offers the `report template` command to copy, and ⌘K labels a match in a
+  report and opens it there. In `brief`, assets the report references are
+  `linked from report` (markdown format 33).
 - **TCK-3ejs — Agents write the report, and the next one reads it.** `brief`
   shows the ticket's report and the Result and Decisions of its blockers and
   children, and asks for a report before `move done`. Moving to done without

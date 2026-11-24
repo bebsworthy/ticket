@@ -255,7 +255,9 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     return respond(
       q === "xylophone"
         ? [{ id: "TCK-0003", score: 0.5, hits: [{ source: "desc", snippet: "…xylophone solo…" }] }]
-        : [],
+        : q === "zither"
+          ? [{ id: "TCK-0003", score: 0.5, hits: [{ source: "report", snippet: "chose a «zither»" }] }]
+          : [],
     );
   }
   if (path === "/api/lookup") {
@@ -1081,6 +1083,17 @@ describe("command palette full-text fallback (TCK-0055)", () => {
       { q: "xylophone", scope: "title" },
       { q: "xylophone", scope: "all" },
     ]);
+  });
+
+  it("a match in the report says so, and opens the report (TCK-071v)", async () => {
+    await goto("/TCK");
+    mountApp();
+    await openAndType("zither");
+    const row = await waitForNode('[data-testid="palette-result"][data-id="TCK-0003"]');
+    expect(row.textContent).toContain("report match");
+    (row as HTMLElement).click();
+    flushSync();
+    expect(location.pathname + location.search).toBe("/TCK/t/TCK-0003?tab=report");
   });
 
   it("snippet hits render as <mark>, never as raw «» markers (TCK-0095)", async () => {

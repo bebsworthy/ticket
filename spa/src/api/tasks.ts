@@ -5,6 +5,7 @@ import { request, withQuery } from "./envelope.ts";
 import type {
   ContentData,
   ContentSetData,
+  ContentTarget,
   SimilarData,
   TaskBriefData,
   TaskChainData,
@@ -91,8 +92,6 @@ export function taskDelete(id: string, purge = false): Promise<HintedData> {
 export function taskRestore(id: string): Promise<HintedData> {
   return request("POST", `/api/tasks/${encodeURIComponent(id)}/restore`, undefined);
 }
-
-export type ContentTarget = "desc" | "spec";
 
 export function contentGet(id: string, target: ContentTarget): Promise<ContentData> {
   return request("GET", `/api/tasks/${encodeURIComponent(id)}/${target}`);

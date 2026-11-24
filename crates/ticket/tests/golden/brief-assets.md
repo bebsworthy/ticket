@@ -13,7 +13,7 @@ Build the [agreed page](assets/question-page-v2.html).
 
 ## Assets
 
-Files in docs/tasks/TCK-ba2n-Links_Between_Tickets/assets/ — `linked` marks the ones the description or spec references.
+Files in docs/tasks/TCK-ba2n-Links_Between_Tickets/assets/ — `linked` marks the ones the description, spec or report references.
 
 - a-87hs9a6 · question-page-v2.html · html · 45 B · linked from spec
   Question page mockup — agreed 2026-11-14

@@ -47,6 +47,8 @@ export interface Ticket {
   status_history?: StatusEntry[];
   desc_hash: string;
   spec_hash: string;
+  /** TCK-z7vr. Optional: absent on an older server. */
+  report_hash?: string;
   revision: string;
   /** TCK-0137: who holds the ticket (set by `claim`), null when nobody.
    * Optional — absent on an older server. */
@@ -57,6 +59,8 @@ export interface Ticket {
   lease?: { ttl: number; expires_at: string };
   description: string;
   spec: string;
+  /** TCK-z7vr: the implementation report; empty until one is written. */
+  report?: string;
   deleted_at: string | null;
 }
 
@@ -247,9 +251,12 @@ export interface TaskShowData extends Readiness {
   status_notes?: StatusNote[];
 }
 
-/** `GET|PUT /api/tasks/{id}/desc|spec` data. */
+/** A ticket's document (`lib/documents.ts`). */
+export type ContentTarget = "desc" | "spec" | "report";
+
+/** `GET|PUT /api/tasks/{id}/desc|spec|report` data. */
 export interface ContentData {
-  target: "desc" | "spec";
+  target: ContentTarget;
   hash: string;
   content: string;
   /** TCK-0137: the ticket's revision when read — sent back as the save's
@@ -266,11 +273,11 @@ export interface ReanchorCounts {
   drifted: number;
 }
 
-/** `PUT /api/tasks/{id}/desc|spec` data (task/mod.rs content_with) — the
+/** `PUT /api/tasks/{id}/desc|spec|report` data (task/mod.rs content_with) — the
  * mutation summary's JSON twin (the SPA formats the same line the CLI
  * prints; `warnings`/`notes` merge in on the drift channel). */
 export interface ContentSetData {
-  target: "desc" | "spec";
+  target: ContentTarget;
   op: "set" | "append";
   old_lines: number;
   new_lines: number;
@@ -289,7 +296,7 @@ export interface ContentSetData {
 export interface CommentView {
   id: string;
   date: string;
-  target: "desc" | "spec" | "report";
+  target: ContentTarget;
   target_revision: string;
   from: string;
   to: string;

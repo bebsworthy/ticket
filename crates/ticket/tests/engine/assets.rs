@@ -1941,4 +1941,16 @@ fn the_brief_links_an_asset_by_a_former_name_that_still_means_it() {
     let second = out.data["asset"]["id"].as_str().expect("id").to_string();
     assert!(line(&mut edit, &second).ends_with("· linked from spec"));
     assert!(!line(&mut edit, &first).contains("linked from"));
+    // TCK-071v: the report counts too.
+    ticket::task::content_with(
+        &mut edit.resolved,
+        &id,
+        ticket::store::ContentTarget::Report,
+        ticket::task::ContentOp::Set,
+        "Built [x](assets/x.html), then [y](assets/y.html).\n".as_bytes(),
+        false,
+    )
+    .expect("report");
+    assert!(line(&mut edit, &second).ends_with("· linked from spec, report"));
+    assert!(line(&mut edit, &first).ends_with("· linked from report"));
 }

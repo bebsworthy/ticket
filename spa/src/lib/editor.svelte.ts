@@ -22,18 +22,16 @@
 // against out-of-order responses exactly like the board's moves).
 
 import { canonicalizeDocument } from "./markdown/anchor.ts";
-import type { ContentSetData, Ticket } from "../api/types.ts";
+import type { ContentSetData, ContentTarget, Ticket } from "../api/types.ts";
 
 // --- the draft crash guard -----------------------------------------------------------
 
-export type EditorTab = "desc" | "spec";
-
 /** localStorage key per ticket+tab (crash guard; cleared on save/revert). */
-export function draftKey(id: string, tab: EditorTab): string {
+export function draftKey(id: string, tab: ContentTarget): string {
   return `ticket.spa.draft.${id}.${tab}`;
 }
 
-export function loadDraft(id: string, tab: EditorTab): string | null {
+export function loadDraft(id: string, tab: ContentTarget): string | null {
   try {
     return localStorage.getItem(draftKey(id, tab));
   } catch {
@@ -41,7 +39,7 @@ export function loadDraft(id: string, tab: EditorTab): string | null {
   }
 }
 
-export function persistDraft(id: string, tab: EditorTab, text: string): void {
+export function persistDraft(id: string, tab: ContentTarget, text: string): void {
   try {
     localStorage.setItem(draftKey(id, tab), text);
   } catch {
@@ -49,7 +47,7 @@ export function persistDraft(id: string, tab: EditorTab, text: string): void {
   }
 }
 
-export function clearDraft(id: string, tab: EditorTab): void {
+export function clearDraft(id: string, tab: ContentTarget): void {
   try {
     localStorage.removeItem(draftKey(id, tab));
   } catch {
@@ -116,7 +114,7 @@ export class EditorPane {
 
   constructor(
     readonly id: string,
-    readonly tab: EditorTab,
+    readonly tab: ContentTarget,
   ) {
     // Crash guard first: a stored draft survives into the session (the
     // server content becomes its baseline when it lands).

@@ -33,7 +33,7 @@ export function themeDelete(slug: string): Promise<{ deleted: string }> {
 
 // --- search ------------------------------------------------------------------------
 
-export type SearchScope = "title" | "desc" | "spec" | "comments" | "questions" | "all";
+export type SearchScope = "title" | "desc" | "spec" | "report" | "comments" | "questions" | "all";
 
 export function search(
   q: string,
