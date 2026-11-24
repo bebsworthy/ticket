@@ -18,6 +18,7 @@ import type { ProjectRow, TaskShowData, ThemeRow } from "../api/types.ts";
 import { peekQuery, projectKey } from "../state/queries.svelte.ts";
 import { boardCommands, requestBoardCommand } from "./boardCommands.svelte.ts";
 import { requestParentPicker } from "./relationsCommands.svelte.ts";
+import { copyText } from "./clipboard.ts";
 import { requestRestore } from "./detailCommands.svelte.ts";
 import { help } from "./help.svelte.ts";
 import { router } from "./router.svelte.ts";
@@ -137,7 +138,7 @@ export function buildPaletteCommands(
       // execute, and clipboard failure here degrades to a silent no-op.
       run: () => {
         const url = `${location.origin}/${code}/t/${encodeURIComponent(id)}`;
-        void navigator.clipboard?.writeText(url).catch(() => undefined);
+        void copyText(url).catch(() => undefined);
       },
     });
     // TCK-0116: the parent verbs on this ticket (Open parent only when

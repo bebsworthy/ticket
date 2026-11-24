@@ -154,7 +154,9 @@ setting that launchd does not have; give it to the server with
 defaults write dev.ticket.menubar serverEnvironment -dict TICKET_ACTOR "Ada"
 ```
 
-and restart the app and the server.
+and restart the app and the server. `~/.config/ticket/serve.toml` (README,
+"From a phone") needs none of this: the server reads it from the home directory
+at its start.
 
 ## CI
 

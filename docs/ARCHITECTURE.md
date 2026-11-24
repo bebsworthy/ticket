@@ -175,7 +175,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `changes.rs` the tickets in one snapshot and the marks; `lookup.rs` tickets and questions by a whole id or its start; `reader.rs` the read-only handle and the change probe of the cross-project routes; `dev_guard.rs` keeps a debug build from migrating its own checkout's tracker |
-| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
+| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `allowed_hosts.rs` (the user's extra host names, `~/.config/ticket/serve.toml`) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 
@@ -280,7 +280,9 @@ is just a hand edit the next import applies. `history.log`,
 
 **Serve and live updates.** `ticket serve` binds 127.0.0.1, and
 `server/guard.rs` refuses a foreign `Host` or a foreign `Origin` on a
-write before any handler runs (403, SPEC §7 "Request boundary"). The project
+write before any handler runs (403, SPEC §7 "Request boundary"); names listed
+in the user's `serve.toml` are its own too (`server/allowed_hosts.rs`,
+TCK-vrm8). The project
 is in the URL: every project-scoped route, SSE included, is
 `/api/projects/{CODE}/…`, resolved once by the `ProjectPath` extractor
 (`server/api.rs`) into `AppState::project`'s per-shortcode cache. Global

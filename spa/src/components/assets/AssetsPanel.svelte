@@ -23,6 +23,7 @@
   import { assetReference } from "../../lib/assetRefs.ts";
   import { removals } from "../../lib/assetRemoval.svelte.ts";
   import { clipboardName, uploadQueue } from "../../lib/assetUpload.svelte.ts";
+  import { copyText } from "../../lib/clipboard.ts";
   import { assetUrlMap } from "../../lib/assetUrls.ts";
   import { compact } from "../../lib/compact.svelte.ts";
   import { inEditable, ownKeys } from "../../lib/ownKeys.ts";
@@ -192,7 +193,7 @@
 
   async function copyReference(asset: Asset): Promise<void> {
     try {
-      await navigator.clipboard.writeText(assetReference(asset));
+      await copyText(assetReference(asset));
       onToast(`copied: ${assetReference(asset)}`);
     } catch {
       onToast(assetReference(asset)); // denied: the reference itself, to select

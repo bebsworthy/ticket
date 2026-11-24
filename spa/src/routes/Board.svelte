@@ -98,6 +98,7 @@
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   // TCK-0058: the multi-selection state machine (pure lib, see there).
   import { columnStep, prune, rangeTo, toggle } from "../lib/boardSelection.ts";
+  import { copyText } from "../lib/clipboard.ts";
   import type { LaneView } from "../lib/lastView.ts";
   import { layout } from "../lib/layout.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
@@ -692,7 +693,7 @@
 
   async function copyId(ticket: Ticket): Promise<void> {
     try {
-      await navigator.clipboard.writeText(ticket.id);
+      await copyText(ticket.id);
       toast(`copied ${ticket.id}`);
     } catch {
       toast(ticket.id); // clipboard unavailable — show the id to copy by eye
@@ -743,7 +744,7 @@
   async function copyBrief(ticket: Ticket): Promise<void> {
     try {
       const data = await taskBrief(ticket.id);
-      await navigator.clipboard.writeText(data.brief);
+      await copyText(data.brief);
       toast(`copied the ${ticket.id} brief`);
     } catch (error) {
       toast(`copy failed: ${(error as Error).message}`);

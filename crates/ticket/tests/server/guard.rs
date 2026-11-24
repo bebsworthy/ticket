@@ -7,11 +7,14 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::process::Stdio;
 use std::time::Duration;
 
 use crate::common;
+use crate::serve::serve_to_completion;
 use common::api::{dump_db_raw, dump_mirror_tree};
-use common::serve::{request_exact, Reply, ServeOpts, Server};
+use common::serve::{request_exact, sigterm, write_serve_toml, Reply, ServeOpts, Server};
+use common::world::World;
 use serde_json::json;
 
 type Headers<'a> = &'a [(&'a str, &'a str)];
@@ -430,4 +433,334 @@ fn own_origin_and_originless_writes_are_accepted() {
         let bytes = send("GET", &format!("{tasks}/{id}/assets/{raw}"), b"");
         assert_eq!(bytes.body, b"\x00\xff raw \r\n\r\n bytes");
     }
+}
+
+// --- `allowed_hosts` (TCK-vrm8) ----------------------------------------------------
+
+/// The name of the tests' machine on the tests' tailnet.
+const NAME: &str = "my-mac.example.ts.net";
+
+fn listed() -> ServeOpts {
+    ServeOpts::new("TCK").serve_toml("allowed_hosts = [\"My-Mac.example.ts.net\"]\n")
+}
+
+#[test]
+fn a_listed_host_reads_every_route_with_any_port() {
+    let server = Server::spawn(listed());
+    for host in [
+        NAME,
+        "my-mac.example.ts.net:7878",
+        "MY-MAC.Example.ts.net:443",
+    ] {
+        for path in PATHS {
+            if path.ends_with("/events") {
+                assert_eq!(sse_status(&server, path, host), 200, "{host} {path}");
+                continue;
+            }
+            // Every route answers as it does under a loopback name.
+            let reply = get(&server, path, &[("Host", host)]);
+            let local = get(&server, path, &[("Host", "127.0.0.1")]);
+            assert_eq!(reply.status, local.status, "{host} {path}");
+            assert_ne!(reply.status, 403, "{host} {path}");
+            assert_eq!(reply.header("access-control-allow-origin"), "", "{path}");
+        }
+    }
+    // The loopback names go on working, and only 127.0.0.1 is bound.
+    let reply = get(&server, "/api/health", &[("Host", "localhost")]);
+    assert_eq!(reply.status, 200);
+}
+
+#[test]
+fn hosts_that_are_not_listed_exactly_are_refused() {
+    let server = Server::spawn(listed());
+    let hosts = [
+        "example.ts.net",
+        "my-mac",
+        "my-mac.example",
+        "other.example.ts.net",
+        "evil.my-mac.example.ts.net",
+        "evil-my-mac.example.ts.net",
+        "my-mac.example.ts.net.evil.example",
+        "my-mac.example.ts.network",
+        "my-mac.example.ts.net.",
+        "my-mac.example.ts.net.:7878",
+        "my-mac.example.ts.net:",
+        "my-mac.example.ts.net:x",
+        "my-mac.example.ts.net:65536",
+        "my-mac.example.ts.net@evil.example",
+        "evil.example@my-mac.example.ts.net",
+        "my-mac.example.ts.net, evil.example",
+        "my%2dmac.example.ts.net",
+        "m\u{443}-mac.example.ts.net",
+        "xn--m-mac-x4f.example.ts.net",
+        "evil.example",
+    ];
+    for target in ["/", "/api/projects/TCK/tasks", "/api/events"] {
+        for host in hosts {
+            let reply = get(&server, target, &[("Host", host)]);
+            assert_refused(&reply, "Host", &format!("{target} {host:?}"));
+            // The refusal tells the page neither the names nor their number.
+            let body = reply.json();
+            assert_eq!(
+                body["error"]["details"]["accepted"],
+                json!(["127.0.0.1", "localhost", "[::1]"])
+            );
+            let message = body["error"]["message"].as_str().expect("message");
+            assert!(message.contains("serve.toml"), "{message}");
+            assert_eq!(message.matches(NAME).count(), host.matches(NAME).count());
+        }
+        let own = ("Host", NAME);
+        for headers in [
+            [own, own],
+            [own, ("Host", "127.0.0.1")],
+            [("Host", "127.0.0.1"), own],
+            [("Host", "evil.example"), own],
+            [("Host", "evil.example"), ("X-Forwarded-Host", NAME)],
+            [
+                ("Host", "evil.example"),
+                ("Forwarded", "host=my-mac.example.ts.net"),
+            ],
+        ] {
+            let reply = get(&server, target, &headers);
+            assert_refused(&reply, "Host", &format!("{target} {headers:?}"));
+        }
+        let absolute = format!("http://evil.example{target}");
+        assert_refused(&get(&server, &absolute, &[own]), "Host", &absolute);
+    }
+}
+
+#[test]
+fn a_listed_host_takes_writes_of_its_own_http_and_https_origin() {
+    let server = Server::spawn(listed());
+    let tasks = "/api/projects/TCK/tasks";
+    for (host, origin) in [
+        // `tailscale serve --http=7878`
+        (
+            "my-mac.example.ts.net:7878",
+            Some("http://my-mac.example.ts.net:7878"),
+        ),
+        // `--http=80`, `--https=443`, `--https=8443`
+        (NAME, Some("http://my-mac.example.ts.net")),
+        (NAME, Some("https://my-mac.example.ts.net")),
+        (
+            "my-mac.example.ts.net:8443",
+            Some("https://my-mac.example.ts.net:8443"),
+        ),
+        (
+            "my-mac.example.ts.net:443",
+            Some("https://my-mac.example.ts.net"),
+        ),
+        (NAME, None),
+    ] {
+        let mut headers = vec![
+            ("Host", host),
+            // What a TLS-ending proxy adds says nothing here.
+            ("X-Forwarded-Proto", "https"),
+        ];
+        headers.extend(origin.map(|origin| ("Origin", origin)));
+        let send = |method: &str, path: &str, body: &[u8]| {
+            let reply = request_exact(server.port, method, path, &headers, Some(body));
+            let context = format!("{method} {path} {headers:?}");
+            assert_eq!(reply.status, 200, "{context}: {}", reply.body_str());
+            reply
+        };
+        let created = send("POST", tasks, br#"{"title":"Mine"}"#).json();
+        let id = created["data"]["ticket"]["id"].as_str().expect("id");
+        let upload = send(
+            "POST",
+            &format!("{tasks}/{id}/assets?filename=seed.txt"),
+            b"seed",
+        );
+        let upload = upload.json();
+        let asset = upload["data"]["asset"]["id"].as_str().expect("asset id");
+        for (method, path, _, body) in writes(id, asset) {
+            send(method, &path, body);
+        }
+    }
+}
+
+#[test]
+fn a_listed_host_refuses_every_other_origin_and_writes_nothing() {
+    let server = Server::spawn(listed());
+    let tasks = "/api/projects/TCK/tasks";
+    let before = dump(&server);
+    let post = |headers: Headers| {
+        request_exact(
+            server.port,
+            "POST",
+            tasks,
+            headers,
+            Some(br#"{"title":"Planted"}"#),
+        )
+    };
+    for (host, origins) in [
+        (
+            "my-mac.example.ts.net:7878",
+            [
+                "http://evil.example",
+                "null",
+                "",
+                "http://localhost:7878",
+                "http://my-mac.example.ts.net",
+                "https://my-mac.example.ts.net",
+                "http://my-mac.example.ts.net:3000",
+                "https://my-mac.example.ts.net:7878/",
+                "https://evil.my-mac.example.ts.net:7878",
+                "https://my-mac.example.ts.net.evil.example:7878",
+                "https://my-mac.example.ts.net.:7878",
+            ],
+        ),
+        (
+            NAME,
+            [
+                "https://evil.example",
+                "null",
+                "",
+                "https://localhost",
+                "http://my-mac.example.ts.net:443",
+                "https://my-mac.example.ts.net:80",
+                "http://my-mac.example.ts.net:3000",
+                "https://my-mac.example.ts.net/",
+                "https://evil.my-mac.example.ts.net",
+                "https://my-mac.example.ts.net@evil.example",
+                "https://my-mac.example.ts.net.",
+            ],
+        ),
+    ] {
+        for origin in origins {
+            let reply = post(&[("Host", host), ("Origin", origin)]);
+            assert_refused(&reply, "Origin", &format!("{host} {origin:?}"));
+            let own = [format!("http://{host}"), format!("https://{host}")];
+            assert_eq!(reply.json()["error"]["details"]["accepted"], json!(own));
+        }
+        let own = ("Origin", format!("http://{host}"));
+        let twice = [("Host", host), (own.0, &*own.1), (own.0, &*own.1)];
+        assert_refused(&post(&twice), "Origin", host);
+    }
+    // A listed name opens nothing under the loopback names.
+    let host = format!("127.0.0.1:{}", server.port);
+    for origin in [format!("https://{host}"), format!("https://{NAME}")] {
+        let reply = post(&[("Host", &host), ("Origin", &origin)]);
+        assert_refused(&reply, "Origin", &origin);
+    }
+    // DNS rebinding.
+    let rebound = [("Host", "evil.example"), ("Origin", "http://evil.example")];
+    assert_refused(&post(&rebound), "Host", "rebound");
+    assert_eq!(dump(&server), before);
+}
+
+/// What a project brings along adds no name: not its own files, not the
+/// directory the server starts in.
+#[test]
+fn only_the_home_directory_lists_hosts() {
+    let mut server = Server::spawn(ServeOpts::new("TCK"));
+    let text = format!("allowed_hosts = [\"{NAME}\"]\n");
+    write_serve_toml(&server.root, &text);
+    for path in [".ticket/serve.toml", "serve.toml"] {
+        std::fs::write(server.root.join(path), &text).expect("planted");
+    }
+    let config = server.root.join(".ticket/config.toml");
+    let own = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(&config, format!("{text}{own}")).expect("planted");
+    let registry = std::fs::read_to_string(&server.registry_file).expect("registry");
+    std::fs::write(&server.registry_file, format!("{text}{registry}")).expect("planted");
+    server.restart();
+    let reply = get(&server, "/api/health", &[("Host", NAME)]);
+    assert_refused(&reply, "Host", "planted");
+}
+
+/// Every startup line of a server with this `serve.toml`.
+fn startup_lines(serve_toml: Option<&str>) -> Vec<String> {
+    let world = World::new();
+    if let Some(text) = serve_toml {
+        write_serve_toml(&world.home(), text);
+    }
+    let project = world.dir("project");
+    world.cli(&project).run(["init", "TCK"]).ok();
+    let spa = world.dir("spa");
+    std::fs::write(spa.join("index.html"), "<html>spa</html>").expect("spa index");
+    let mut child = world
+        .ticket()
+        .env("TICKET_SPA_DIR", &spa)
+        .current_dir(&project)
+        .args(["serve", "--port", "0", "--no-open"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let mut stderr = BufReader::new(child.stderr.take().expect("stderr"));
+    let mut first = String::new();
+    stderr.read_line(&mut first).expect("startup line");
+    let port = first
+        .trim()
+        .rsplit(':')
+        .next()
+        .and_then(|tail| tail.parse().ok());
+    let port: u16 = port.unwrap_or_else(|| panic!("no port in {first:?}"));
+    // Answering means the startup lines are all out.
+    let reply = request_exact(port, "GET", "/api/health", &[("Host", "127.0.0.1")], None);
+    assert_eq!(reply.status, 200);
+    sigterm(&child);
+    let rest: Vec<String> = stderr.lines().map(|line| line.expect("line")).collect();
+    child.wait().expect("wait");
+    let url = format!("ticket serve · TCK · http://127.0.0.1:{port}");
+    assert_eq!(first.trim_end(), url, "the bound address never changes");
+    rest
+}
+
+#[test]
+fn startup_names_the_listed_hosts_and_what_they_open() {
+    let plain = startup_lines(None);
+    assert!(
+        !plain.iter().any(|line| line.contains("warning:")),
+        "{plain:?}"
+    );
+    for unset in ["", "allowed_hosts = []\n", "# allowed_hosts = [\"x\"]\n"] {
+        assert_eq!(startup_lines(Some(unset)), plain, "{unset:?}");
+    }
+    let listed = startup_lines(Some(
+        "allowed_hosts = [\"My-Mac.example.ts.net\", \"b.example\"]",
+    ));
+    assert_eq!(listed[0], plain[0]);
+    assert_eq!(
+        listed[1],
+        "warning: also answering to `my-mac.example.ts.net`, `b.example` (`allowed_hosts` in \
+         ~/.config/ticket/serve.toml) — there is no login: anyone who can reach these names can \
+         read and change every registered project"
+    );
+    assert_eq!(listed[2..], plain[1..]);
+}
+
+#[test]
+fn serve_refuses_to_start_on_a_setting_it_cannot_read() {
+    let world = World::new();
+    let project = world.dir("project");
+    world.cli(&project).run(["init", "TCK"]).ok();
+    let refused = |text: &str| {
+        write_serve_toml(&world.home(), text);
+        let args = ["--port", "0", "--no-open"];
+        let (code, stderr) = serve_to_completion(&world, None, &project, &args);
+        assert_eq!(code, 1, "{text:?}: {stderr}");
+        assert!(!stderr.contains("ticket serve ·"), "{text:?}: {stderr}");
+        assert!(stderr.contains("serve.toml"), "{text:?}: {stderr}");
+        stderr
+    };
+    for entry in [
+        "",
+        "*",
+        "*.example.ts.net",
+        "http://b.example",
+        "b.example:80",
+        "10.0.0.1",
+    ] {
+        // One good name does not carry a bad one.
+        let stderr = refused(&format!("allowed_hosts = [\"{NAME}\", \"{entry}\"]"));
+        assert!(
+            stderr.contains(&format!("\"{entry}\"")),
+            "{entry:?}: {stderr}"
+        );
+    }
+    refused("allowed_hosts = \"my-mac.example.ts.net\"");
+    refused("allow_hosts = [\"my-mac.example.ts.net\"]");
+    refused("allowed_hosts = [");
 }

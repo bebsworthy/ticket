@@ -2,15 +2,16 @@
   // ConflictCommands — the acceptance surface for sync conflicts
   // (TCK-0018/0020/0023): the byte-pinned resolve commands rendered as
   // copyable code lines, VERBATIM (never re-formatted, never truncated —
-  // agents relay these strings into a terminal). Copy uses the clipboard
-  // API when available; jsdom tests assert the rendered text.
+  // agents relay these strings into a terminal).
+  import { copyText } from "../lib/clipboard.ts";
+
   let { commands, reason = null }: { commands: string[]; reason?: string | null } = $props();
 
   let copied = $state<number | null>(null);
 
   async function copy(index: number, command: string): Promise<void> {
     try {
-      await navigator.clipboard.writeText(command);
+      await copyText(command);
       copied = index;
       setTimeout(() => {
         copied = null;

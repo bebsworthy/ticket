@@ -59,6 +59,8 @@ pub struct ServeOpts {
     pub spa: Spa,
     /// `$TICKET_EMBED_MODELS_DIR` override (default: the world's).
     pub models: Option<PathBuf>,
+    /// The world's `~/.config/ticket/serve.toml` (TCK-vrm8).
+    pub serve_toml: Option<String>,
     /// Extra `serve` arguments after `--port 0`.
     pub args: Vec<String>,
     /// Run the browser opener (`false` passes `--no-open`).
@@ -73,6 +75,7 @@ impl ServeOpts {
             env: Vec::new(),
             spa: Spa::Stub,
             models: None,
+            serve_toml: None,
             args: Vec::new(),
             open: false,
         }
@@ -97,6 +100,12 @@ impl ServeOpts {
 
     pub fn models(mut self, dir: &Path) -> ServeOpts {
         self.models = Some(dir.to_path_buf());
+        self
+    }
+
+    /// Write `text` to the world's `~/.config/ticket/serve.toml`.
+    pub fn serve_toml(mut self, text: &str) -> ServeOpts {
+        self.serve_toml = Some(text.to_string());
         self
     }
 
@@ -242,6 +251,9 @@ impl Server {
                 dir
             }
         };
+        if let Some(text) = &opts.serve_toml {
+            write_serve_toml(&world.home(), text);
+        }
         init(&world, &root, &opts.shortcode);
         let extra_roots = opts
             .extra_projects
@@ -287,6 +299,13 @@ impl Server {
     pub fn wait_within(&mut self, limit: Duration) -> i32 {
         self.process.wait_within(limit)
     }
+}
+
+/// `<home>/.config/ticket/serve.toml`.
+pub fn write_serve_toml(home: &Path, text: &str) {
+    let dir = home.join(".config").join("ticket");
+    std::fs::create_dir_all(&dir).expect("config dir");
+    std::fs::write(dir.join("serve.toml"), text).expect("serve.toml");
 }
 
 fn init(world: &World, project: &Path, shortcode: &str) {

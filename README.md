@@ -185,6 +185,40 @@ under `/api/projects/<CODE>/…` (no default project), plus the global
 `/api/projects`, `/api/health`, `/api/questions`, `/api/lookup` and
 `/api/events`. It binds loopback only and has no auth.
 
+### From a phone
+
+`ticket serve` listens on 127.0.0.1 and answers to no other host name unless
+you list it. With [Tailscale](https://tailscale.com) on the computer and the
+phone, for a computer named `my-mac.example.ts.net` (`tailscale status` shows
+yours):
+
+1. Put the name in `~/.config/ticket/serve.toml`, without scheme or port:
+
+   ```toml
+   allowed_hosts = ["my-mac.example.ts.net"]
+   ```
+
+   Then restart `ticket serve` (the menubar app's server too). It prints the
+   names it answers to, and refuses to start on an entry it cannot use.
+2. Let Tailscale pass requests on, in one of two ways:
+
+   ```sh
+   tailscale serve --bg --http=7878 7878    # http://my-mac.example.ts.net:7878/
+   tailscale serve --bg --https=443 7878    # https://my-mac.example.ts.net/
+   ```
+
+   The second needs HTTPS certificates turned on for your tailnet, and is the
+   one for a browser that insists on https. `tailscale serve status` lists
+   what is on; `tailscale serve --http=7878 off` turns the first off.
+
+There is no login. **Anyone your tailnet lets reach that name can read and
+change every registered project**, so share neither the machine nor the port
+with people you would not give your laptop to, and never use
+`tailscale funnel`, which opens it to the internet. List only names that you
+control. Any other tunnel or reverse proxy works the same way if it passes
+the browser's `Host` header on unchanged. An SSH port forward to `localhost`
+needs no setting.
+
 ### macOS menubar app
 
 ```sh

@@ -64,7 +64,7 @@ fn http_request(port: u16, method: &str, path: &str) -> Reply {
 }
 
 /// Run `serve` to completion (error paths); returns (exit code, stderr).
-fn serve_to_completion(
+pub(crate) fn serve_to_completion(
     world: &World,
     spa: Option<&Path>,
     dir: &Path,

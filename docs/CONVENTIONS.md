@@ -320,6 +320,11 @@ discover a new gotcha, add it here under its area.
   refuses a request without one). Vite's string proxy shorthand
   (`'/api': 'http://…'`) implies `changeOrigin: true`, which rewrites `Host`
   but not `Origin`, so every write through it is a 403: keep the object form.
+- The SPA also runs under a listed host name over plain http (SPEC §7
+  `allowed_hosts`), which is not a secure context: no `navigator.clipboard`,
+  `crypto.randomUUID`, `crypto.subtle`, service worker and the like. Copy with
+  `copyText` (`lib/clipboard.ts`), inside the gesture; an API of that kind
+  needs a fallback. `e2e/allowed-host.mobile.spec.ts` runs there.
 - Never open a project's database file outside SQLite in a process that
   has it open (`File::open`, `fs::copy`): closing any descriptor on it drops
   all of the process's POSIX locks on it. `fs::metadata` is fine.

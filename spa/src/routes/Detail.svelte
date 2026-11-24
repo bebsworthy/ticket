@@ -69,6 +69,7 @@
     ThemeRow,
   } from "../api/types.ts";
   import { invalidateTaskLists, type ProjectFeed, type SseEvent } from "../events/feed.svelte.ts";
+  import { copyText } from "../lib/clipboard.ts";
   import { layout } from "../lib/layout.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import type { TicketRefs } from "../lib/ticketRefs.svelte.ts";
@@ -513,7 +514,7 @@
     const text = brief?.data?.brief;
     if (text === undefined) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       toast("briefing copied");
     } catch (error) {
       toast(`copy failed: ${(error as Error).message}`);
@@ -528,7 +529,7 @@
     if (!ticket) return;
     const text = `${ticketId} — ${ticket.title}`;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       toast(`copied ${text}`);
     } catch {
       toast(text);
@@ -1320,7 +1321,7 @@
   async function copyRestoreCli(): Promise<void> {
     const text = `ticket task ${ticketId} restore`;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       toast(`copied ${text}`);
     } catch {
       toast(text);

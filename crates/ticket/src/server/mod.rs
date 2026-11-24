@@ -30,6 +30,7 @@
 //! `--port 0` binds an OS-assigned ephemeral port; the startup log always
 //! prints the *actual* bound address (parallel-safe tests + friendly).
 
+mod allowed_hosts;
 mod api;
 pub use api::{
     asset_response_headers, ASSET_CSP_DOCUMENT, ASSET_CSP_DOCUMENT_REMOTE, ASSET_CSP_INERT,
@@ -64,6 +65,8 @@ use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::project::registry::Registry;
 use crate::project::resolution::{self, Location, ResolvedProject};
+
+use allowed_hosts::AllowedHosts;
 
 pub use assets::{cache_control_for, Asset, Assets};
 
@@ -123,6 +126,8 @@ pub struct AppState {
     feed: feed::GlobalFeed,
     /// Similarity search and the index behind it (TCK-1qaa).
     similarity: similarity::Engine,
+    /// The host names [`guard`] accepts beside the loopback ones.
+    allowed_hosts: AllowedHosts,
 }
 
 /// One cached project.
@@ -158,6 +163,7 @@ impl AppState {
         stub_delay: Option<Duration>,
         shutdown: tokio::sync::watch::Receiver<bool>,
         similarity: similarity::Engine,
+        allowed_hosts: AllowedHosts,
     ) -> Self {
         let boot = primary.as_ref().map(|project| Boot {
             shortcode: project.shortcode.clone(),
@@ -176,6 +182,7 @@ impl AppState {
             inbox: inbox::Readers::default(),
             feed: feed::GlobalFeed::default(),
             similarity,
+            allowed_hosts,
         }
     }
 
@@ -245,11 +252,12 @@ impl AppState {
 /// Assemble the application router (spec "Process shape"). The [`guard`]
 /// layer is outermost: it wraps every route and fallback.
 pub fn router(state: AppState) -> axum::Router {
+    let guard = axum::middleware::from_fn_with_state(state.clone(), guard::guard);
     axum::Router::new()
         .nest("/api", api::api_router())
         .fallback(static_handler)
         .with_state(state)
-        .layer(axum::middleware::from_fn(guard::guard))
+        .layer(guard)
 }
 
 /// The static+SPA fallback handler (spec "Process shape"):
@@ -316,6 +324,7 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         project.actor = crate::actor::ActorSource::Server;
     }
     let similarity = similarity::Engine::from_env()?;
+    let allowed_hosts = AllowedHosts::load_default()?;
     let listener = bind_listener(port).await?;
     let addr = listener.local_addr().map_err(|err| {
         TicketError::new(ErrorKind::Io, format!("bound socket has no address: {err}"))
@@ -360,6 +369,14 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         served.unwrap_or("all")
     ));
     logln(&format!("registry: {}", registry_summary(served)));
+    if !allowed_hosts.names().is_empty() {
+        warnln(&format!(
+            "also answering to `{}` ({}) — there is no login: anyone who can reach these names \
+             can read and change every registered project",
+            allowed_hosts.names().join("`, `"),
+            allowed_hosts::SETTING,
+        ));
+    }
     // TCK-n1kg: a binary built without the SPA serves a placeholder page —
     // say so once, on stderr (stdout stays the envelope's).
     let assets = Assets::from_env();
@@ -379,6 +396,7 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
         api::stub_delay_from_env(),
         shutdown_rx,
         similarity.clone(),
+        allowed_hosts,
     );
     similarity.start(state.boot().cloned());
     let app = router(state);

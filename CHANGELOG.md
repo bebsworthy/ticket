@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-vrm8 — Open the web UI from a phone.** `allowed_hosts` in
+  `~/.config/ticket/serve.toml` lists host names `ticket serve` also answers
+  to, so a tunnel such as Tailscale can bring a phone to it (README, "From a
+  phone"). The server still listens on 127.0.0.1 only, only that file adds a
+  name, and nothing changes without it. There is no login: anyone the tunnel
+  lets in can read and change every registered project. Copy buttons work over
+  plain http too.
 - **TCK-5mw7 — Comments on the report.** `comment add --target report` anchors
   to a span of the implementation report and follows its edits, like on the
   description and spec; `task <ID>` and `brief` show them last. Storage schema
