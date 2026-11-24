@@ -10,6 +10,7 @@
 
 mod aliases;
 mod assets;
+mod changes;
 mod discussion;
 mod fts;
 mod keys;
@@ -50,6 +51,7 @@ use crate::model::{Counter, Theme, Ticket};
 
 pub use aliases::TicketRef;
 pub use assets::{AssetRename, AssetReplay, MimeOf, NewAsset, NewBytes};
+pub use changes::{ChangeMark, EventNow, TicketNow};
 pub use comments::CommentFilter;
 pub use discussion::ReplayReport;
 #[cfg(feature = "embeddings")]

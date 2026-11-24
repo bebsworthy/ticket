@@ -169,6 +169,8 @@ fn project_router() -> axum::Router<AppState> {
             axum::routing::post(question_reopen),
         )
         .route("/history", axum::routing::get(history_list))
+        .route("/changes", axum::routing::get(changes_list))
+        .route("/changes/seen", axum::routing::post(changes_seen))
         .route("/questions", axum::routing::get(questions_inbox))
         .route(
             "/tasks/{id}/links",
@@ -737,6 +739,36 @@ async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Resp
         }
         readiness::annotate_rows(resolved, &mut out.data)?;
         Ok(out)
+    })
+    .await
+}
+
+/// `GET /api/projects/{code}/changes` — the "Since your last visit" panel
+/// (TCK-sscm): `ticket changes --since last` for the web UI's own mark.
+async fn changes_list(ProjectPath(project): ProjectPath, request: Request) -> Response {
+    if let Err(err) = parse_query(request.uri()).and_then(|query| query.known(&[])) {
+        return error_response(err);
+    }
+    respond_with(project, |resolved| crate::changes::panel_with(resolved)).await
+}
+
+/// `POST /api/projects/{code}/changes/seen` `{"token"}` — what the panel
+/// showed is seen. 409 `conflict` when that is no longer the state.
+async fn changes_seen(ProjectPath(project): ProjectPath, request: Request) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        token: String,
+    }
+    let body = match read_body(request)
+        .await
+        .and_then(|bytes| strict_json::<Body>(&bytes, "{\"token\": \"…\"}"))
+    {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    respond_with(project, move |resolved| {
+        crate::changes::seen_with(resolved, &body.token)
     })
     .await
 }

@@ -942,6 +942,12 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "ticket KITE-zzzz not found in project KITE — check the id, or run `ticket order todo`",
         )
         .stdin("KITE-zzzz\n"),
+        row(
+            "changes",
+            &["changes", "--since", "2026-99-01"],
+            "invalid",
+            "--since \"2026-99-01\" is not a date — give `last`, a UTC date (2026-11-24 or 2026-11-24T09:30:00Z) or a git commit (HEAD~3, a branch, a tag, a hash)",
+        ),
         row("next", &["next", "--stream", "nope"], "not-found", "no stream \"nope\" in the plan"),
         row("next", &["next", "--claim"], "invalid", no_actor),
         row("next", &["next", "--stream", "nope", "--claim"], "not-found", "no stream \"nope\" in the plan")

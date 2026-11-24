@@ -5,12 +5,16 @@
   // and Board ↔ List — one component — refetches nothing. The state and
   // its rules live in lib/ticketViews.svelte.ts.
   import { untrack } from "svelte";
+  import { changesGet } from "../api/changes.ts";
   import { themesList } from "../api/registry.ts";
-  import type { ThemeRow } from "../api/types.ts";
+  import type { ChangesData, ThemeRow } from "../api/types.ts";
+  import ChangesPanel, { CHANGES_PANEL_ID } from "../components/ChangesPanel.svelte";
   import FilterBar from "../components/FilterBar.svelte";
   import TimelineOptions from "../components/TimelineOptions.svelte";
   import type { ProjectFeed } from "../events/feed.svelte.ts";
   import type { GroupMode } from "../lib/boardModel.ts";
+  import { shownChanges } from "../lib/changes.ts";
+  import { changesPanel } from "../lib/changesPanel.svelte.ts";
   import type { TicketView } from "../lib/lastView.ts";
   import { views } from "../lib/ticketViews.svelte.ts";
   import { projectKey, useQuery } from "../state/queries.svelte.ts";
@@ -26,13 +30,43 @@
   untrack(() => views.enter(projectCode, view));
 
   const themes = useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
+  // TCK-sscm: what others did since the reader's last "Mark as seen".
+  const changes = useQuery<ChangesData>(projectKey(projectCode, "/api/changes"), changesGet);
+  const changed = $derived(Array.isArray(changes.data?.created) ? changes.data : null);
+  const shown = $derived(changed === null ? null : shownChanges(changed, projectCode));
+  const changesOpen = $derived(changesPanel.isOpen(projectCode));
+  let changesButton = $state<HTMLButtonElement | null>(null);
+
   $effect(() => {
     themes.mounted = true;
+    changes.mounted = true;
     return () => {
       themes.mounted = false;
+      changes.mounted = false;
     };
   });
+
+  function seen(): void {
+    changesPanel.set(projectCode, false);
+    changesButton?.focus();
+  }
 </script>
+
+{#snippet changesToggle()}
+  {#if shown !== null}
+    <button
+      bind:this={changesButton}
+      type="button"
+      class="tk-btn tk-btn-secondary tk-btn-sm changes-toggle"
+      data-testid="changes-toggle"
+      aria-expanded={changesOpen}
+      aria-controls={changesOpen ? CHANGES_PANEL_ID : undefined}
+      title="What others changed since your last visit"
+      onclick={() => changesPanel.set(projectCode, !changesOpen)}
+      >Changes{#if shown.count > 0}<span class="changes-count" data-testid="changes-count">{shown.count}</span>{/if}</button
+    >
+  {/if}
+{/snippet}
 
 {#snippet options()}
   {#if view === "timeline"}
@@ -58,7 +92,11 @@
   <FilterBar
     themes={Array.isArray(themes.data) ? themes.data : []}
     options={view === "plan" ? undefined : options}
+    end={changesToggle}
   />
+  {#if changesOpen && changed !== null && shown !== null}
+    <ChangesPanel code={projectCode} data={changed} {shown} onseen={seen} />
+  {/if}
   {#if view === "board" || view === "list"}
     <Board {code} {view} {feed} />
   {:else if view === "timeline"}
@@ -88,6 +126,24 @@
      (Board.svelte), so its options stay in reach. */
   .views:has(> :global(.board.split)) > :global(.filters) {
     padding-right: calc(min(44rem, 92vw) - var(--tk-space-4));
+  }
+  .views:has(> :global(.board.split)) > :global(.changes) {
+    margin-right: calc(min(44rem, 92vw) - var(--tk-space-4));
+  }
+  /* As tall as the selects it sits beside. */
+  .changes-toggle {
+    padding-block: 4px;
+  }
+  .changes-toggle[aria-expanded="true"] {
+    border-color: var(--tk-accent);
+  }
+  .changes-count {
+    background: var(--tk-accent);
+    border-radius: 999px;
+    color: var(--tk-on-accent);
+    min-width: 1em;
+    padding: 0 5px;
+    text-align: center;
   }
   .sr {
     clip: rect(0 0 0 0);

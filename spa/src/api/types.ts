@@ -107,6 +107,55 @@ export interface HistoryData {
   total: number;
 }
 
+/** TCK-sscm: one status step since the mark. */
+export interface ChangeStep {
+  status: string;
+  at: string;
+  by?: string;
+  reasons?: string[];
+}
+
+export interface ChangedStatus {
+  id: string;
+  title: string;
+  from?: string;
+  to: string;
+  at: string;
+  by?: string;
+  steps: ChangeStep[];
+}
+
+export interface ChangedQuestion {
+  id: string;
+  ticket: string;
+  title: string;
+  question: string;
+  status: string;
+  answer?: string;
+  approved?: string[];
+  at: string;
+  by?: string;
+}
+
+/** TCK-sscm: `GET /api/changes` (src/changes.rs); every group newest first. */
+export interface ChangesData {
+  since: { at: string };
+  /** What `POST /api/changes/seen` names this state by. */
+  token: string;
+  /** Who the server writes as, when it knows. */
+  actor?: string;
+  total: number;
+  created: { id: string; title: string; status: string; at: string; by?: string }[];
+  closed: ChangedStatus[];
+  moved: ChangedStatus[];
+  retitled: { id: string; from: string; to: string }[];
+  deleted: { id: string; title?: string; at?: string; purged: boolean }[];
+  restored: { id: string; title: string; status: string }[];
+  questions: ChangedQuestion[];
+  answered: ChangedQuestion[];
+  comments: { id: string; ticket: string; title: string; text: string; at: string; by?: string }[];
+}
+
 /** TCK-0097: the board-badge inputs every `GET /api/tasks` row carries
  * beside the ticket fields (task/mod.rs list_row_json) — cards render
  * their badges from the row, never a per-card `task show`. */

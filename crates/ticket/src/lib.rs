@@ -23,6 +23,7 @@ pub mod actor;
 pub mod asset_log;
 pub mod assets;
 pub mod brief;
+pub mod changes;
 pub mod cli;
 pub mod clock;
 pub mod comments;

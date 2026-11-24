@@ -555,6 +555,17 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   UPDATE tickets SET claimed_at = status_changed_at WHERE assignee IS NOT NULL;",
             post_fn: None,
         },
+        Migration {
+            // TCK-sscm: the marks of `ticket changes`, one per reader.
+            // Database-only; no backfill: nobody has looked before this level.
+            version: 26,
+            sql: "CREATE TABLE IF NOT EXISTS change_marks (\n\
+                  \x20 reader TEXT PRIMARY KEY,\n\
+                  \x20 at TEXT NOT NULL,\n\
+                  \x20 state TEXT NOT NULL\n\
+                  );",
+            post_fn: None,
+        },
     ]
 }
 
@@ -1130,7 +1141,7 @@ mod tests {
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 25);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 26);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),

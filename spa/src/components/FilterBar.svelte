@@ -1,8 +1,8 @@
 <script lang="ts">
   // The ticket views' one filter row (TCK-jg75): find · theme · release ·
   // Ready (TCK-p3gf) · the parent chip · count + Clear on the left — shared by every view
-  // and kept when switching — and the shown view's own options on the
-  // right. It never remounts between views (the host keeps it), so the
+  // and kept when switching — and the shown view's own options and the
+  // host's `end` on the right. It never remounts between views (the host keeps it), so the
   // row neither flashes nor drops what is being typed.
   //
   // A control narrowing the view wears the accent border (TCK-0098). The
@@ -14,7 +14,7 @@
   import { palette } from "../lib/palette.svelte.ts";
   import { views } from "../lib/ticketViews.svelte.ts";
 
-  let { themes, options }: { themes: ThemeRow[]; options?: Snippet } = $props();
+  let { themes, options, end }: { themes: ThemeRow[]; options?: Snippet; end?: Snippet } = $props();
 
   const filters = $derived(views.shared);
   // The active value is always an option: a select whose value has none
@@ -118,9 +118,12 @@
       Clear
     </button>
   {/if}
-  {#if options}
-    <div class="options" data-testid="view-options">{@render options()}</div>
-  {/if}
+  <div class="end">
+    {#if options}
+      <div class="options" data-testid="view-options">{@render options()}</div>
+    {/if}
+    {@render end?.()}
+  </div>
 </div>
 
 <style>
@@ -131,7 +134,10 @@
     flex-wrap: wrap;
     gap: var(--tk-space-2);
   }
-  .options {
+  .end {
+    align-items: flex-start;
+    display: flex;
+    gap: var(--tk-space-2);
     margin-left: auto;
   }
   /* The options' controls come from other components (the views' own). */
@@ -207,11 +213,15 @@
     color: var(--tk-danger);
   }
   /* The toolbar folds on a phone: find on its own, the selects sharing
-     the next row, the options after them. */
+     the next row, the options and the host's `end` after them. */
   @media (max-width: 48rem) {
     .findwrap,
-    .options {
+    .end {
       flex: 1 1 100%;
+    }
+    .options {
+      flex: 1 1 0;
+      min-width: 0;
     }
     .findwrap input {
       box-sizing: border-box;

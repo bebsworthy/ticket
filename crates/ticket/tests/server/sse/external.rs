@@ -695,3 +695,50 @@ fn plan_writes_announce_plan_events() {
         .expect("synthetic plan event for a CLI clear");
     assert_eq!(frame.data_json()["type"], "plan");
 }
+
+/// TCK-sscm: a mark set by another process is a `changes` event, not a gap.
+#[test]
+fn an_external_mark_reaches_open_pages() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    cli(&server, &["task", "new", "Probe"], None);
+    let sentinel = server.sentinel();
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(EXPECT); // hello
+    cli(&server, &["changes", "--mark"], None);
+    let frame = client.next_frame(EXPECT).expect("a frame");
+    assert_eq!(frame.event.as_deref(), Some("changes"));
+    assert_eq!(
+        frame.data_json(),
+        json!({ "type": "changes", "kind": "seen" })
+    );
+    // Listing is no event.
+    cli(&server, &["changes"], None);
+    assert_quiet(&mut client, &server, &sentinel);
+}
+
+/// Marking as seen in the web UI is one event, also with the watcher's scan.
+#[test]
+fn marking_as_seen_is_one_event() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    cli(&server, &["task", "new", "Probe"], None);
+    let sentinel = server.sentinel();
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(EXPECT); // hello
+    let panel = || common::serve::http_get(server.port, "/api/projects/TCK/changes").json();
+    panel();
+    // The first look starts the mark.
+    let frame = client.next_frame(EXPECT).expect("a frame");
+    assert_eq!(frame.event.as_deref(), Some("changes"));
+    cli(&server, &["task", "new", "Late"], None);
+    client.next_named("task", EXPECT).expect("the new ticket");
+    let token = panel()["data"]["token"].clone();
+    api(
+        &server,
+        "POST",
+        "/api/projects/TCK/changes/seen",
+        json!({ "token": token }),
+    );
+    let frame = client.next_frame(EXPECT).expect("a frame");
+    assert_eq!(frame.event.as_deref(), Some("changes"));
+    assert_quiet(&mut client, &server, &sentinel);
+}

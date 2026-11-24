@@ -87,6 +87,9 @@ complete):
 
 - **Links:** `task <ID> link add blocks|blocked-by|related|parent <OTHER>`;
   parent tickets group a feature's implementation tickets.
+- **Catching up:** `ticket changes --since HEAD~5` (a commit, a date, or your
+  own last `--mark`): what was created, moved, closed, asked, answered and
+  commented. The web UI's `Changes` button is the same list since your last visit.
 - **Board order is priority:** `ticket order todo set` (ids on stdin),
   `move <status> --top|--bottom`.
 - **Reasons:** `--reason "…"` on `move`, `update` and `claim` notes why a

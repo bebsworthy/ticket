@@ -5,7 +5,7 @@
 //! 2. The **agent**: `TICKET_AGENT` (trimmed; set but empty = no agent, no
 //!    detection), else the first [`AGENT_MARKERS`] entry in the environment.
 //! 3. The **principal**, the human: `git config --get user.name` run in the
-//!    project root (through [`crate::mirror::git::run`], the one way to
+//!    project root (through [`crate::mirror::git`], the one way to
 //!    spawn git). Inside a linked git worktree the git name is suffixed with
 //!    the worktree directory's name — `Ada (wt-auth)` — so agents in sibling
 //!    worktrees of one repository read as different actors.
@@ -28,7 +28,8 @@
 //! ([`require`]).
 //!
 //! **Cost:** the git lookup is a subprocess, so it runs only on mutation
-//! paths (no read path resolves an actor) and is cached per project root
+//! paths and where the reader matters (`ticket changes`, its route), takes
+//! no lock and is cached per project root
 //! for the life of the process — the server pays once per project. A
 //! subprocess rather than a config-file reader because `user.name` can come
 //! from system, XDG, `~/.gitconfig`, `GIT_CONFIG_GLOBAL`, `include` /
@@ -255,7 +256,8 @@ fn git_actor(resolved: &ResolvedProject) -> Option<String> {
 }
 
 fn lookup_git(resolved: &ResolvedProject) -> Option<String> {
-    let outcome = crate::mirror::git::run(resolved, ["config", "--get", "user.name"]).ok()?;
+    let outcome =
+        crate::mirror::git::run_plain(&resolved.root, ["config", "--get", "user.name"]).ok()?;
     if !outcome.success() {
         return None;
     }

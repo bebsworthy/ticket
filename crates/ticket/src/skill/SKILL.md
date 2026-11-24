@@ -80,6 +80,7 @@ ticket order get
 ticket order set
 ticket next
 ticket ready
+ticket changes
 ticket plan
 ticket plan set
 ticket plan ready
@@ -221,22 +222,28 @@ Exit codes:
    happen. When a warning does not apply, or the reason is not obvious, say
    why: `--reason "…"` (one line) on `move`, `update` or `claim`; repeating
    `move` with the current status adds it afterwards.
-7. **Board order is the priority order.** Each open column (idea, backlog,
+7. **Catch up with `ticket changes`.** It lists what happened to the tickets
+   since a point: `--since HEAD~5` (a commit), `--since 2026-11-24` (a UTC
+   date), or your own last mark (`ticket changes --mark` saves it; the list
+   alone never moves it). Use it when you come back to a project or after a
+   `git pull` and `ticket sync`; resuming one ticket is
+   `ticket task <ID> brief`.
+8. **Board order is the priority order.** Each open column (idea, backlog,
    todo, doing) is ordered top to bottom; `ticket list` prints it (the `#`
    column is the position in the column). To reprioritize, state the order
    you want in one call — `ticket order todo set` with IDs one per line on
    stdin (listed ones go first, the rest keep their order) — or
    `ticket task <ID> move <status> --top` for a single ticket.
-8. Description and spec changes go through `desc`/`spec set|append` — never
+9. Description and spec changes go through `desc`/`spec set|append` — never
    edit the mirror files by hand, and never use `task <ID> edit` (it needs a
    human's terminal).
-9. Splitting a feature: file each implementation ticket under it with
-   `ticket task new --parent <FEATURE-ID> <title>` (or
-   `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
-   `ticket list --parent <FEATURE-ID>` is the feature's queue. The parent's
-   status stays yours to move: act on the `note:`/`warning:` lines a child
-   move prints (they carry the exact `ticket task … move …` fix).
-10. Removing a ticket: `ticket task <ID> delete` is a soft delete that
+10. Splitting a feature: file each implementation ticket under it with
+    `ticket task new --parent <FEATURE-ID> <title>` (or
+    `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
+    `ticket list --parent <FEATURE-ID>` is the feature's queue. The parent's
+    status stays yours to move: act on the `note:`/`warning:` lines a child
+    move prints (they carry the exact `ticket task … move …` fix).
+11. Removing a ticket: `ticket task <ID> delete` is a soft delete that
     `restore` undoes. Never `--purge` — it destroys the ticket and its
     comments, questions and links for good; leave that to a human.
 

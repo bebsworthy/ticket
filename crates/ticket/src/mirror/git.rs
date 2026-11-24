@@ -16,13 +16,20 @@
 //! commit (TCK-0128) and `ticket init`'s `git config` registration of the
 //! merge driver (TCK-0135, [`run_at_root`]: init has no open store).
 //!
-//! The one exception to "under the lock, with contention retry" is
-//! [`run_plain`], used only by the merge driver (`ticket merge-file`,
-//! TCK-0135) for `git merge-file`: it runs INSIDE a git merge — git itself
-//! holds `index.lock` for the whole merge, so the contention heuristic
-//! would misfire — and it has no project (no store, no mirror lock).
+//! The exceptions to "under the lock, with contention retry" touch neither
+//! the index nor the checkout:
+//!
+//! - [`run_plain`] for `git merge-file` in the merge driver (`ticket
+//!   merge-file`, TCK-0135): it runs INSIDE a git merge — git itself holds
+//!   `index.lock` for the whole merge, so the contention heuristic would
+//!   misfire — and it has no project (no store, no mirror lock).
+//! - The reads of `ticket changes` (TCK-sscm): [`run_plain`] for
+//!   `rev-parse`, `log`, `ls-tree` and [`read_blobs`] for `cat-file`, and
+//!   the actor's `git config --get` ([`crate::actor`]). A read command
+//!   never waits on the mirror lock (SPEC §10).
 
 use std::ffi::{OsStr, OsString};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -82,7 +89,7 @@ where
 }
 
 /// Run `git <args>` in `cwd` once: no mirror lock, no contention retry
-/// (see the module docs — the merge driver only).
+/// (see the module docs for who may).
 pub fn run_plain<I, S>(cwd: &Path, args: I) -> Result<GitOutcome, TicketError>
 where
     I: IntoIterator<Item = S>,
@@ -105,6 +112,60 @@ where
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+/// The contents of the blobs `oids`, in order (`git cat-file --batch`, no
+/// lock: see the module docs).
+pub fn read_blobs(cwd: &Path, oids: &[String]) -> Result<Vec<Vec<u8>>, TicketError> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let failed = |what: String| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot read git objects in {}: {what}", cwd.display()),
+        )
+    };
+    let mut child = Command::new("git")
+        .current_dir(cwd)
+        .args(["cat-file", "--batch"])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| failed(err.to_string()))?;
+    // Written from a thread of its own: git answers while it still reads.
+    let stdin = child.stdin.take();
+    let mut request = oids.join("\n");
+    request.push('\n');
+    let writer = std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(request.as_bytes());
+        }
+    });
+    let out = child.wait_with_output();
+    let _ = writer.join();
+    let out = out.map_err(|err| failed(err.to_string()))?.stdout;
+    let mut rest = out.as_slice();
+    let mut blobs = Vec::with_capacity(oids.len());
+    for oid in oids {
+        // `<oid> blob <size>\n<bytes>\n`, or `<oid> missing\n`.
+        let missing = || failed(format!("no blob {oid}"));
+        let end = rest.iter().position(|b| *b == b'\n').ok_or_else(missing)?;
+        let size = std::str::from_utf8(&rest[..end])
+            .ok()
+            .and_then(|head| head.rsplit(' ').next())
+            .and_then(|size| size.parse::<usize>().ok())
+            .ok_or_else(missing)?;
+        let body = &rest[end + 1..];
+        if body.len() <= size {
+            return Err(missing());
+        }
+        blobs.push(body[..size].to_vec());
+        rest = &body[size + 1..];
+    }
+    Ok(blobs)
 }
 
 /// The lock-free core of [`run`] with an explicit contention budget.
@@ -216,6 +277,30 @@ mod tests {
         )
         .expect("outcome");
         assert!(!out.success());
+    }
+
+    #[test]
+    fn blobs_come_back_in_order_and_a_missing_one_is_an_error() {
+        if !git_available() {
+            return;
+        }
+        let dir = repo();
+        // More than a pipe holds, a blank file, and no final newline.
+        let texts = ["x\n".repeat(200_000), String::new(), "a\n\nb".into()];
+        let oids: Vec<String> = texts
+            .iter()
+            .map(|text| {
+                std::fs::write(dir.path().join("blob"), text).expect("write");
+                let out = run_plain(dir.path(), ["hash-object", "-w", "blob"]).expect("hash");
+                out.stdout.trim().to_string()
+            })
+            .collect();
+        let blobs = read_blobs(dir.path(), &oids).expect("blobs");
+        let want: Vec<Vec<u8>> = texts.iter().map(|text| text.clone().into_bytes()).collect();
+        assert_eq!(blobs, want);
+        let missing = vec![oids[0].clone(), "0".repeat(40)];
+        let err = read_blobs(dir.path(), &missing).expect_err("missing");
+        assert_eq!(err.kind, ErrorKind::Io);
     }
 
     #[test]

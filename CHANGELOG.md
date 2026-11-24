@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-sscm — What changed since a point.** `ticket changes --since` lists
+  what happened to the tickets since a commit, a date or your own last mark
+  (`--mark`): created, closed and moved with their reasons, retitled, deleted,
+  new and answered questions, new comments. The web UI has the same list as a
+  `Changes` button on Board, List, Timeline and Plan: what others did since you
+  last pressed `Mark as seen`. Storage schema 26, markdown format 28.
 - **TCK-ag4w — Ticket ids in text are links, and can be linked.** An id in a
   description, spec, comment, question or answer shows the ticket's status and,
   on hover, its title; a click opens it. The small menu beside it relates the

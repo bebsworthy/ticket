@@ -60,7 +60,9 @@ discover a new gotcha, add it here under its area.
   import pass (or `mirror::checkout::preflight` explicitly, as `task new`
   does), call `resolved.stamp_actor()?` if the core writes a status entry
   or discussion event, and write through store helpers. Spawn git only via
-  `mirror::git::run`.
+  `mirror::git::run`; plumbing that only reads objects, refs or the config
+  goes through `run_plain` / `read_blobs`, which take no lock (SPEC §10:
+  reads take nothing).
 - A failing command writes nothing (SPEC §10, TCK-5cra): validate
   arguments, and answer refusals the database alone decides, before the
   import or theme pass; pre-flight bookkeeping goes through

@@ -128,6 +128,11 @@ Invariants:
   heartbeat moves no file. `update_ticket_tx` (`store/tickets.rs`) ends one
   with the holder or with doing; the claim core and `store/leases.rs` set
   it; `store/readiness.rs` and `Lease::expired` judge it on read.
+- **Changes and marks** — `ticket changes` and the web UI's "Since your last
+  visit" compare the tickets with a baseline (`changes.rs`): the mirror files
+  of a commit, what is stamped before a date, or the state a reader saved
+  (`change_marks`, database only). Nothing is recorded per change: the facts
+  are the status entries, the discussion events and the rows themselves.
 - **Plan** — one per project, database only: named streams of tickets with
   `after` dependencies, for parallel implementers. Advisory: it never
   changes a ticket, link or rank. All states are computed on read
@@ -153,6 +158,7 @@ Rust, `crates/ticket/src/`:
 | `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` | FTS5 search |
+| `changes.rs` | what changed since a point: the baselines, the one `diff`, the marks, the web panel's two calls |
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
 | `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` and `<task_dir>/.gitignore` blocks); `git_driver.rs` (merge-driver registration) |
@@ -162,10 +168,10 @@ Rust, `crates/ticket/src/`:
 | `mirror/themes.rs` · `mirror/purged.rs` · `mirror/assets.rs` | `_themes/<slug>.toml` · `_purged.log` · asset reconcile (`plan` reads, `reconcile_one` applies; `settle_names`: two live assets on one name) |
 | `mirror/checkout.rs` | branch switches and pulls: the pre-mutation check, the pause |
 | `mirror/merge.rs` | the `ticket.md` git merge driver |
-| `mirror/lock.rs` · `mirror/git.rs` | cross-process mirror lock · the one way to spawn git |
+| `mirror/lock.rs` · `mirror/git.rs` | cross-process mirror lock · the one way to spawn git (`run` under the lock; `run_plain` and `read_blobs` without, for reads) |
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
-| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `reader.rs` the read-only handle and the change probe of the cross-project routes |
+| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `changes.rs` the tickets in one snapshot and the marks; `reader.rs` the read-only handle and the change probe of the cross-project routes |
 | `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
@@ -182,6 +188,7 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | shell | `App.svelte` (the sidebar beside a `.column` of banners and `main`, on every route but the picker), `components/Sidebar.svelte` (sidebar, rail, phone row and panel), `ProjectSwitcher.svelte` (the project menu), `ThemeToggle.svelte`, `Icon.svelte`; `lib/layout.svelte.ts` (the fold choice, phone or not, and the room a page has: `layout.under`, `underRem`, `docks`) |
 | ticket views | `lib/ticketViews.svelte.ts` (the shared filters and each view's options: the URL landed on wins, links are built from here; `originOf`, `projectPath`, `newTicketIn`), `lib/sharedFilters.ts` (their URL form), `lib/lastView.ts` (the remembered view), `components/FilterBar.svelte` and `TimelineOptions.svelte`. `router.onRoute` runs before anything renders or handles the navigation; `router.from` is a ticket page's origin, so whatever writes a history entry keeps `history.state` |
 | `src/lib/markdown/` | the tracked by-construction markdown renderer (`render.ts`, no innerHTML) and the post-render mermaid pass (`mermaid.ts`, a lazy chunk graph; see docs/build.md; `renderDiagram` renders one diagram for the asset viewer and the embeds) and asset-embed pass (`embeds.ts`: `render.ts` marks what resolves to an asset, the pass adds images, diagrams, cards and chips, no text nodes) |
+| changes | `routes/TicketViews.svelte` owns the one `/api/changes` query and the button; `components/ChangesPanel.svelte` the list and "Mark as seen"; `lib/changes.ts` the lines and what is the reader's own; `lib/changesPanel.svelte.ts` whether it is open, kept over a visit to a ticket |
 | ticket references | `lib/markdown/ticketRefs.ts` (which ids count; the pass that turns them into chips on the renderer's leaves, before the comment overlays), `lib/ticketRefs.svelte.ts` (`useTicketRefs`, called by `MarkdownView` and `CommentableDoc`: what the mounted texts name, one `/api/refs` query per project), `components/TicketRefMenu.svelte` (the link menu, one in `App`, opened through `lib/refMenu.svelte.ts`). Hosts pass `refs` down; a text without it has none |
 | advice | `lib/advice.ts`: the objects of `data.warnings`, read by `Board` and `Detail` for their toasts; the card's `no spec` rule. `lib/reason.ts` and `components/ToastReason.svelte`: those toasts' Add reason |
 | asset viewer | `lib/assetKind.ts` (the one owner of per-kind helpers), `lib/assetText.ts` (streamed, limited text fetch), `components/AssetViewer.svelte` (the preview body by kind) and `AssetViewerDialog.svelte` (the modal, a lazy chunk Detail opens from `?asset=`; read-only, with `actions` and `caption` slots the host fills) |
@@ -319,7 +326,7 @@ chunk cosine above a fixed floor.
 
 The schema and its history are `store/schema.rs`; the current version is
 `STORAGE_SCHEMA_VERSION` (`consts.rs`). The plan tables, the `task new`
-keys (`ticket_keys`) and `modified_at` are database-only; everything else that is shareable is in the mirror.
+keys (`ticket_keys`), the change marks (`change_marks`) and `modified_at` are database-only; everything else that is shareable is in the mirror.
 The search index (`fts`, FTS5) is rebuildable cache; its side table
 `fts_rows` maps each index row to its ticket so a re-index deletes by
 rowid (`store/fts.rs` writes both — never write `fts` directly).

@@ -237,6 +237,35 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
+  it("task, comment, question and a mark -> the changes panel (TCK-sscm), a burst as one refetch", async () => {
+    const changes = probe("TCK|/api/changes");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("task", { type: "task", kind: "updated", id: "TCK-0001" }, 1),
+      frame("comment", { type: "comment", ticket: "TCK-0001" }, 2),
+      frame("question", { type: "question", ticket: "TCK-0001" }, 3),
+      frame("theme", { type: "theme" }, 4),
+      frame("plan", { type: "plan", kind: "changed" }, 5),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    // The mount, the first event, and one for the two behind it.
+    expect(changes.calls()).toBe(3);
+    feed.stop();
+    for (const type of ["comment", "question", "changes"]) {
+      resetQueries();
+      const alone = probe("TCK|/api/changes");
+      const other = liveFeed([
+        frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+        frame(type, { type, ticket: "TCK-0001" }, 1),
+      ]);
+      other.start("TCK");
+      await vi.advanceTimersByTimeAsync(20);
+      expect(alone.calls(), type).toBe(2);
+      other.stop();
+    }
+  });
+
   it("comment -> only that ticket's family", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const other = probe("/api/tasks/TCK-0002");

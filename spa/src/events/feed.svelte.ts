@@ -2,12 +2,14 @@
 // per-project feed, and the global one behind `/q` (`GlobalFeed`, TCK-st5d).
 //
 // Wire contract (server/events.rs): `text/event-stream` with named events
-// `hello | task | comment | question | theme | link | asset | plan | sync | gap`, each
+// `hello | task | comment | question | theme | link | asset | plan | changes |
+// sync | gap`, each
 // `id:`-carrying JSON `data:` of IDENTITY (never content — refetch).
 //
 //   hello {"project","snapshot","fallback":{"poll_ms":10000}}
 //   task/comment/question/theme/link/asset {"type","kind","id"?,"ticket"?,"rev"?}
 //   plan {"type":"plan","kind":"changed"}           // TCK-0138, id-less
+//   changes {"type":"changes","kind":"seen"}        // TCK-sscm, id-less
 //   sync {"type":"sync","summary":{"conflicts","missing","extra"}}
 //   gap  {"type":"gap","missed"?,"reason"?}   // refetch everything visible
 //
@@ -38,7 +40,8 @@
 // TCK-0027); theme -> themes; link -> the ticket family + board;
 // sync -> banner + everything visible; gap -> everything visible; plan
 // (TCK-0138) -> /api/plan, which task and link events also refresh (stream
-// states and blockers derive from ticket status and links). Board
+// states and blockers derive from ticket status and links); task, comment,
+// question and changes -> /api/changes (TCK-sscm). Board
 // badges (TCK-0097: open-question counts + blocker counts ride the
 // `GET /api/tasks` ROWS — the per-card `/api/badges/<id>` show fetches
 // are gone) refresh with the lists: question events add a LIST-only edge
@@ -66,7 +69,7 @@ export interface HelloEvent {
 }
 
 export interface ChangeEvent {
-  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "plan" | "sync";
+  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "plan" | "changes" | "sync";
   kind?: string;
   id?: string;
   ticket?: string;
@@ -339,6 +342,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
   syncNotice = $state<SyncNotice | null>(null);
 
   private readonly projects = new SharedRefetch("/api/projects");
+  private readonly changes = new SharedRefetch("/api/changes");
   private readonly onEvent?: (event: SseEvent) => void;
   // Live-view observers (TCK-0025: the editor's external-change etiquette
   // needs the raw identity events for the open ticket, which invalidation
@@ -407,6 +411,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         // too, and its event says only "updated". /api/projects opens every
         // registered project's DB to count: a burst of events shares it.
         this.projects.run();
+        this.changes.run();
         break;
       case "comment":
       case "question":
@@ -424,6 +429,10 @@ export class ProjectFeed extends EventFeed<SseEvent> {
           // status modes).
           invalidate("/api/questions");
         }
+        this.changes.run();
+        break;
+      case "changes":
+        this.changes.run();
         break;
       case "theme":
         invalidate("/api/themes");

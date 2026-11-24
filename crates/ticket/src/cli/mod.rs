@@ -232,6 +232,31 @@ pub enum Commands {
         explain: bool,
     },
 
+    /// What changed since a point: a git commit, a date, or your last mark
+    ///
+    /// Lists the tickets created, closed, moved (from → to, with the
+    /// reasons), retitled and deleted since then, the new and the answered
+    /// questions, and the new comments; newest first in each group.
+    ///
+    /// --since takes `last` (the state you last saved with --mark), a UTC
+    /// date (2026-11-24, 2026-11-24T09:30:00Z), or a git commit (HEAD~3, a
+    /// branch, a tag, a hash). A commit is compared with the mirror files it
+    /// holds, so what was written but not committed by then counts as new.
+    /// A date goes by timestamps: it cannot show retitled or restored
+    /// tickets, and a change dated before it that a later pull brought is
+    /// not listed.
+    ///
+    /// Read-only, except --mark: it saves the state just listed as your
+    /// `last`. Marks are kept per actor, in this checkout's database only.
+    Changes {
+        /// What to compare with: last, a date or a git commit
+        #[arg(long, value_name = "POINT", default_value = "last")]
+        since: String,
+        /// Save the state now listed as your `last`
+        #[arg(long)]
+        mark: bool,
+    },
+
     /// The parallel work plan: streams of tickets for several implementers
     ///
     /// One plan per project, kept in the database only (not mirrored, not

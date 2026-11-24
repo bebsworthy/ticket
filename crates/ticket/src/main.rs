@@ -153,6 +153,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
         Commands::Ready { status, explain } => {
             ticket::task::order::cmd_ready(status, *explain, ctx)
         }
+        Commands::Changes { since, mark } => ticket::changes::cmd_changes(since, *mark, ctx),
         Commands::Plan { command } => match command {
             None => ticket::plan::cmd_plan_show(ctx),
             Some(PlanCommand::Set) => ticket::plan::cmd_plan_set(ctx),

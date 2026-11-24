@@ -262,7 +262,12 @@ use crate::store::{
 /// MD_FMT_VERSION moves to `27` with the re-pinned golden and the new
 /// show-leased.md, show-lease-expired.md, ready-leases.md and
 /// plan-leases.md.
-pub const MD_FMT_VERSION: u32 = 27;
+/// TCK-sscm **adds `ticket changes`** (root-help.txt,
+/// root-help-embeddings.txt, help-tree.txt; rendered in `crate::changes`). No
+/// existing render changes; MD_FMT_VERSION moves to `28` with the re-pinned
+/// goldens and the new changes.md, changes-date.md, changes-none.md and
+/// changes-no-mark.md.
+pub const MD_FMT_VERSION: u32 = 28;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -603,7 +608,7 @@ pub fn comment_block(comment: &Comment, ticket: &Ticket) -> String {
 
 /// TCK-0137: ` · by <actor>` when the actor is known, else nothing (the
 /// pre-TCK-0137 bytes).
-fn by_segment(actor: Option<&str>) -> String {
+pub(crate) fn by_segment(actor: Option<&str>) -> String {
     actor
         .map(|actor| format!(" · by {actor}"))
         .unwrap_or_default()
@@ -646,7 +651,7 @@ fn preview(text: &str) -> String {
 /// First `width` chars of a text, newlines and tabs flattened to single
 /// spaces (one table row stays one line), `…` appended when the text was
 /// cut. Shared by the comment and question table columns.
-fn preview_at(text: &str, width: usize) -> String {
+pub(crate) fn preview_at(text: &str, width: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| {
@@ -1638,7 +1643,7 @@ fn header_date(timestamp: &str) -> &str {
 
 /// `YYYY-MM-DD HH:MM` from a canonical timestamp (the `modified` segment).
 /// Shorter (synthetic) values fall back to the date-only form.
-fn header_datetime(timestamp: &str) -> String {
+pub(crate) fn header_datetime(timestamp: &str) -> String {
     if timestamp.len() >= 16 {
         format!("{} {}", header_date(timestamp), &timestamp[11..16])
     } else {

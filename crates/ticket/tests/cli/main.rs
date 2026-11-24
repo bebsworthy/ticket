@@ -11,6 +11,7 @@ mod common;
 
 mod asset_merge;
 mod assets;
+mod changes;
 mod checkout;
 mod claim;
 mod comments;

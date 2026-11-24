@@ -83,7 +83,7 @@
 //! ## Wire contract
 //!
 //! `text/event-stream` + `Cache-Control: no-cache`; named events
-//! (`event: task|comment|question|theme|link|asset|plan|sync|hello|gap`) each carry
+//! (`event: task|comment|question|theme|link|asset|plan|changes|sync|hello|gap`) each carry
 //! an `id:` (the monotonic seq) and a JSON `data:` payload of identity,
 //! never content — clients refetch the resource via normal GETs, which
 //! makes gap-recovery trivial:
@@ -96,6 +96,7 @@
 //! {"type":"link","kind":"changed","ticket":"TCK-0042"}
 //! {"type":"asset","id":"a-7k2m9xq","ticket":"TCK-0042","kind":"replaced","rev":"<sha256>"}
 //! {"type":"plan","kind":"changed"}            // TCK-0138, id-less
+//! {"type":"changes","kind":"seen"}            // TCK-sscm, id-less
 //! {"type":"sync","summary":{"conflicts":1,"missing":0,"extra":0}}
 //! ```
 //!
@@ -230,6 +231,9 @@ pub(crate) enum ChangeType {
     /// TCK-0138: the parallel work plan moved (set, clear, a stream claim
     /// or release). Id-less: the client refetches `/api/plan`.
     Plan,
+    /// TCK-sscm: a reader of the change list marked it as seen. Id-less:
+    /// the client refetches `/api/changes`.
+    Changes,
     Sync,
     /// The watcher observed a commit it could not attribute to any
     /// ticket/child/theme/link delta (TCK-0073: a cross-process round
@@ -251,6 +255,7 @@ impl ChangeType {
             ChangeType::Link => "link",
             ChangeType::Asset => "asset",
             ChangeType::Plan => "plan",
+            ChangeType::Changes => "changes",
             ChangeType::Sync => "sync",
             ChangeType::Gap => "gap",
         }
@@ -384,6 +389,18 @@ impl Change {
         Change {
             ty: ChangeType::Plan,
             kind: "changed",
+            id: String::new(),
+            ticket: None,
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// A change mark moved (TCK-sscm): `{"type":"changes","kind":"seen"}`.
+    pub fn changes() -> Self {
+        Change {
+            ty: ChangeType::Changes,
+            kind: "seen",
             id: String::new(),
             ticket: None,
             rev: None,
@@ -694,6 +711,9 @@ struct HubInner {
     /// in order — plan writes touch no ticket row, so this is what lets
     /// the reconcile announce an external `plan set`/`claim` as `plan`.
     plan_print: u64,
+    /// The change marks' fingerprint (TCK-sscm): a mark moves nothing else,
+    /// and must not read as an unattributed commit.
+    marks_print: i64,
     /// The ring-seq vintage of the reconcile maps above: a ring twin at
     /// or below it belongs to a delta an earlier scan already consumed,
     /// so fingerprint synthetics only dedupe against YOUNGER twins (see
@@ -754,6 +774,7 @@ impl EventHub {
         let asset_prints = scan_asset_prints(&conn);
         let board_print = scan_board_print(&conn);
         let plan_print = scan_plan_print(&conn);
+        let marks_print = scan_marks_print(&conn);
         let data_version = conn
             .query_row("PRAGMA data_version", (), |row| row.get(0))
             .unwrap_or(0);
@@ -777,6 +798,7 @@ impl EventHub {
                 asset_prints,
                 board_print,
                 plan_print,
+                marks_print,
                 reconciled_seq: 0,
                 synthetic_seq: 0,
                 data_version,
@@ -1368,6 +1390,16 @@ impl EventHub {
         }
         inner.plan_print = plan;
 
+        // 5d. The change marks (TCK-sscm).
+        let marks = scan_marks_print(&inner.conn);
+        if marks != inner.marks_print {
+            candidates.push(Candidate {
+                change: Change::changes(),
+                since: floor,
+            });
+        }
+        inner.marks_print = marks;
+
         // 6. Board order (TCK-0080): the order-sensitive whole-board
         //    fingerprint — a rank-only drag (same-column reorder, or an
         //    imported ticket.md `rank:` line, TCK-0133) moves no ticket
@@ -1911,6 +1943,30 @@ fn scan_plan_print(conn: &Connection) -> u64 {
     hash
 }
 
+/// The change marks' fingerprint (TCK-sscm): a hash of every row. Two marks
+/// can share a second, so the state counts.
+fn scan_marks_print(conn: &Connection) -> i64 {
+    let Ok(mut stmt) = conn.prepare("SELECT reader, at, state FROM change_marks ORDER BY reader")
+    else {
+        return 0;
+    };
+    let Ok(rows) = stmt.query_map((), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    }) else {
+        return 0;
+    };
+    let mut hash = std::hash::DefaultHasher::new();
+    for row in rows.flatten() {
+        std::hash::Hash::hash(&row, &mut hash);
+    }
+    // Compared within this process only.
+    std::hash::Hasher::finish(&hash) as i64
+}
+
 /// The per-ticket link fingerprint (TCK-0031, same finding): each edge of
 /// `blocks`/`related` contributes to BOTH endpoints, so the print counts
 /// every rowid touching the ticket plus the max rowid. Add/remove are the
@@ -2230,7 +2286,8 @@ fn ring_covers_change(
         | ChangeType::Question
         | ChangeType::Theme
         | ChangeType::Link
-        | ChangeType::Plan => {
+        | ChangeType::Plan
+        | ChangeType::Changes => {
             if change.id.is_empty() {
                 ring.iter().any(|event| {
                     let floor = if event.change.id.is_empty() {
