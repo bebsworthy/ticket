@@ -29,8 +29,12 @@ export function questionCard(page: Page, qid: string): Locator {
 
 /** Script a real DOM selection over `needle` inside the commentable
  * preview (read view first, then the split preview — TCK-0035 D4: the
- * same CommentableDoc hosts both) and fire `selectionchange`. */
+ * same CommentableDoc hosts both) and fire `selectionchange`. Waits for
+ * the text: a page just opened has not rendered it yet. */
 export async function selectInPreview(page: Page, needle: string): Promise<void> {
+  await expect(
+    page.locator('[data-testid="editor-read"] .cdoc-host, [data-testid="editor-preview"] .cdoc-host'),
+  ).toContainText(needle);
   await page.evaluate((needle) => {
     const host =
       document.querySelector('[data-testid="editor-read"] .cdoc-host') ??

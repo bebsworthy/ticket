@@ -28,6 +28,9 @@
 //      the marker tooltip reads the comment's first line, the floating
 //      Comment button wears the theme, and the Comments tab lists the
 //      thread and jumps to it.
+//  (i) a comment on the report opens there.
+//  (j) TCK-thtz: a live event that changes nothing in the document on
+//      screen leaves it alone, the reader's selection included.
 
 import { expect, test } from "@playwright/test";
 import { useProject } from "./fixture.ts";
@@ -144,6 +147,9 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     cli(["task", "new", "Snap host", "--status", "todo"]); // CMT-0007
     cli(["task", r("CMT-0006"), "desc", "set"], { input: LOCK_DOC });
     cli(["task", r("CMT-0007"), "desc", "set"], { input: SNAP_DOC });
+    cli(["task", "new", "Selection host", "--status", "todo"]); // CMT-0008
+    cli(["task", r("CMT-0008"), "desc", "set"], { input: "The selected sentence lives here.\n" });
+    cli(["task", r("CMT-0008"), "spec", "set"], { input: "Plain spec.\n" });
 
     // GROUND TRUTH (built binary, once): the stored rows carry the Rust
     // extraction — the deliberately wrong --src-text only warns.
@@ -316,6 +322,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await page.getByTestId("comment-action").click();
     await page.getByTestId("comment-composer-text").fill("watch this sentence");
     await page.getByTestId("comment-composer-save").click();
+    await expect(page.getByTestId("comment-composer")).toHaveCount(0); // saved
 
     const created = (await apiComments(r("CMT-0003"))).find((c) => c.text === "watch this sentence");
     expect(created).toBeDefined();
@@ -375,6 +382,7 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
       await page.getByTestId("comment-action").click();
       await page.getByTestId("comment-composer-text").fill("seen from the other tab");
       await page.getByTestId("comment-composer-save").click();
+      await expect(page.getByTestId("comment-composer")).toHaveCount(0); // saved
 
       const created = (await apiComments(r("CMT-0004"))).find((c) => c.text === "seen from the other tab");
       expect(created).toBeDefined();
@@ -620,8 +628,8 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
   test("(i) a comment on the report is listed, and opens on the report", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
-    cli(["task", "new", "Report host", "--status", "todo"]); // CMT-0008
-    const id = r("CMT-0008");
+    cli(["task", "new", "Report host", "--status", "todo"]); // CMT-0009
+    const id = r("CMT-0009");
     cli(["task", id, "desc", "set"], { input: "Plain description.\n" });
     cli(["task", id, "report", "set"], { input: "## Result\nIt works.\n" });
     cli(["task", id, "comment", "add", "--target", "report", "--from", "L2-C1", "--to", "L2-C3"], {
@@ -639,5 +647,29 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     await expect(page.getByText("Plain description.")).toBeVisible();
     await expect(page.locator('[data-testid="comment-mark"]')).toHaveCount(0);
     expect(errors).toEqual([]);
+  });
+
+  test("(j) TCK-thtz: a live event that changes nothing in the document keeps the reader's selection", async ({
+    page,
+  }) => {
+    const id = r("CMT-0008");
+    await page.goto(`${p.base}/CMT/t/${id}`);
+    const sentence = "The selected sentence lives here.";
+    await selectInPreview(page, sentence);
+    const selected = (): Promise<string> => page.evaluate(() => String(document.getSelection()));
+    expect(await selected()).toBe(sentence);
+    await expect(page.getByTestId("comment-action")).toBeVisible();
+
+    // A comment on the spec, then a move of this ticket: each refetches the page.
+    cli(["task", id, "comment", "add", "--target", "spec", "--from", "L1-C1", "--to", "L1-C6"], { input: "Which?" });
+    await expect(page.getByTestId("open-comments-count")).toHaveText("1 open comment");
+    expect(await selected()).toBe(sentence);
+    cli(["task", id, "move", "doing"]);
+    await expect(page.getByTestId("header-status")).toHaveValue("doing");
+    expect(await selected()).toBe(sentence);
+
+    // The action is still there, and comments on what is selected.
+    await page.getByTestId("comment-action").click();
+    await expect(page.getByTestId("comment-composer-quote")).toContainText(sentence);
   });
 });

@@ -163,6 +163,11 @@ test.describe("resilience (spawned server, hermetic temp project)", () => {
     };
     page.on("requestfinished", end);
     page.on("requestfailed", end);
+    // RSB's first look at its changes starts the reader's mark, which RSB's
+    // stream announces (TCK-sscm): a refetch of its own, up to a watcher tick
+    // later. So that look comes before anybody follows RSB.
+    expect((await fetch(`${p.base}/api/projects/RSB/changes`)).ok).toBe(true);
+
     const live = (project: string) => streams.filter((s) => s.project === project && !s.ended).length;
 
     await page.goto(`${p.base}/RES`);

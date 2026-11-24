@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-thtz — A selection on a ticket page survives live updates.** Every
+  event in the project (another ticket's move, a comment on the spec) redrew
+  the document on screen, and the text you had selected was lost. It is now
+  redrawn only when it or its comments changed.
 - **TCK-bkn1 — A ticket's documents are read on white in light mode.** The
   description, spec and report had the page's grey behind their text. Dark
   mode is unchanged.

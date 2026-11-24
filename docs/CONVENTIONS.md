@@ -355,6 +355,9 @@ discover a new gotcha, add it here under its area.
   the comment anchors count every text node.
 - A pass that SPLITS text nodes (`ticketRefs.ts`, the overlays) returns the
   leaves with each piece registered again, and the next one works on those.
+- The documents' render effect replaces the whole document, and with it the
+  reader's selection. A refetch brings equal answers in new objects (arrays,
+  Maps): what that effect reads goes through `lib/steady.ts`.
 - Change a textarea's text through `lib/textInsert.ts` (`execCommand`):
   assigning `value` drops the native undo stack.
 - An `InsertSurface` names a draft, never a textarea: an upload may finish

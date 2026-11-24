@@ -971,6 +971,34 @@ describe("the read view's per-pane threads chip (TCK-0061)", () => {
     const target = await readView();
     expect(target.querySelector('[data-testid="threads-count"]')?.textContent?.trim()).toBe("1 thread");
   });
+
+  it("a refetch that changes nothing here keeps the document's elements (TCK-thtz)", async () => {
+    comments = [descComment()];
+    const feed = new ProjectFeed({ fetchImpl: async () => sseRespond() });
+    feed.start("EDT");
+    const target = mountDetail(feed);
+    const mark = (id: string) => target.querySelector(`.cdoc-host mark[data-comment-id="${id}"]`);
+    await waitFor(() => {
+      if (!mark("c-000001")) throw new Error("the document is not shown yet");
+    });
+    const before = mark("c-000001");
+
+    // A comment on the spec: the description and its comments are the same.
+    comments = [descComment(), descComment({ id: "c-000002", target: "spec", src_text: "# Spec" })];
+    sseDeliver('{"type":"comment","kind":"created","id":"c-000002","ticket":"EDT-0001"}');
+    await waitFor(() =>
+      expect(target.querySelector('[data-testid="open-comments-count"]')?.textContent).toContain("2 open comments"),
+    );
+    expect(mark("c-000001")).toBe(before);
+
+    // One on the description is drawn.
+    comments = [...comments, descComment({ id: "c-000003", from: "L3-C1", to: "L3-C5", src_text: "body" })];
+    sseDeliver('{"type":"comment","kind":"created","id":"c-000003","ticket":"EDT-0001"}');
+    await waitFor(() => {
+      if (!mark("c-000003")) throw new Error("the new comment is not drawn");
+    });
+    feed.stop();
+  });
 });
 
 describe("the detail UX pass (TCK-0099)", () => {

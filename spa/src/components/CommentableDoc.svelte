@@ -38,6 +38,7 @@
   import Lightbox from "./Lightbox.svelte";
   import { RenderContext } from "../lib/markdown/anchor.ts";
   import { absoluteStamp, ageAgo } from "../lib/questions.ts";
+  import { steady } from "../lib/steady.ts";
   import { useTicketRefs, type TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import {
     applyOverlays,
@@ -115,17 +116,25 @@
     () => (locked ? 300 : 0),
   );
 
+  const overlayRows = $derived.by(
+    steady(() =>
+      locked
+        ? []
+        : visibleComments(
+            comments.filter((row) => row.target === target),
+            tombstones.filter((row) => row.target === target),
+            showRemoved,
+            showResolved,
+          ),
+    ),
+  );
+
+  // Replaces the whole document: it must run for a change only, never for a
+  // refetch that brought the same (the reader's selection would be lost).
   $effect(() => {
     const hostEl = host;
     if (!hostEl) return;
-    const rows = locked
-      ? []
-      : visibleComments(
-          comments.filter((row) => row.target === target),
-          tombstones.filter((row) => row.target === target),
-          showRemoved,
-          showResolved,
-        );
+    const rows = overlayRows;
     const scheme = theme.applied;
     const result = renderDocument(content, document, { assetUrls });
     // TCK-ag4w: the chips BEFORE the overlays, so a comment across an id

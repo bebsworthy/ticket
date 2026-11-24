@@ -127,6 +127,7 @@
   import { theme as colorTheme } from "../lib/theme.svelte.ts";
   import { removals } from "../lib/assetRemoval.svelte.ts";
   import { assetIndex, assetUrlMap } from "../lib/assetUrls.ts";
+  import { steady } from "../lib/steady.ts";
   import { acceptFiles, insertAtCaret, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
   import AssetPicker from "../components/AssetPicker.svelte";
   import type { AssetRow } from "../api/types.ts";
@@ -217,7 +218,7 @@
   // (TCK-nmah: an <img src> sends no header).
   // TCK-hg07: the same map reaches every markdown surface here — the
   // editor preview, comment bodies and the Q&A text/suggestions.
-  const assetUrls = $derived(assetUrlMap(ticketId, projectCode, show.data?.assets));
+  const assetUrls = $derived.by(steady(() => assetUrlMap(ticketId, projectCode, show.data?.assets)));
 
   // The transitive blocked-by path (TCK-0028): the sidebar's chain line.
   // Keyed under the ticket family so every task/link invalidation (SSE and
@@ -1021,7 +1022,7 @@
   const assets = $derived((show.data?.assets ?? []) as AssetRow[]);
   const liveAssets = $derived(assets.filter((row) => !removals.has(projectCode, ticketId, row.id)));
   /** The embeds' rows (TCK-xfx1). */
-  const assetRows = $derived(assetIndex(liveAssets));
+  const assetRows = $derived.by(steady(() => assetIndex(liveAssets)));
   const openIndex = $derived(openAssetId === null ? -1 : liveAssets.findIndex((row) => row.id === openAssetId));
   /** The panel: the viewer's header acts through it (TCK-sf0w). */
   let assetsPanel = $state<ReturnType<typeof AssetsPanel>>();
