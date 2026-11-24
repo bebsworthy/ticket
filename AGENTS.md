@@ -41,9 +41,10 @@ Open work and human decisions live in the tracker (`ticket list`,
 - **Probe interactively in the dev world.** `just dev` serves a seeded fake
   project, KITE, from `target/dev-world/` on :7878 (`/KITE` in the browser).
   `eval "$(just dev-env)"` gives a shell inside it; `just dev-reset` wipes it.
-- **Binary versions:** after a schema change the installed
-  `~/.cargo/bin/ticket` can't open the dogfood database. Use
-  `target/debug/ticket` until `just install` runs.
+- **Binary versions:** use the installed `ticket` on the dogfood project,
+  never `target/debug/ticket`. Opening a database migrates it, even for a
+  read; a debug build refuses to migrate its own checkout's
+  (`TICKET_DEV_MIGRATE=1` lets it). After a schema change lands, `just install`.
 
 ## Frozen contracts
 

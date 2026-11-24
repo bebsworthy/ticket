@@ -11,6 +11,8 @@
 mod aliases;
 mod assets;
 mod changes;
+#[cfg(debug_assertions)]
+mod dev_guard;
 mod discussion;
 mod fts;
 mod keys;
@@ -196,7 +198,10 @@ impl Store {
     /// apply pending migrations. PRAGMAs set on every open: WAL journal
     /// mode, `foreign_keys=ON`, and a 5s busy timeout (SPEC §10).
     pub fn open(project_root: impl AsRef<Path>) -> Result<Store, TicketError> {
-        let mut conn = connect(project_root.as_ref())?;
+        let root = project_root.as_ref();
+        #[cfg(debug_assertions)]
+        dev_guard::check(root)?;
+        let mut conn = connect(root)?;
         schema::migrate(&mut conn)?;
         Ok(Store::over(conn))
     }

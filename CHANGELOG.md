@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-43rm — A debug build does not migrate the live tracker by accident.**
+  Opening the database of the checkout it was built in fails while migrations
+  are pending, unless `TICKET_DEV_MIGRATE=1`. Release builds and other projects
+  are not affected.
 - **TCK-z7vr — Implementation report.** A third document per ticket beside the
   description and the spec: `task <ID> report get|set|append|patch`, with
   `report template` printing its sections (result, decisions, left out,
