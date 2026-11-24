@@ -77,6 +77,7 @@ ticket order
 ticket order get
 ticket order set
 ticket next
+ticket ready
 ticket plan
 ticket plan set
 ticket plan ready
@@ -150,8 +151,9 @@ Exit codes:
 ## Workflow etiquette
 
 1. **Pick up work by claiming it.** `ticket next --claim` takes the first
-   unblocked, unassigned todo ticket for you — assignee + `doing` in one
-   atomic step (`--brief` prints its full briefing). If another agent
+   ready todo ticket for you — assignee + `doing` in one
+   atomic step (`--brief` prints its full briefing). Ready: no open ticket
+   blocks it or a parent of it, no open blocking question, no assignee. If another agent
    claims it first, it moves on to the next one; exit 1 only means every
    candidate was taken. Claim a specific ticket with
    `ticket task <ID> claim` (exit 1 = someone already holds it: pick
@@ -163,7 +165,8 @@ Exit codes:
    on every call when several agents share one checkout, or when you are
    not detected. `TICKET_ACTOR` overrides all of it and is used verbatim —
    leave it to humans. Plain `ticket next` only
-   names a ticket. `ticket list` shows the whole queue
+   names a ticket. `ticket ready` lists every ready ticket (`--explain`:
+   and why the others are not); `ticket list` shows the whole queue
    and `ticket search <query>` finds tickets by content. Read a ticket with
    `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
    for handing it to a sub-agent.
@@ -278,16 +281,15 @@ and large syncs stay slow (growing linearly with the ticket count).
 EOF
 ````
 
-**When to set `blocking`.** `blocking` is a marker only. Set
+**When to set `blocking`.** An open blocking question takes its ticket
+out of `ticket next` and `ticket ready` until the human decides. Set
 `blocking: true` only when you will not proceed on this point without
 an answer: an irreversible or costly choice (schema or public contract,
 deleting data, spending money), or a product call you have no basis to
 make. Then continue with other work, or end your turn; never poll.
 Otherwise leave it off, set `default`, proceed with the default, note
 in the spec that the answer may change it, and act on the answer when
-it comes. `blocking` is shown to the human (inbox, `question list`,
-`ticket task <ID>`) but does not stop `ticket next` handing out the
-ticket.
+it comes: a question without `blocking` never holds its ticket back.
 
 **When to set `multiple`.** Set `multiple: true` only when the options
 are not alternatives — the human may sensibly take several at once
@@ -381,8 +383,8 @@ reality. One plan per project.
    `ticket next --stream <S> --claim` — claim the stream's current ticket,
    do it, `move done`, repeat. `next --stream` never skips ahead: when it
    prints `next: nothing — …` (exit 0, `data.id: null`) the stream is
-   done, waits on other streams, or its current ticket is blocked or held
-   by someone else. Stop then, and `ticket plan release <S>` when done.
+   done, waits on other streams, or its current ticket is blocked, waits
+   on a blocking question or is held by someone else. Stop then, and `ticket plan release <S>` when done.
 5. As streams finish, `ticket plan ready` shows the next wave. **Rewrite
    the plan** (`ticket plan set` again — claims of surviving stream names
    are kept) when tickets are added, split or turn out to overlap;

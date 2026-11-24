@@ -230,7 +230,15 @@ use crate::store::{
 /// `kept db:` names the assets it renamed, asset conflicts have new reasons
 /// and the report's conflict count is the number of its records.
 /// MD_FMT_VERSION moves to `21` with the new golden (sync-assets.md).
-pub const MD_FMT_VERSION: u32 = 21;
+/// TCK-sc5p **adds a command and a segment**: `ticket ready` joins the CLI
+/// tree (root help, help-tree.txt; `next`'s help changes with it) and prints
+/// `# Ready · <status> · N of M` over the `list` table, `--explain` a
+/// `# Deferred · N` list of `- <ID> · <reasons> · <title>`; a `plan` item
+/// gains ` · waiting on blocking question <qid>` and an inherited blocker
+/// reads `B (via P)`. A plan without either renders the exact earlier bytes;
+/// MD_FMT_VERSION moves to `22` with the new goldens (ready.md,
+/// ready-explain.md, ready-none.md, plan-not-ready.md).
+pub const MD_FMT_VERSION: u32 = 22;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

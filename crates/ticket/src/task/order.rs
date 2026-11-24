@@ -1,5 +1,7 @@
 //! Board order on the CLI (TCK-0122): `ticket order <status> [get|set]`
-//! and `ticket next`.
+//! and the queue reads over it: `ticket next` and `ticket ready`
+//! (TCK-sc5p), which share one scan and the store's one readiness rule
+//! ([`crate::store::Store::not_ready`]).
 //!
 //! TCK-0080 gave every open column a per-ticket order (`card_rank`) but
 //! kept it board-only (q-000020); agents reading `ticket list` then saw an
@@ -23,9 +25,11 @@ use crate::error::{ErrorKind, TicketError};
 use crate::mirror;
 use crate::model::TicketStatus;
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::render;
 use crate::server::events;
+use crate::store::{ListedTicket, NotReadyReasons, TicketFilter, TicketOrder};
 
-use super::{list_with, read_stdin, show_with, ListQuery};
+use super::{list_row_json, list_with, read_stdin, show_with, ListQuery};
 
 /// Parse a status argument that must name an open column.
 fn open_status(word: &str) -> Result<TicketStatus, TicketError> {
@@ -270,14 +274,12 @@ pub fn cmd_next(
     }
 }
 
-/// The first ticket of `status`'s column that no Open ticket blocks
-/// (`open_blockers == 0`, the board badge's rule — a done, canceled or
-/// deleted blocker no longer blocks) and nobody holds (TCK-0137: an
-/// assigned ticket is skipped with `skipped <ID>: assigned to <name>`).
-/// Prints its show view (or, with `brief`, its agent briefing); the
-/// tickets it skipped ride the notes channel. Nothing eligible is an
-/// ordinary answer, not an error: exit 0, one explanatory line,
-/// `data.id: null`.
+/// The first ready ticket of `status`'s column (SPEC §4.4
+/// "Readiness": not blocked, itself or through an ancestor, no open
+/// blocking question, nobody holds it). Prints its show view (or, with
+/// `brief`, its agent briefing); the tickets it skipped ride the notes
+/// channel (`skipped <ID>: <reasons>`). Nothing ready is an ordinary
+/// answer, not an error: exit 0, one explanatory line, `data.id: null`.
 pub fn next_with(
     resolved: &mut ResolvedProject,
     status: TicketStatus,
@@ -286,13 +288,11 @@ pub fn next_with(
     let column = scan(resolved, status)?;
     let mut seen = Seen::default();
     for entry in &column.entries {
-        let id = match entry {
-            Entry::Skip { note, json } => {
-                seen.skip(note, json.clone());
-                continue;
-            }
-            Entry::Eligible(id) => id.clone(),
-        };
+        let id = entry.row.ticket.id.clone();
+        if !entry.reasons.is_empty() {
+            seen.skip_not_ready(entry);
+            continue;
+        }
         let out = view(resolved, &id, brief)?;
         let clarify = Clarify::scan(resolved)?;
         let data = json!({
@@ -306,7 +306,7 @@ pub fn next_with(
         return Ok(clarify.attach(next));
     }
     let clarify = Clarify::scan(resolved)?;
-    Ok(clarify.attach(column.nothing(status, seen)))
+    Ok(clarify.attach(column.nothing(seen)))
 }
 
 /// `ticket next --claim` (TCK-0137): [`next_with`]'s pick, claimed for the
@@ -325,14 +325,12 @@ pub fn next_claim_with(
     let mut seen = Seen::default();
     let mut lost = 0usize;
     for entry in &column.entries {
-        let id = match entry {
-            Entry::Skip { note, json } => {
-                seen.skip(note, json.clone());
-                continue;
-            }
-            Entry::Eligible(id) => id.clone(),
-        };
-        let claimed = match super::claim_as(resolved, &id, &actor) {
+        let id = entry.row.ticket.id.clone();
+        if !entry.reasons.is_empty() {
+            seen.skip_not_ready(entry);
+            continue;
+        }
+        let claimed = match super::claim_as(resolved, &id, &actor, true) {
             Ok(out) => out,
             Err(err) if crate::store::is_lost_claim(&err) => {
                 let holder = err
@@ -369,13 +367,13 @@ pub fn next_claim_with(
     }
     if lost == 0 {
         let clarify = Clarify::scan(resolved)?;
-        return Ok(clarify.attach(column.nothing(status, seen)));
+        return Ok(clarify.attach(column.nothing(seen)));
     }
     Err(TicketError::new(
         ErrorKind::Conflict,
         format!(
-            "next --claim: every eligible ticket in the {} column was claimed by someone else \
-             first ({lost} lost) — run it again",
+            "next --claim: every ready ticket in the {} column was claimed or changed by \
+             someone else first ({lost} lost) — run it again",
             status.as_str()
         ),
     )
@@ -446,20 +444,15 @@ fn view(resolved: &mut ResolvedProject, id: &str, brief: bool) -> Result<Output,
     }
 }
 
-/// One scanned row of the column.
-enum Entry {
-    /// Blocked or (TCK-0137) assigned: the note and the `skipped` item.
-    Skip {
-        note: String,
-        json: serde_json::Value,
-    },
-    Eligible(String),
+/// One scanned row of the column; ready when `reasons` is empty.
+struct Entry {
+    row: ListedTicket,
+    reasons: NotReadyReasons,
 }
 
-/// One `next` scan of a column, in board order.
+/// One scan of a column, in board order.
 struct Column {
-    rows: usize,
-    any_assigned: bool,
+    status: TicketStatus,
     entries: Vec<Entry>,
 }
 
@@ -475,81 +468,126 @@ impl Seen {
         self.notes.push(note.to_string());
         self.skipped.push(json);
     }
+
+    fn skip_not_ready(&mut self, entry: &Entry) {
+        let id = &entry.row.ticket.id;
+        let mut json = json!({ "id": id, "reasons": entry.reasons.json() });
+        if let serde_json::Value::Object(map) = &mut json {
+            let blockers = entry.reasons.blockers().len();
+            if blockers > 0 {
+                map.insert("open_blockers".into(), json!(blockers));
+            }
+            if let Some(holder) = entry.reasons.assignee() {
+                map.insert("assignee".into(), json!(holder));
+            }
+        }
+        self.skip(&format!("skipped {id}: {}", entry.reasons), json);
+    }
 }
 
 impl Column {
-    /// The exit-0 "nothing" answer (`data.id: null`).
-    fn nothing(&self, status: TicketStatus, seen: Seen) -> Output {
-        let line = if self.rows == 0 {
-            format!("next: nothing — the {} column is empty", status.as_str())
-        } else if self.any_assigned {
-            format!(
-                "next: nothing — every ticket in the {} column is blocked or assigned",
-                status.as_str()
-            )
-        } else {
-            format!(
-                "next: nothing — every ticket in the {} column is blocked",
-                status.as_str()
-            )
+    /// `the todo column is empty` / `every ticket in the todo column is
+    /// blocked[, assigned or waiting on a blocking question]` — why a scan
+    /// with nothing ready has nothing.
+    fn nothing_line(&self) -> String {
+        let status = self.status.as_str();
+        if self.entries.is_empty() {
+            return format!("the {status} column is empty");
+        }
+        let any = |is: fn(&NotReadyReasons) -> bool| self.entries.iter().any(|e| is(&e.reasons));
+        let why = match (
+            any(|reasons| reasons.assignee().is_some()),
+            any(|reasons| !reasons.questions().is_empty()),
+        ) {
+            (false, false) => "blocked",
+            (true, false) => "blocked or assigned",
+            (false, true) => "blocked or waiting on a blocking question",
+            (true, true) => "blocked, assigned or waiting on a blocking question",
         };
+        format!("every ticket in the {status} column is {why}")
+    }
+
+    /// `next`'s exit-0 "nothing" answer (`data.id: null`).
+    fn nothing(&self, seen: Seen) -> Output {
         Output::new(
-            line,
-            json!({ "id": null, "status": status.as_str(), "skipped": seen.skipped }),
+            format!("next: nothing — {}", self.nothing_line()),
+            json!({ "id": null, "status": self.status.as_str(), "skipped": seen.skipped }),
         )
         .with_notes(seen.notes)
     }
 }
 
-/// Scan `status`'s column in board order (see [`next_with`] for the
-/// skip rules). The blocker lookup runs only for blocked rows.
+/// Scan `status`'s column in board order.
 fn scan(resolved: &ResolvedProject, status: TicketStatus) -> Result<Column, TicketError> {
-    let rows = resolved
-        .store
-        .list_tickets_with_counts(&crate::store::TicketFilter {
-            statuses: vec![status.as_str().to_string()],
-            order: crate::store::TicketOrder::Board,
-            ..crate::store::TicketFilter::default()
-        })?;
-    let mut column = Column {
-        rows: rows.len(),
-        any_assigned: false,
-        entries: Vec::with_capacity(rows.len()),
+    let rows = resolved.store.list_tickets_with_counts(&TicketFilter {
+        statuses: vec![status.as_str().to_string()],
+        order: TicketOrder::Board,
+        ..TicketFilter::default()
+    })?;
+    let mut not_ready = resolved.store.not_ready()?;
+    Ok(Column {
+        status,
+        entries: rows
+            .into_iter()
+            .map(|row| Entry {
+                reasons: not_ready.remove(&row.ticket.id).unwrap_or_default(),
+                row,
+            })
+            .collect(),
+    })
+}
+
+/// `ticket ready` (env wrapper).
+pub fn cmd_ready(status: &str, explain: bool, ctx: &CliContext) -> Result<Output, TicketError> {
+    let status = open_status(status)?;
+    let resolved = resolve(ctx)?;
+    ready_with(&resolved, status, explain)
+}
+
+/// Every ready ticket of `status`'s column (TCK-sc5p): the queue `next`
+/// hands out from the top. `explain` adds the rest of the column with the
+/// reasons; `--json` always carries them. Nothing ready is an ordinary
+/// answer (exit 0).
+pub fn ready_with(
+    resolved: &ResolvedProject,
+    status: TicketStatus,
+    explain: bool,
+) -> Result<Output, TicketError> {
+    let column = scan(resolved, status)?;
+    let total = column.entries.len();
+    let nothing = column.nothing_line();
+    let (ready, deferred): (Vec<Entry>, Vec<Entry>) = column
+        .entries
+        .into_iter()
+        .partition(|entry| entry.reasons.is_empty());
+    let data = json!({
+        "status": status.as_str(),
+        "ready": ready.iter().map(|entry| list_row_json(&entry.row)).collect::<Vec<_>>(),
+        "deferred": deferred.iter().map(|entry| json!({
+            "id": entry.row.ticket.id,
+            "title": entry.row.ticket.title,
+            "reasons": entry.reasons.json(),
+        })).collect::<Vec<_>>(),
+    });
+    let mut out = if ready.is_empty() {
+        format!("ready: nothing — {nothing}")
+    } else {
+        let rows: Vec<ListedTicket> = ready.into_iter().map(|entry| entry.row).collect();
+        format!(
+            "# Ready · {} · {} of {total}\n\n{}",
+            status.as_str(),
+            rows.len(),
+            render::list_table(&rows, rows.len())
+        )
     };
-    for row in &rows {
-        if row.open_blockers > 0 {
-            let mut blockers = Vec::new();
-            for blocker in resolved.store.ticket_links(&row.ticket.id)?.blocked_by {
-                let open = resolved.store.get_ticket(&blocker)?.is_some_and(|ticket| {
-                    ticket.deleted_at.is_none()
-                        && TicketStatus::parse(&ticket.status).is_some_and(|s| !s.is_closed())
-                });
-                if open {
-                    blockers.push(blocker);
-                }
-            }
-            column.entries.push(Entry::Skip {
-                note: format!(
-                    "skipped {}: blocked by {}",
-                    row.ticket.id,
-                    blockers.join(", ")
-                ),
-                json: json!({
-                    "id": row.ticket.id,
-                    "open_blockers": row.open_blockers,
-                }),
-            });
-            continue;
+    if explain && !deferred.is_empty() {
+        out.push_str(&format!("\n\n# Deferred · {}\n", deferred.len()));
+        for entry in &deferred {
+            out.push_str(&format!(
+                "\n- {} · {} · {}",
+                entry.row.ticket.id, entry.reasons, entry.row.ticket.title
+            ));
         }
-        if let Some(holder) = &row.ticket.assignee {
-            column.any_assigned = true;
-            column.entries.push(Entry::Skip {
-                note: format!("skipped {}: assigned to {holder}", row.ticket.id),
-                json: json!({ "id": row.ticket.id, "assignee": holder }),
-            });
-            continue;
-        }
-        column.entries.push(Entry::Eligible(row.ticket.id.clone()));
     }
-    Ok(column)
+    Ok(Output::new(out, data))
 }

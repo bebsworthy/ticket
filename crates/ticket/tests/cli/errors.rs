@@ -905,6 +905,12 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
         row("next", &["next", "--claim"], "invalid", no_actor),
         row("next", &["next", "--stream", "nope", "--claim"], "not-found", "no stream \"nope\" in the plan")
             .actor("agent-a"),
+        row(
+            "ready",
+            &["ready", "--status", "done"],
+            "invalid",
+            "\"done\" is a closed status",
+        ),
         row("plan set", &["plan", "set"], "invalid", "plan not saved — the input names no stream")
             .stdin("garbage\n"),
         row("plan ready", &["plan", "ready", "--project", "NOPE"], "not-found", unknown_project),

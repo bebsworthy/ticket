@@ -60,7 +60,8 @@ never collide. Statuses: `idea`, `backlog`, `todo`, `doing` (open) and
 ## The agent loop
 
 ```sh
-ticket next --claim                  # first unblocked, unassigned todo → yours, doing
+ticket next --claim                  # first ready todo → yours, doing
+ticket ready --explain               # everything that can start, and why the rest can't
 ticket task PRJ-k3v9 brief           # paste-ready briefing: meta, desc, spec, questions, links
 ticket task PRJ-k3v9 question template   # prints the question format: a heredoc ready to fill in
 ticket task PRJ-k3v9 question add <<'EOF'

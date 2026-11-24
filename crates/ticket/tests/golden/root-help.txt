@@ -9,7 +9,8 @@ Commands:
   task     Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
   list     List tickets (default scope: open statuses, not deleted)
   order    Read or set the order of one board column (board order is the priority order)
-  next     Show the next ticket to work on: the first ticket of the todo column (board order) that no open ticket blocks and nobody is assigned to
+  next     Show the next ticket to work on: the first ready ticket of the todo column (board order; `ready` lists them all)
+  ready    List the tickets that can start now: the ready tickets of the todo column, in board order
   plan     The parallel work plan: streams of tickets for several implementers
   search   Full-text search across tickets (FTS5)
   theme    Manage the theme registry (SPEC §4.5)

@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-sc5p — `ticket ready`.** Lists every ticket that can start, in
+  order; `--explain` says why the others cannot. `next`, the plan and `ready`
+  now share one rule, so an open blocking question takes its ticket out of
+  all three until you decide, and a ticket waits for what blocks its parent
+  (unless that is part of the same family). Other questions never hold a
+  ticket back.
 - **TCK-vw7y — Both clones close one ticket.** Two clones that move the same
   ticket to the same status and then merge no longer stop at "history diverged":
   the earliest move stays and `ticket sync` imports it on both sides, also when

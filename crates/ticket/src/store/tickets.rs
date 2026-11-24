@@ -519,6 +519,26 @@ impl Store {
         id: &str,
         actor: &str,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
+        self.claim(id, actor, false)
+    }
+
+    /// [`Store::claim_ticket`] for `next --claim` (TCK-sc5p): a ticket that
+    /// got an open blocker or blocking question since it was picked is a
+    /// lost claim (Conflict), judged in the same transaction.
+    pub fn claim_ready_ticket(
+        &self,
+        id: &str,
+        actor: &str,
+    ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
+        self.claim(id, actor, true)
+    }
+
+    fn claim(
+        &self,
+        id: &str,
+        actor: &str,
+        must_be_ready: bool,
+    ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
         crate::actor::validate("actor", actor)?;
         let patch = TicketPatch {
             status: Some(TicketStatus::Doing),
@@ -544,6 +564,19 @@ impl Store {
                     ),
                 )
                 .with_details(serde_json::json!({ "status": old.status, "claim": "lost" })));
+            }
+            if must_be_ready {
+                // The holder is left to the guarded UPDATE below.
+                let reasons = super::readiness::not_ready_tx(conn, id)?;
+                if !reasons.blockers().is_empty() || !reasons.questions().is_empty() {
+                    return Err(TicketError::new(
+                        ErrorKind::Conflict,
+                        format!("{id} is no longer ready: {reasons}"),
+                    )
+                    .with_details(
+                        serde_json::json!({ "reasons": reasons.json(), "claim": "lost" }),
+                    ));
+                }
             }
             update_ticket_tx(conn, id, &patch, None, None, Some(actor), &mut rekeyed)
         })();
@@ -1926,7 +1959,7 @@ fn claimed_error(id: &str, current: Option<&str>, expected: Option<&str>) -> Tic
 }
 
 /// Is `err` a lost claim — the guarded UPDATE's verdict, or a ticket that
-/// closed under the claimer (TCK-0137: `next --claim` moves on to the next
+/// closed or stopped being ready under the claimer (TCK-0137: `next --claim` moves on to the next
 /// eligible ticket on exactly these)?
 pub fn is_lost_claim(err: &TicketError) -> bool {
     err.details.get("claim").and_then(|value| value.as_str()) == Some("lost")

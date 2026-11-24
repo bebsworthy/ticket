@@ -40,7 +40,7 @@ use crate::error::{ErrorKind, TicketError};
 use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::server::events;
-use crate::store::{PlanStreamRow, PlanStreamSpec, TicketFilter, TicketOrder};
+use crate::store::{NotReadyReasons, PlanStreamRow, PlanStreamSpec, TicketFilter, TicketOrder};
 
 // --- parsing -------------------------------------------------------------------
 
@@ -252,8 +252,9 @@ pub struct PlanTicket {
     pub status: String,
     pub deleted: bool,
     pub assignee: Option<String>,
-    /// Open, live tickets that block this one.
-    pub blocked_by: Vec<String>,
+    /// Why it cannot start (empty for a closed ticket), by the store's one
+    /// readiness rule (TCK-sc5p).
+    pub reasons: NotReadyReasons,
     pub facets: PlanFacets,
 }
 
@@ -307,7 +308,8 @@ impl StreamView {
                 "closed": t.closed(),
                 "deleted": t.deleted,
                 "assignee": t.assignee,
-                "blocked_by": t.blocked_by,
+                "blocked_by": t.reasons.blockers(),
+                "blocking_questions": t.reasons.questions(),
                 "theme": t.facets.theme,
                 "release": t.facets.release,
                 "parent": t.facets.parent,
@@ -428,7 +430,8 @@ impl PlanView {
     }
 }
 
-/// `- <ID> · <status>[ · current][ · assignee: X][ · blocked by A, B] · <title>`
+/// `- <ID> · <status>[ · current][ · assignee: X][ · blocked by A, B]
+/// [ · waiting on blocking question Q] · <title>`
 /// (a soft-deleted ticket: `- ~~<ID>~~ · deleted · <title>`).
 fn item_line(ticket: &PlanTicket, current: bool) -> String {
     if ticket.deleted {
@@ -441,31 +444,17 @@ fn item_line(ticket: &PlanTicket, current: bool) -> String {
     if let Some(holder) = &ticket.assignee {
         line.push_str(&format!(" · assignee: {holder}"));
     }
-    if !ticket.blocked_by.is_empty() && !ticket.closed() {
-        line.push_str(&format!(" · blocked by {}", ticket.blocked_by.join(", ")));
+    for phrase in [
+        ticket.reasons.blocked_phrase(),
+        ticket.reasons.question_phrase(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        line.push_str(&format!(" · {phrase}"));
     }
     line.push_str(&format!(" · {}", ticket.title));
     line
-}
-
-/// The open, live blockers of `id`.
-fn open_blockers(resolved: &ResolvedProject, id: &str) -> Result<Vec<String>, TicketError> {
-    let mut open = Vec::new();
-    for blocker in resolved.store.ticket_links(id)?.blocked_by {
-        let is_open = resolved
-            .store
-            .get_ticket(&blocker)?
-            .is_some_and(|t| is_open_live(&t));
-        if is_open {
-            open.push(blocker);
-        }
-    }
-    Ok(open)
-}
-
-fn is_open_live(ticket: &Ticket) -> bool {
-    ticket.deleted_at.is_none()
-        && TicketStatus::parse(&ticket.status).is_some_and(|s| !s.is_closed())
 }
 
 /// Transitive `after` closure per stream (cycles are refused at set time;
@@ -539,6 +528,7 @@ pub fn plan_view(resolved: &ResolvedProject) -> Result<PlanView, TicketError> {
 
 fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanView, TicketError> {
     let parents = resolved.store.parents_by_child()?;
+    let mut not_ready = resolved.store.not_ready()?;
     let mut planned: HashSet<String> = HashSet::new();
     let mut streams: Vec<StreamView> = Vec::with_capacity(rows.len());
     for row in rows {
@@ -548,18 +538,13 @@ fn view_of(resolved: &ResolvedProject, rows: &[PlanStreamRow]) -> Result<PlanVie
             let Some(ticket) = resolved.store.get_ticket(id)? else {
                 continue; // purged mid-read: the cascade drops the item
             };
-            let blocked_by = if is_open_live(&ticket) {
-                open_blockers(resolved, id)?
-            } else {
-                Vec::new()
-            };
             tickets.push(PlanTicket {
                 id: ticket.id.clone(),
                 title: ticket.title.clone(),
                 status: ticket.status.clone(),
                 deleted: ticket.deleted_at.is_some(),
                 assignee: ticket.assignee.clone(),
-                blocked_by,
+                reasons: not_ready.remove(id).unwrap_or_default(),
                 facets: PlanFacets::of(&ticket, &parents),
             });
         }
@@ -801,16 +786,11 @@ fn validate(resolved: &ResolvedProject, streams: &[ParsedStream]) -> Result<Chec
                 .map(move |(index, id)| (id.as_str(), (spec.name.as_str(), index)))
         })
         .collect();
+    let not_ready = resolved.store.not_ready()?;
     for spec in &specs {
         for (index, id) in spec.tickets.iter().enumerate() {
-            let Some(ticket) = resolved.store.get_ticket(id)? else {
-                continue;
-            };
-            if !is_open_live(&ticket) {
-                continue;
-            }
-            for blocker in open_blockers(resolved, id)? {
-                let Some((other, other_index)) = position.get(blocker.as_str()).copied() else {
+            for blocker in not_ready.get(id).map(|r| r.blockers()).unwrap_or_default() {
+                let Some((other, other_index)) = position.get(blocker).copied() else {
                     continue;
                 };
                 let relation = if other == spec.name {
@@ -1109,7 +1089,8 @@ pub fn plan_clear_with(resolved: &ResolvedProject) -> Result<Output, TicketError
 /// `ticket next --stream <S> [--claim] [--brief]`: the current ticket of
 /// stream S, or nothing (exit 0, `data.id: null`, one explanatory line)
 /// when the stream is done, waits on other streams, or its current ticket
-/// is blocked by an open ticket or assigned to another actor. It never
+/// is blocked, waits on a blocking question or is assigned to another
+/// actor. It never
 /// skips ahead inside the stream. `claim` claims the current ticket
 /// (TCK-0137 — strict: a lost claim is exit 1, and no later ticket is
 /// tried). TCK-6cbv: the project's clarify requests lead the notes, as
@@ -1162,14 +1143,30 @@ fn next_stream_pick(
             json!({ "reason": "waiting", "waiting_on": found.waiting_on }),
         ));
     }
-    if !current.blocked_by.is_empty() {
+    if let Some(phrase) = current.reasons.blocked_phrase() {
         return Ok(nothing(
             format!(
-                "next: nothing — {} (current in stream {stream}) is blocked by {}",
-                current.id,
-                current.blocked_by.join(", ")
+                "next: nothing — {} (current in stream {stream}) is {phrase}",
+                current.id
             ),
-            json!({ "reason": "blocked", "current": current.id, "blocked_by": current.blocked_by }),
+            json!({
+                "reason": "blocked",
+                "current": current.id,
+                "blocked_by": current.reasons.blockers(),
+            }),
+        ));
+    }
+    if let Some(phrase) = current.reasons.question_phrase() {
+        return Ok(nothing(
+            format!(
+                "next: nothing — {} (current in stream {stream}) is {phrase}",
+                current.id
+            ),
+            json!({
+                "reason": "question",
+                "current": current.id,
+                "questions": current.reasons.questions(),
+            }),
         ));
     }
     if let Some(holder) = &current.assignee {
@@ -1186,7 +1183,7 @@ fn next_stream_pick(
     let id = current.id.clone();
     let state = found.state.as_str();
     if let (true, Some(actor)) = (claim, actor.as_deref()) {
-        let claimed = crate::task::claim_as(resolved, &id, actor)?;
+        let claimed = crate::task::claim_as(resolved, &id, actor, true)?;
         let out = view_of_ticket(resolved, &id, brief)?;
         let data = json!({
             "id": id,

@@ -141,6 +141,9 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             claim,
             stream,
         } => ticket::task::order::cmd_next(status, stream.as_deref(), *brief, *claim, ctx),
+        Commands::Ready { status, explain } => {
+            ticket::task::order::cmd_ready(status, *explain, ctx)
+        }
         Commands::Plan { command } => match command {
             None => ticket::plan::cmd_plan_show(ctx),
             Some(PlanCommand::Set) => ticket::plan::cmd_plan_set(ctx),

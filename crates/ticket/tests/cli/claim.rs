@@ -497,6 +497,59 @@ fn next_claim_racers_each_take_a_different_ticket() {
     assert_eq!(holders.len(), 3, "three different winners: {holders:?}");
 }
 
+/// TCK-sc5p: racing claimers only ever get ready tickets, each once, and
+/// closing the blocker lets the next race have the blocked one.
+#[test]
+fn next_claim_racers_never_take_a_ticket_that_is_not_ready() {
+    let world = World::new();
+    let ids: Vec<String> = (0..5)
+        .map(|n| world.new_ticket(None, &format!("Queue {n}")))
+        .collect();
+    let (blocked, asked, ready) = (&ids[0], &ids[1], &ids[2..]);
+    world.run(
+        None,
+        &["task", blocked, "link", "add", "blocked-by", &ready[0]],
+        None,
+        0,
+    );
+    world.run(
+        None,
+        &["task", asked, "question", "add"],
+        Some("---\nblocking: true\n---\n# Which?\nWhy.\n## A\nx\n"),
+        0,
+    );
+    let race = || -> Vec<String> {
+        let children: Vec<_> = (0..6)
+            .map(|n| {
+                let mut cmd = world.cmd(Some(&format!("agent-{n}")));
+                cmd.args(["--json", "next", "--claim"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                cmd.spawn().expect("spawn")
+            })
+            .collect();
+        let mut claimed: Vec<String> = children
+            .into_iter()
+            .filter_map(|child| {
+                let out = child.wait_with_output().unwrap();
+                let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+                value["data"]["id"].as_str().map(str::to_string)
+            })
+            .collect();
+        claimed.sort();
+        claimed
+    };
+    let mut expected = ready.to_vec();
+    expected.sort();
+    assert_eq!(race(), expected);
+    for id in [blocked, asked] {
+        assert_eq!(world.show(id)["assignee"], Value::Null);
+    }
+    world.run(None, &["task", &ready[0], "move", "done"], None, 0);
+    assert_eq!(race(), std::slice::from_ref(blocked));
+}
+
 #[test]
 fn next_skips_assigned_tickets_and_next_claim_with_nothing_ready_is_null() {
     let world = World::new();

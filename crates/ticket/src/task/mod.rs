@@ -480,14 +480,16 @@ pub fn claim_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
     let id = &resolved.store.resolve_ticket_id(id)?;
     let id: &str = id;
     let actor = crate::actor::require(resolved)?;
-    claim_as(resolved, id, &actor)
+    claim_as(resolved, id, &actor, false)
 }
 
-/// [`claim_with`] for a resolved id and actor (`next --claim` retries it).
+/// [`claim_with`] for a resolved id and actor (`next --claim` retries it);
+/// `must_be_ready` is [`crate::store::Store::claim_ready_ticket`].
 pub(crate) fn claim_as(
     resolved: &mut ResolvedProject,
     id: &str,
     actor: &str,
+    must_be_ready: bool,
 ) -> Result<Output, TicketError> {
     // TCK-0136: the whole import → write → regenerate batch runs under the
     // cross-process mirror lock (taken before any SQLite write).
@@ -495,7 +497,11 @@ pub(crate) fn claim_as(
     resolved.store.set_actor(Some(actor.to_string()));
     let mut report = mirror::import_pass(resolved, id)?;
     let before = parent_snapshot(resolved, id)?;
-    let (old, new, rekeyed) = resolved.store.claim_ticket(id, actor)?;
+    let (old, new, rekeyed) = if must_be_ready {
+        resolved.store.claim_ready_ticket(id, actor)?
+    } else {
+        resolved.store.claim_ticket(id, actor)?
+    };
     events::emit(resolved, events::Change::task("updated", &new));
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
     for other in &rekeyed {
@@ -1629,7 +1635,7 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
 /// excluded) — so the board renders every card's badges from its group's
 /// list fetch instead of a per-card `task show`. The CLI's `--json` and
 /// the API share this shape (one core).
-fn list_row_json(row: &ListedTicket) -> Value {
+pub(crate) fn list_row_json(row: &ListedTicket) -> Value {
     let mut value = json!(&row.ticket);
     if let Value::Object(map) = &mut value {
         map.insert("open_questions".into(), json!(row.open_questions));

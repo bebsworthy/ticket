@@ -614,6 +614,19 @@ fn order_and_next_parse() {
 }
 
 #[test]
+fn ready_parses_with_all_flags() {
+    // TCK-sc5p.
+    assert!(matches!(
+        parse(&["ready"]).command,
+        Commands::Ready { ref status, explain: false } if status == "todo"
+    ));
+    assert!(matches!(
+        parse(&["ready", "--status", "backlog", "--explain"]).command,
+        Commands::Ready { ref status, explain: true } if status == "backlog"
+    ));
+}
+
+#[test]
 fn plan_and_next_stream_parse() {
     // TCK-0138: `plan [set|ready|claim S|release S|clear]`, `next --stream S`.
     assert!(matches!(

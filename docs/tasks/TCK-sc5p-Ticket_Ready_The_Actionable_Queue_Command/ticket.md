@@ -4,9 +4,9 @@ was: TCK-0062
 
 title: 'ticket ready — the actionable-queue command'
 
-status: backlog
-closed:
-status_changed: 2026-11-14T17:56:55Z
+status: done
+closed: 2026-11-24T09:05:44Z
+status_changed: 2026-11-24T09:05:44Z
 
 theme: cli
 
@@ -20,7 +20,7 @@ related: [TCK-3caf, TCK-6whs, TCK-f0k4, TCK-y6yk, TCK-yj16]
 
 parent:
 
-rank: 4849664
+rank:
 ---
 
 # Description

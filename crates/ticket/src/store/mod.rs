@@ -28,6 +28,7 @@ mod tickets;
 
 mod comments;
 mod questions;
+mod readiness;
 
 // TCK-0029: the embedding index tables + typed surface. Feature-gated —
 // default builds contain none of this (and never create the tables; see
@@ -65,6 +66,7 @@ pub use questions::{
     QuestionView,
 };
 pub use reader::{ChangeProbe, FileId};
+pub use readiness::{NotReady, NotReadyReasons};
 pub(crate) use seeds::DEFAULT_THEMES;
 pub use themes::{
     derive_theme_slug, validate_new_theme, validate_theme_patch, NewTheme, ThemePatch, ThemeUsage,

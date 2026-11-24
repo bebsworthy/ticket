@@ -13,7 +13,9 @@ use ticket::mirror::dir_ticket_id;
 use ticket::model::TicketStatus;
 use ticket::project::resolution::ResolvedProject;
 use ticket::store::{BoardPosition, LinkKind};
-use ticket::task::order::{next_with, order_get_with, order_set_with, parse_order_input};
+use ticket::task::order::{
+    next_with, order_get_with, order_set_with, parse_order_input, ready_with,
+};
 use ticket::task::{link_with, list_with, move_positioned_with, LinkAction, ListQuery};
 
 impl Sandbox {
@@ -338,4 +340,125 @@ fn next_skips_blocked_tickets() {
     let out = next_with(&mut resolved, TicketStatus::Doing, false).expect("next doing");
     assert!(out.data["id"].is_null());
     assert_eq!(out.markdown, "next: nothing — the doing column is empty");
+}
+
+/// TCK-sc5p: `ready` lists what `next` hands out, in its order, and every
+/// reason is the same on both.
+#[test]
+fn ready_lists_the_column_next_picks_from() {
+    let sandbox = Sandbox::new();
+    let (mut resolved, map) = seeded(&sandbox);
+    let t = |placeholder: &str| map.real(placeholder);
+    // 0001 is blocked, 0002 waits on a blocking question, 0004 is assigned;
+    // 0003 (a plain question) and 0005 are ready.
+    link_with(
+        &mut resolved,
+        &t("TCK-0006"),
+        LinkAction::Add,
+        LinkKind::Blocks,
+        &t("TCK-0001"),
+    )
+    .expect("link");
+    let ask = |resolved: &ResolvedProject, id: &str, blocking: bool| {
+        let body = ticket::discussion::QuestionBody {
+            blocking,
+            ..ticket::discussion::QuestionBody::plain("Which?".into(), vec!["A".into()])
+        };
+        resolved
+            .store
+            .add_questions(id, &[ticket::store::NewQuestion { body }])
+            .expect("question")[0]
+            .question
+            .id
+            .clone()
+    };
+    let qid = ask(&resolved, &t("TCK-0002"), true);
+    ask(&resolved, &t("TCK-0003"), false);
+    resolved
+        .store
+        .update_ticket(
+            &t("TCK-0004"),
+            &ticket::store::TicketPatch {
+                assignee: Some(Some("ada".into())),
+                ..Default::default()
+            },
+        )
+        .expect("assign");
+
+    let out = ready_with(&resolved, TicketStatus::Todo, true).expect("ready");
+    let ids_of = |key: &str| -> Vec<String> {
+        out.data[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| map.fake(row["id"].as_str().unwrap()))
+            .collect()
+    };
+    assert_eq!(ids_of("ready"), ["TCK-0003", "TCK-0005"]);
+    assert_eq!(ids_of("deferred"), ["TCK-0001", "TCK-0002", "TCK-0004"]);
+    assert_eq!(
+        out.data["deferred"][1]["reasons"][0]["question"],
+        qid.as_str()
+    );
+    assert!(out.markdown.starts_with("# Ready · todo · 2 of 5\n\n| # |"));
+    assert!(out.markdown.ends_with(&t(&format!(
+        "# Deferred · 3\n\n\
+         - TCK-0001 · blocked by TCK-0006 · A\n\
+         - TCK-0002 · waiting on blocking question {qid} · B\n\
+         - TCK-0004 · assigned to ada · D"
+    ))));
+    // Without --explain: the queue only, the same data.
+    let plain = ready_with(&resolved, TicketStatus::Todo, false).expect("ready");
+    assert!(!plain.markdown.contains("Deferred"), "{}", plain.markdown);
+    assert_eq!(plain.data, out.data);
+
+    // `next` picks the first and skips the ones before it, same reasons.
+    let next = next_with(&mut resolved, TicketStatus::Todo, false).expect("next");
+    assert_eq!(next.data["id"], out.data["ready"][0]["id"]);
+    assert_eq!(
+        next.notes,
+        [
+            t("skipped TCK-0001: blocked by TCK-0006"),
+            t(&format!(
+                "skipped TCK-0002: waiting on blocking question {qid}"
+            )),
+        ]
+    );
+    assert_eq!(next.data["skipped"][0]["open_blockers"], 1);
+    for index in 0..2 {
+        assert_eq!(
+            next.data["skipped"][index]["reasons"],
+            out.data["deferred"][index]["reasons"]
+        );
+    }
+
+    // Another column, and one with nothing ready.
+    let doing = ready_with(&resolved, TicketStatus::Doing, false).expect("ready");
+    assert_eq!(doing.data["ready"][0]["id"], t("TCK-0006").as_str());
+    ask(&resolved, &t("TCK-0006"), true);
+    for (markdown, word) in [
+        (
+            ready_with(&resolved, TicketStatus::Doing, false)
+                .expect("ready")
+                .markdown,
+            "ready",
+        ),
+        (
+            next_with(&mut resolved, TicketStatus::Doing, false)
+                .expect("next")
+                .markdown,
+            "next",
+        ),
+    ] {
+        assert_eq!(
+            markdown,
+            format!(
+                "{word}: nothing — every ticket in the doing column is blocked or waiting on a \
+                 blocking question"
+            )
+        );
+    }
+    let idea = ready_with(&resolved, TicketStatus::Idea, true).expect("ready");
+    assert_eq!(idea.markdown, "ready: nothing — the idea column is empty");
+    assert_eq!(idea.data["ready"], serde_json::json!([]));
 }

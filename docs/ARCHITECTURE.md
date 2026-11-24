@@ -89,6 +89,10 @@ Invariants:
 - **Links** — `blocks` (cycles allowed, warned), `related` (symmetric),
   `parent` (one per ticket, cycles refused; `children` derived). The
   advisory parent-status rule lives in `task/parent.rs`.
+- **Readiness** — can this ticket start now: no open blocker (its own or
+  an ancestor's), no open `blocking` question, no assignee. One rule
+  (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `plan`
+  and `ready`; advisory, it never refuses a write.
 - **Board order** — `card_rank`, a lexicographic key per open column
   (`store/rank.rs`). It is the priority order (`list`, `next`, `order`) and
   is deliberately not part of the revision.
@@ -134,7 +138,7 @@ Rust, `crates/ticket/src/`:
 | `eventlog.rs` | the event-log core both logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
 | `discussion.rs` · `asset_log.rs` | the comment/question log · the asset log: their ops and folds, pure |
 | `model/` | typed entities, the status-history fold |
-| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
+| `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`) |
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` | FTS5 search |
 | `plan.rs` | the work plan: parser, validation, computed view, commands, `next --stream` |
@@ -149,7 +153,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/lock.rs` · `mirror/git.rs` | cross-process mirror lock · the one way to spawn git |
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
-| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `reader.rs` the read-only handle and the change probe of the cross-project routes |
+| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `reader.rs` the read-only handle and the change probe of the cross-project routes |
 | `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `inbox.rs` (`GET /api/questions`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |

@@ -174,23 +174,24 @@ pub enum Commands {
         command: Option<OrderCommand>,
     },
 
-    /// Show the next ticket to work on: the first ticket of the todo
-    /// column (board order) that no open ticket blocks and nobody is
-    /// assigned to
+    /// Show the next ticket to work on: the first ready ticket of the todo
+    /// column (board order; `ready` lists them all)
     ///
-    /// Skipped blocked or assigned tickets are reported on stderr. Exits 0
-    /// with an empty result when no ticket in the column is eligible or
+    /// Ready means: no open ticket blocks it or one of its ancestors, it
+    /// has no open blocking question, and nobody is assigned to it. Skipped
+    /// tickets are reported on stderr with the reasons. Exits 0
+    /// with an empty result when no ticket in the column is ready or
     /// the column is empty. With --claim the pick is claimed for you
     /// (assignee + doing, atomically; needs TICKET_ACTOR or git
     /// user.name): a ticket someone else claims first is skipped for the
-    /// next eligible one, and only when every one is lost does it exit 1.
+    /// next ready one, and only when every one is lost does it exit 1.
     ///
     /// With --stream S the pick is the current ticket of plan stream S
     /// (`ticket plan`): its first ticket that is not closed — never a later
     /// one. Exits 0 with an empty result and one explanatory line when the
     /// stream is done, waits on other streams, or its current ticket is
-    /// blocked by an open ticket or assigned to someone else. With --claim
-    /// a lost claim exits 1 (no other ticket is tried).
+    /// blocked, waiting on a blocking question or assigned to someone else.
+    /// With --claim a lost claim exits 1 (no other ticket is tried).
     Next {
         /// Column to pick from (idea|backlog|todo|doing)
         #[arg(long, value_name = "STATUS", default_value = "todo")]
@@ -204,6 +205,24 @@ pub enum Commands {
         /// Pick the current ticket of this plan stream instead of a column
         #[arg(long, value_name = "S", conflicts_with = "status")]
         stream: Option<String>,
+    },
+
+    /// List the tickets that can start now: the ready tickets of the todo
+    /// column, in board order
+    ///
+    /// Ready means: no open ticket blocks it or one of its ancestors, it
+    /// has no open blocking question, and nobody is assigned to it — the
+    /// rule of `next`, which hands out the first one. A blocker inside the
+    /// ancestor's own family does not count for its descendants. --explain
+    /// also lists the rest of the column with the reasons (`--json` always
+    /// has them). Exits 0 when nothing is ready.
+    Ready {
+        /// Column to list (idea|backlog|todo|doing)
+        #[arg(long, value_name = "STATUS", default_value = "todo")]
+        status: String,
+        /// Also list the tickets that are not ready, each with why
+        #[arg(long)]
+        explain: bool,
     },
 
     /// The parallel work plan: streams of tickets for several implementers

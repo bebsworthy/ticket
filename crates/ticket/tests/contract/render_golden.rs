@@ -1146,6 +1146,64 @@ fn plan_renders_are_pinned() {
     check_or_bless("plan-ready.md", &ready.markdown);
 }
 
+// --- TCK-sc5p: ready (MD_FMT_VERSION 22) ------------------------------------------
+
+/// `ticket ready`, its `--explain` form, the same column with nothing
+/// ready, and the plan's item lines: a blocked ticket, an inherited
+/// blocker, an open blocking question and an assignee.
+#[test]
+fn ready_renders_are_pinned() {
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
+    resolved.store.set_id_seed(common::FIXTURE_ID_SEED ^ 0x5c5b);
+    let ready = |explain| {
+        ticket::task::order::ready_with(&resolved, ticket::model::TicketStatus::Todo, explain)
+            .expect("ready")
+            .markdown
+    };
+    check_or_bless("ready.md", &ready(false));
+    // TCK-0006 (blocked by TCK-0001) becomes the parent of TCK-0005, gets a
+    // holder and a blocking question.
+    let link = |id: &str, kind, other: &str| {
+        resolved
+            .store
+            .link_add(&fx.ids.real(id), kind, &fx.ids.real(other))
+            .expect("link");
+    };
+    link("TCK-0005", ticket::store::LinkKind::Parent, "TCK-0006");
+    let body = ticket::discussion::QuestionBody {
+        blocking: true,
+        ..ticket::discussion::QuestionBody::plain("Which format?".into(), vec!["A".into()])
+    };
+    resolved
+        .store
+        .add_questions(&fx.id(6), &[ticket::store::NewQuestion { body }])
+        .expect("question");
+    let held = ticket::store::TicketPatch {
+        assignee: Some(Some("agent:auth for Ada".into())),
+        ..Default::default()
+    };
+    resolved
+        .store
+        .update_ticket(&fx.id(6), &held)
+        .expect("hold");
+    check_or_bless("ready-explain.md", &ready(true));
+    let plan = fx.ids.real("## core\n- TCK-0001\n- TCK-0006\n- TCK-0005\n");
+    ticket::plan::plan_set_with(&resolved, &plan).expect("plan set");
+    let shown = ticket::plan::plan_show_with(&resolved).expect("plan");
+    check_or_bless("plan-not-ready.md", &shown.markdown);
+    // Nothing ready.
+    let held = ticket::store::TicketPatch {
+        assignee: Some(Some("Ada".into())),
+        ..Default::default()
+    };
+    resolved
+        .store
+        .update_ticket(&fx.id(1), &held)
+        .expect("hold");
+    check_or_bless("ready-none.md", &ready(true));
+}
+
 // --- the root help / visible CLI tree (TCK-47ms) -------------------------------------------
 
 /// The root `--help` bytes pin the visible command tree (SPEC §6: the CLI

@@ -629,6 +629,95 @@ fn next_stream_answers_the_current_ticket_or_nothing() {
     );
 }
 
+/// TCK-sc5p: `next --stream` follows the shared readiness rule — an open
+/// blocking question and a blocker inherited from the parent stop the
+/// current ticket, and `plan` says so.
+#[test]
+fn next_stream_stops_at_a_blocking_question_and_an_inherited_blocker() {
+    let world = World::new();
+    let t = world.tickets(2);
+    world.run(
+        None,
+        &["plan", "set"],
+        Some(&format!("## A\n- {}\n- {}\n", t[0], t[1])),
+        0,
+    );
+    let ask = |text: &str| -> String {
+        let out = world.json(None, &["task", &t[0], "question", "add"], Some(text), 0);
+        out["data"]["rows"][0]["id"].as_str().unwrap().to_string()
+    };
+    ask("# Plain?\nWhy.\n## A\nx\n");
+    let out = world.json(None, &["next", "--stream", "A"], None, 0);
+    assert_eq!(out["data"]["id"], t[0].as_str(), "{out}");
+    let qid = ask("---\nblocking: true\n---\n# Which?\nWhy.\n## A\nx\n");
+    let out = world.json(None, &["next", "--stream", "A"], None, 0);
+    assert_eq!(out["data"]["id"], Value::Null, "{out}");
+    assert_eq!(out["data"]["reason"], "question");
+    assert_eq!(out["data"]["questions"], serde_json::json!([qid]));
+    assert_eq!(
+        world.stdout(Some("ada"), &["next", "--stream", "A", "--claim"], None, 0),
+        format!(
+            "next: nothing — {} (current in stream A) is waiting on blocking question {qid}\n",
+            t[0]
+        )
+    );
+    let plan = world.stream("A");
+    assert_eq!(
+        plan["tickets"][0]["blocking_questions"],
+        serde_json::json!([qid])
+    );
+    world.run(
+        None,
+        &[
+            "task",
+            &t[0],
+            "question",
+            "approve",
+            &qid,
+            "--suggestion",
+            "1",
+        ],
+        None,
+        0,
+    );
+    // Decided: the stream goes on, until the parent's blocker.
+    let out = world.json(None, &["next", "--stream", "A"], None, 0);
+    assert_eq!(out["data"]["id"], t[0].as_str(), "{out}");
+    let (feature, blocker) = (world.new_ticket("Feature"), world.new_ticket("Blocker"));
+    world.run(
+        None,
+        &["task", &t[0], "link", "add", "parent", &feature],
+        None,
+        0,
+    );
+    world.run(
+        None,
+        &["task", &feature, "link", "add", "blocked-by", &blocker],
+        None,
+        0,
+    );
+    let out = world.json(None, &["next", "--stream", "A"], None, 0);
+    assert_eq!(out["data"]["reason"], "blocked", "{out}");
+    assert_eq!(out["data"]["blocked_by"], serde_json::json!([blocker]));
+    let shown = world.stdout(None, &["plan"], None, 0);
+    assert!(
+        shown.contains(&format!(
+            "- {} · todo · current · blocked by {blocker} (via {feature}) · Ticket 1",
+            t[0]
+        )),
+        "{shown}"
+    );
+    // `ready` and `next` agree: t[0] is out, t[1] leads.
+    let out = world.json(None, &["ready"], None, 0);
+    assert_eq!(out["data"]["ready"][0]["id"], t[1].as_str(), "{out}");
+    assert_eq!(
+        out["data"]["deferred"][0]["reasons"][0]["via"],
+        feature.as_str()
+    );
+    let out = world.json(None, &["next"], None, 0);
+    assert_eq!(out["data"]["id"], t[1].as_str(), "{out}");
+}
+
 #[test]
 fn next_stream_claim_loop_walks_the_stream_in_order() {
     let world = World::new();
