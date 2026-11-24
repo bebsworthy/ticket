@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-czk2 — Question answers and notes render as markdown.** An answer in
+  your own words, a note on a choice and a note asking for more context show
+  their images, diagrams and asset cards on the ticket, the question page, the
+  inbox and `/q`, instead of the markdown source. A plain answer looks as
+  before, line breaks included.
 - **TCK-xfx1 — Assets in markdown.** A link to an asset on a line of its own
   shows the asset: a diagram, an image, or a card that opens the viewer; one
   inside a sentence gets a small kind chip. This holds in descriptions, specs,

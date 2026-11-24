@@ -100,6 +100,7 @@
   import { requestNewTicket } from "../lib/newTicket.svelte.ts";
   import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
   import ActorLabel from "../components/ActorLabel.svelte";
+  import AnswerText from "../components/AnswerText.svelte";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/assets/AssetsPanel.svelte";
@@ -1834,7 +1835,7 @@
                 {#if view.answer}
                   <blockquote class="answer" data-testid="question-answer">
                     <strong>Answer</strong> (<span title={absoluteStamp(view.answer.date)}>{ageOf(view.answer.date)}</span>):
-                    {view.answer.text}
+                    <AnswerText source={view.answer.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} />
                     {#if view.status !== "resolved" && !isDeleted}
                       <!-- TCK-6cbv: clear the free answer. -->
                       <button
@@ -2843,7 +2844,6 @@
     font-size: var(--tk-font-size-sm);
     margin: 0;
     padding-left: var(--tk-space-2);
-    white-space: pre-wrap;
   }
   .resolve {
     align-items: center;

@@ -315,6 +315,9 @@ discover a new gotcha, add it here under its area.
   assigning `value` drops the native undo stack.
 - An `InsertSurface` names a draft, never a textarea: an upload may finish
   after the tab changed, and its `read()` is null once the draft is gone.
+- Bits handles an outside press some 10 ms late: a dialog opened within a few
+  frames of closing the one before is closed by the press that opened it. No
+  one is that fast but Playwright: one viewer per page load in a spec.
 - A query entry's `mounted` is one flag per key: only the view that owns the
   entry sets it. A popover over the same data fetches for itself.
 - `history.back()` is asynchronous: a `pushState` before its `popstate` is

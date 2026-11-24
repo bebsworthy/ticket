@@ -761,7 +761,7 @@ test.describe("Q&A panel (spawned server, hermetic temp project)", () => {
     const free = page.locator(`[data-testid="inbox-item"][data-qid="${freeQid}"]`);
     const pick = page.locator(`[data-testid="inbox-item"][data-qid="${pickQid}"]`);
     await expect(free.getByTestId("q-outcome")).toBeVisible({ timeout: 8000 });
-    await expect(free.getByTestId("q-outcome-answer")).toHaveText("“Only the owner's own phone for now.”");
+    await expect(free.getByTestId("q-outcome-answer")).toHaveText("Only the owner's own phone for now.");
     await expect(free.getByTestId("q-outcome-date")).toHaveText(/^\d{4}-\d{2}-\d{2}$/);
     await expect(free.getByTestId("q-outcome-waiting")).toHaveText("· waiting just now");
     await expect(pick.getByTestId("q-outcome-option")).toHaveText(/✓\s*Option 2 ·\s+sqlite/);
@@ -901,7 +901,7 @@ test.describe("questions inbox v3 (spawned server, hermetic temp project)", () =
     await expect(page.getByTestId("inbox-row")).toHaveCount(1);
     const item = page.locator(r('[data-testid="inbox-item"][data-qid="q-000005"]'));
     await expect(page.getByTestId("inbox-group-status")).toContainText("done");
-    await expect(item.getByTestId("q-outcome-answer")).toHaveText("“Only the owner's phone.”");
+    await expect(item.getByTestId("q-outcome-answer")).toHaveText("Only the owner's phone.");
     await expect(item.getByTestId("inbox-closed-warning")).toHaveText("The ticket is done but the question was never resolved.");
     const writes = trackWrites(page);
     await item.getByTestId("inbox-close-open").click();

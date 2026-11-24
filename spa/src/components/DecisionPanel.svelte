@@ -43,6 +43,7 @@
   import { palette } from "../lib/palette.svelte.ts";
   import { acceptFiles, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
   import ActorLabel from "./ActorLabel.svelte";
+  import AnswerText from "./AnswerText.svelte";
   import AssetPicker from "./AssetPicker.svelte";
   import MarkdownView from "./MarkdownView.svelte";
 
@@ -596,7 +597,9 @@
         >
       {/if}
       {#if decided.answer !== null}
-        <div class="note" data-testid="q-decided-note">{decided.answer}</div>
+        <div class="note" data-testid="q-decided-note">
+          <AnswerText source={decided.answer} {assetUrls} {assets} {onOpenAsset} />
+        </div>
       {/if}
     </div>
   {:else if phase === "clarify" && current.clarify}
@@ -618,7 +621,9 @@
         >
       {/if}
       {#if current.clarify.note}
-        <div class="note" data-testid="q-clarify-note">{current.clarify.note}</div>
+        <div class="note" data-testid="q-clarify-note">
+          <AnswerText source={current.clarify.note} {assetUrls} {assets} {onOpenAsset} />
+        </div>
       {/if}
     </div>
   {/if}
@@ -953,9 +958,8 @@
     border-left: 3px solid var(--tk-border);
     flex-basis: 100%;
     font-size: var(--tk-font-size-sm);
-    overflow-wrap: anywhere;
+    min-width: 0;
     padding-left: var(--tk-space-2);
-    white-space: pre-wrap;
   }
   .ctx {
     background: var(--tk-surface);

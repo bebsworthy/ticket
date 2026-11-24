@@ -550,6 +550,158 @@ test.describe("embeds (spawned server outside any project, two hermetic projects
     expect((await assetsOf(p, "EMB", "EMB-0001")).map((asset) => asset.filename)).not.toContain("to-emx.txt");
   });
 
+  test("TCK-czk2: an answer sent with an inserted asset shows it on the question page, the ticket, the inbox and `/q`", async ({ page }) => {
+    const ask = (): string =>
+      /\bq-[0-9a-z]+\b/.exec(
+        p.cli(["task", "EMB-0001", "question", "add"], {
+          input: JSON.stringify({ question: "Which layout?", suggestions: [{ text: "Left" }, { text: "Right" }] }),
+        }),
+      )![0];
+    const answered = ask();
+    const noted = ask();
+    const flagged = ask();
+    const { id: logo } = await assetOf(p, "EMB", "EMB-0001", "logo.svg");
+    const box = page.getByTestId("q-box-text");
+    const insertLogo = async (): Promise<void> => {
+      await page.getByTestId("q-box-asset").click();
+      await page.getByTestId(`asset-picker-option-${logo}`).click();
+      await expect(box).toHaveValue(/!\[[^\]]*\]\(assets\/logo\.svg\)/);
+    };
+    /** The logo is drawn, its source is not. */
+    const expectLogo = async (scope: Locator): Promise<void> => {
+      const img = scope.locator("img.md-asset");
+      await expect(img).toHaveCount(1);
+      await img.scrollIntoViewIfNeeded();
+      await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(240);
+      await expect(scope).not.toContainText("assets/");
+    };
+    /** …and a click opens the viewer. Once per page load: Bits drops a viewer
+     * opened within a few frames of closing the one before. */
+    const openLogo = async (scope: Locator): Promise<void> => {
+      await expectLogo(scope);
+      await scope.locator("img.md-asset").click();
+      await expectViewer(page, "logo.svg");
+    };
+
+    // Written on the question page: the answer, a note on a choice, a clarify note.
+    await page.goto(`${p.base}/EMB/q/${answered}`);
+    await page.getByTestId("q-answer-open").click();
+    await box.fill("Like this one:\n\n[the mockup](assets/mockup.html)\n\n");
+    await insertLogo();
+    await page.getByTestId("q-box-send").click();
+    await expect(page.getByTestId("undo-toast")).toBeVisible();
+    await page.goto(`${p.base}/EMB/q/${noted}`);
+    await page.locator('[data-card="1"]').click();
+    await page.getByTestId("q-answer-open").click();
+    await box.fill("Rather: ");
+    await insertLogo();
+    await page.getByTestId("q-decide").click();
+    await expect(page.getByTestId("undo-toast")).toBeVisible();
+    await page.goto(`${p.base}/EMB/q/${flagged}`);
+    await page.getByTestId("q-clarify-open").click();
+    await box.fill("Compared to ");
+    await insertLogo();
+    await page.getByTestId("q-box-send").click();
+    await expect(page.getByTestId("undo-toast")).toBeVisible();
+
+    // The decided and clarify strips: cards and images.
+    await page.goto(`${p.base}/EMB/q/${answered}`);
+    const strip = page.getByTestId("q-decided-note");
+    await expectLogo(strip);
+    await card(strip, "mockup.html").click();
+    await expectViewer(page, "mockup.html");
+    await page.goto(`${p.base}/EMB/q/${noted}`);
+    await openLogo(page.getByTestId("q-decided-note"));
+    await page.goto(`${p.base}/EMB/q/${flagged}`);
+    await openLogo(page.getByTestId("q-clarify-note"));
+
+    // The ticket: the collapsed outcome keeps to its line; the expanded card
+    // has the strip and the answer block.
+    await page.goto(ticketUrl("?tab=questions"));
+    const onTicket = questionCard(page, answered);
+    const outcome = onTicket.getByTestId("q-outcome-answer");
+    await expect(outcome.getByTestId("md-asset-card")).toHaveCount(0);
+    await expect(outcome.locator("a.md-asset-chip")).toHaveText(["the mockup"]);
+    await expectLogo(questionCard(page, noted).getByTestId("q-outcome-note"));
+    await openLogo(outcome);
+    await page.reload();
+    await onTicket.getByTestId("question-expand").click();
+    const block = onTicket.getByTestId("question-answer");
+    await openLogo(block);
+    await expect(card(block, "mockup.html")).toBeVisible();
+    await expect(block.getByTestId("question-answer-clear")).toBeVisible();
+
+    // The inbox and `/q`: the rows in the line, the panel in full.
+    for (const [url, qid] of [
+      [`${p.base}/EMB/q?tab=waiting&q=`, ""],
+      [`${p.base}/q?tab=waiting&q=`, "EMB."],
+    ]) {
+      await page.goto(`${url}${qid}${answered}`);
+      const item = (id: string): Locator => page.locator(`[data-testid="inbox-item"][data-qid="${id}"]`);
+      await expectLogo(item(answered).getByTestId("q-outcome-answer"));
+      await expect(item(answered).getByTestId("md-asset-card")).toHaveCount(0);
+      await expectLogo(item(flagged).getByTestId("inbox-clarify-note"));
+      await openLogo(item(noted).getByTestId("q-outcome-note"));
+      await page.reload();
+      await expect(page.getByTestId("decision-panel")).toHaveAttribute("data-qid", answered);
+      await expect(card(page.getByTestId("q-decided-note"), "mockup.html")).toBeVisible();
+      await openLogo(page.getByTestId("q-decided-note"));
+    }
+    await expect(page.getByTestId("md-warnings")).toHaveCount(0);
+  });
+
+  test("TCK-czk2: a plain answer is laid out as plain text: same lines, same boxes", async ({ page }) => {
+    const [plain] = JSON.parse(p.cli(["task", "EMB-0001", "question", "list"], { json: true })).data.rows.slice(-1);
+    const text = "Yes, all of it.\nOn its own line, with <id> kept\n\nAnother paragraph, " + "long enough to wrap. ".repeat(12).trim();
+    p.cli(["task", "EMB-0001", "question", "answer", plain.id, "--text", text]);
+    /** Each line of `el`'s text as [top, right], and a pre-wrap twin's in its place. */
+    const boxes = (el: Locator): Promise<[number[][], number[][]]> =>
+      el.evaluate((node, text) => {
+        const host = node.parentElement as HTMLElement;
+        const lines = (of: Element): number[][] => {
+          const tops = new Map<number, number>();
+          const origin = host.getBoundingClientRect();
+          for (const rect of of.getClientRects()) {
+            if (rect.width === 0) continue;
+            const top = Math.round(rect.top - origin.top);
+            tops.set(top, Math.max(tops.get(top) ?? 0, Math.round(rect.right - origin.left)));
+          }
+          return [...tops].sort((a, b) => a[0] - b[0]);
+        };
+        const now = lines(node.querySelector(".md-render")!);
+        const twin = document.createElement("span");
+        twin.style.cssText = "white-space: pre-wrap; overflow-wrap: anywhere";
+        twin.textContent = node.classList.contains("quoted") ? `“${text}”` : text;
+        node.replaceWith(twin);
+        return [now, lines(twin)] as [number[][], number[][]];
+      }, text);
+    const surfaces: Array<[string, (page: Page) => Promise<Locator>]> = [
+      [`${p.base}/EMB/q/${plain.id}`, async (page) => page.getByTestId("q-decided-note").locator("> *")],
+      [ticketUrl("?tab=questions"), async (page) => questionCard(page, plain.id).getByTestId("q-outcome-answer")],
+      [
+        ticketUrl("?tab=questions"),
+        async (page) => {
+          await questionCard(page, plain.id).getByTestId("question-expand").click();
+          return questionCard(page, plain.id).getByTestId("question-answer").locator("> div");
+        },
+      ],
+      [
+        `${p.base}/EMB/q?tab=waiting&q=${plain.id}`,
+        async (page) => page.locator(`[data-testid="inbox-item"][data-qid="${plain.id}"]`).getByTestId("q-outcome-answer"),
+      ],
+    ];
+    for (const [url, find] of surfaces) {
+      await page.goto(url);
+      const el = await find(page);
+      await expect(el).toContainText("Another paragraph");
+      const [now, before] = await boxes(el);
+      expect(now.length).toBeGreaterThan(3);
+      expect(now.map(([top]) => top)).toEqual(before.map(([top]) => top));
+      // Kerning against a drawn quote mark is worth a pixel.
+      for (const [i, [, right]] of now.entries()) expect(Math.abs(right! - before[i]![1]!)).toBeLessThanOrEqual(2);
+    }
+  });
+
   test("a former name still embeds, under the asset's new name", async ({ page }) => {
     const { id: aid } = await assetOf(p, "EMB", "EMB-0001", "data.json");
     p.cli(["task", "EMB-0001", "asset", "update", aid, "--name", "facts (v2).json"]);

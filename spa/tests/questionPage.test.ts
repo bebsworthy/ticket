@@ -353,6 +353,27 @@ describe("the question page (/:code/q/:qid)", () => {
     await settled(() => expect(document.querySelector('[data-testid="undo-toast"]')).toBeNull());
   });
 
+  it("TCK-czk2: an answer that alone mentions an asset fetches the ticket's list and embeds it", async () => {
+    const asset = {
+      id: "a-000007", ticket: "TCK-0001", filename: "data.json", mime: "application/json", kind: "json", size: 3,
+      sha256: "0".repeat(64), caption: null, reference: "[data.json](assets/data.json)", version: 1, former_names: [],
+      created_at: "2026-08-24T12:00:00Z", updated_at: "2026-08-24T12:00:00Z", deleted_at: null,
+    };
+    api = fakeApi({}, (url, init) => (url.pathname.endsWith("/assets") ? ok({ assets: [asset] }) : route(url, init)));
+    const listed = (): number => api.calls.filter((call) => call.path === "/api/tasks/TCK-0001/assets").length;
+    await open("/TCK/q/q-one");
+    await settled(() => expect(doc()).not.toBeNull());
+    expect(listed()).toBe(0); // nothing mentions one
+    click('[data-testid="q-answer-open"]');
+    await typeInto("Like this:\n\n[the data](assets/data.json)");
+    click('[data-testid="q-box-send"]');
+    await settled(() => {
+      const note = document.querySelector('[data-testid="q-decided-note"]');
+      expect(note?.querySelector('[data-testid="md-asset-card"]')?.getAttribute("data-asset")).toBe("data.json");
+    });
+    expect(listed()).toBeGreaterThan(0);
+  });
+
   it("a legacy id redirects to the live one; resolved is read-only; unknown says so", async () => {
     await open("/TCK/q/q-000045");
     await settled(() => expect(location.pathname).toBe("/TCK/q/q-three"));

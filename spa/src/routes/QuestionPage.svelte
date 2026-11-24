@@ -44,7 +44,7 @@
   import { invalidate, projectKey, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { actorText } from "../lib/actor.ts";
-  import { detailFocusLink, questionPageLink } from "../lib/questions.ts";
+  import { detailFocusLink, questionMarkdown, questionPageLink } from "../lib/questions.ts";
   import {
     ADVANCE_MS,
     advanceTarget,
@@ -120,10 +120,7 @@
 
   // TCK-hg07: the ticket's asset list only when the markdown mentions one.
   let assets = $state<QueryEntry<{ assets: AssetRow[] }> | null>(null);
-  const wantsAssets = $derived(
-    row !== undefined &&
-      mentionsAssets(row.question, row.context, ...row.suggestions.flatMap((s) => [s.text, s.detail])),
-  );
+  const wantsAssets = $derived(row !== undefined && mentionsAssets(...questionMarkdown(row)));
   const assetTicket = $derived(wantsAssets && row ? row.ticket : null);
   $effect(() => {
     const ticket = assetTicket;

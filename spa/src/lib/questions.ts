@@ -90,6 +90,18 @@ export function outcomeOf(view: QuestionView): QuestionOutcomeData {
   return { approved, answer, kind };
 }
 
+/** Every text of a question a surface renders as markdown (TCK-czk2: the
+ * free answer and the clarify note too). */
+export function questionMarkdown(view: QuestionView): Array<string | null | undefined> {
+  return [
+    view.question,
+    view.context,
+    ...view.suggestions.flatMap((suggestion) => [suggestion.text, suggestion.detail]),
+    view.answer?.text,
+    view.clarify?.note,
+  ];
+}
+
 /** TCK-t8a2: the nav badge's count — the inbox's To decide tab (open
  * questions not flagged for clarification). */
 export function toDecideCount(rows: QuestionInboxRow[]): number {

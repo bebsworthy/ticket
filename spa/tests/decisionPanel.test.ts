@@ -261,7 +261,7 @@ describe("DecisionPanel: decided, clarify, read-only", () => {
     expect($(strip, "q-decided-choice")?.textContent).toBe("LFU");
     expect($(strip, "q-decided-meta")?.textContent?.replace(/\s+/g, " ")).toContain("by boyd,");
     expect($(strip, "q-decided-meta")?.textContent).toContain("waiting for the agent");
-    expect($(strip, "q-decided-note")?.textContent).toBe("keep it small");
+    expect($(strip, "q-decided-note")?.textContent.trim()).toBe("keep it small");
     expect($(target, "q-options")).toBeNull();
     ($(target, "q-change") as HTMLButtonElement).click();
     flushSync();
@@ -284,7 +284,7 @@ describe("DecisionPanel: decided, clarify, read-only", () => {
   it("an own-words answer reads Answered in your words; resolved has no Change", () => {
     let target = mount({ view: answered({ suggestions: [{ text: "LRU", approved: false }], answer: { date: "d", text: "mine" } }), actions: fakeActions() });
     expect($(target, "q-status-decided")?.textContent).toContain("✓ Answered in your words");
-    expect($(target, "q-decided-note")?.textContent).toBe("mine");
+    expect($(target, "q-decided-note")?.textContent.trim()).toBe("mine");
     cleanup.pop()!();
     target = mount({ view: answered({ status: "resolved" }), actions: fakeActions() });
     expect($(target, "q-decided-meta")?.textContent).toContain("resolved");
@@ -314,7 +314,7 @@ describe("DecisionPanel: decided, clarify, read-only", () => {
     const actions = fakeActions();
     const target = mount({ view: q({ clarify: { note: "what does it cost?", date: "2026-08-24T19:00:00Z" } }), actions });
     expect($(target, "q-status-clarify")?.textContent).toContain("Asked for more context");
-    expect($(target, "q-clarify-note")?.textContent).toBe("what does it cost?");
+    expect($(target, "q-clarify-note")?.textContent.trim()).toBe("what does it cost?");
     expect($(target, "q-options")).toBeNull();
     ($(target, "q-unclarify") as HTMLButtonElement).click();
     await settled(() => expect(actions.unclarify).toHaveBeenCalledTimes(1));
@@ -415,13 +415,34 @@ describe("DecisionPanel: layout, links and keys", () => {
     await settled(() => expect(actions.approve).toHaveBeenCalledWith(2));
   });
 
+  const row = {
+    id: "a-1", ticket: "TCK-0001", filename: "data.json", mime: "application/json", kind: "json" as const, size: 3,
+    sha256: "ab".repeat(32), caption: null, reference: "[data.json](assets/data.json)", version: 1, former_names: [],
+    created_at: "2026-11-24T10:00:00Z", updated_at: "2026-11-24T10:00:00Z", deleted_at: null,
+  };
+
+  it("TCK-czk2: the decided note and the clarify note are markdown; their cards open the asset", () => {
+    const onOpenAsset = vi.fn();
+    const embeds = { assets: new Map([["data.json", row]]), assetUrls: new Map([["data.json", "/data.json"]]), onOpenAsset };
+    const text = "Like **this**:\n\n[the data](assets/data.json)";
+    const views: Array<[string, PanelView]> = [
+      ["q-decided-note", q({ status: "answered", answer: { date: "2026-08-24T19:00:00Z", text } })],
+      ["q-clarify-note", q({ clarify: { note: text, date: "2026-08-24T19:00:00Z" } })],
+    ];
+    for (const [id, view] of views) {
+      const note = $(mount({ view, actions: fakeActions(), keys: true, ...embeds }), id)!;
+      expect(note.querySelector("strong")?.textContent).toBe("this");
+      const asset = $(note, "md-asset-card")!;
+      expect(press("Enter", {}, asset).defaultPrevented).toBe(false); // the card's
+      asset.click();
+      expect(onOpenAsset).toHaveBeenLastCalledWith("a-1");
+      cleanup.pop()!();
+    }
+    expect(onOpenAsset).toHaveBeenCalledTimes(2);
+  });
+
   it("TCK-xfx1: an asset card in an option opens the asset; click, Enter and Space choose nothing", async () => {
     const onOpenAsset = vi.fn();
-    const row = {
-      id: "a-1", ticket: "TCK-0001", filename: "data.json", mime: "application/json", kind: "json" as const, size: 3,
-      sha256: "ab".repeat(32), caption: null, reference: "[data.json](assets/data.json)", version: 1, former_names: [],
-      created_at: "2026-11-24T10:00:00Z", updated_at: "2026-11-24T10:00:00Z", deleted_at: null,
-    };
     const target = mount({
       view: q({ suggestions: [{ text: "LRU", approved: false, detail: "[the data](assets/data.json)", recommended: false }] }),
       actions: fakeActions(),

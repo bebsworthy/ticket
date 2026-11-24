@@ -45,6 +45,7 @@
     questionUnapprove,
     questionUnclarify,
   } from "../api/questions.ts";
+  import AnswerText from "./AnswerText.svelte";
   import DecisionPanel from "./DecisionPanel.svelte";
   import NothingToDecide from "./NothingToDecide.svelte";
   import AssetViewerHost from "./AssetViewerHost.svelte";
@@ -69,7 +70,7 @@
   import { statusColor } from "../lib/statusColor.ts";
   import { invalidate } from "../state/queries.svelte.ts";
   import { ConflictError } from "../api/envelope.ts";
-  import { absoluteStamp, ageOf, questionPageLink } from "../lib/questions.ts";
+  import { absoluteStamp, ageOf, questionMarkdown, questionPageLink } from "../lib/questions.ts";
   import { findQuestion, keyOf, questionKey } from "../lib/questionKey.ts";
   import { inboxKey } from "../lib/inboxKeys.ts";
   import { help } from "../lib/help.svelte.ts";
@@ -115,9 +116,7 @@
   $effect(() => {
     const wanted = new Map(
       rows
-        .filter((row) =>
-          mentionsAssets(row.question, row.context, ...row.suggestions.flatMap((s) => [s.text, s.detail])),
-        )
+        .filter((row) => mentionsAssets(...questionMarkdown(row)))
         .map((row) => [ticketKey(row), row]),
     );
     const next: Record<string, QueryEntry<{ assets: AssetRow[] }>> = {};
@@ -723,7 +722,9 @@
                     {#if row.status === "answered"}
                       <QuestionOutcome view={row} {...embeds(row)} compact waiting />
                     {:else if row.clarify?.note}
-                      <p class="clar" data-testid="inbox-clarify-note">{row.clarify.note}</p>
+                      <div class="clar" data-testid="inbox-clarify-note">
+                        <AnswerText source={row.clarify.note} inline {...embeds(row)} />
+                      </div>
                     {/if}
                     {#if row.status === "answered" && !row.ticket_deleted}
                       <p class="closeline">
@@ -1030,9 +1031,8 @@
   }
   .clar {
     border-left: 3px solid var(--tk-accent);
-    margin: 0;
+    min-width: 0;
     padding-left: var(--tk-space-2);
-    white-space: pre-wrap;
   }
   .closeline {
     align-items: baseline;

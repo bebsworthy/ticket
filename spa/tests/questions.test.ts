@@ -678,6 +678,26 @@ describe("the Detail Questions tab", () => {
     expect(row.textContent).not.toContain("`");
   });
 
+  it("TCK-czk2: the answer block and the collapsed outcome render the answer's assets", async () => {
+    detailAssets = [assetRow("a-000001", "pic.png")];
+    world.answered[0]!.answer!.text = "As here:\n\n![now](assets/pic.png)";
+    const target = mountDetail("?tab=questions");
+    const card = (): HTMLElement | null => target.querySelector('[data-testid="question-card"][data-qid="q-000002"]');
+    const src = "/api/projects/QA/tasks/QA-0001/assets/a-000001?v=00000000";
+    await waitFor(() => {
+      const img = card()?.querySelector('[data-testid="q-outcome-note"] img.md-asset');
+      expect(img?.getAttribute("src")).toBe(src);
+    });
+    (card()!.querySelector('[data-testid="question-expand"]') as HTMLButtonElement).click();
+    await waitFor(() => {
+      for (const id of ["question-answer", "q-decided-note"]) {
+        expect(card()!.querySelector(`[data-testid="${id}"] img.md-asset`)?.getAttribute("src")).toBe(src);
+      }
+    });
+    expect(card()!.querySelector('[data-testid="question-answer"]')?.textContent).not.toContain("![");
+    expect(card()!.querySelector('[data-testid="question-answer"] [data-testid="question-answer-clear"]')).not.toBeNull();
+  });
+
   it("asset images resolve in the question text and suggestions (TCK-hg07)", async () => {
     detailAssets = [assetRow("a-000001", "pic.png"), assetRow("a-000002", "alt.png")];
     world.open[0]!.question = "Which layout? ![now](assets/pic.png)";
@@ -1321,11 +1341,11 @@ describe("the inbox route", () => {
     expect(current()).toBe("q-d");
     const clarify = $('[data-testid="inbox-item"][data-qid="q-d"]')!;
     expect(clarify.querySelector('[data-testid="inbox-clarify-meta"]')?.textContent).toContain("asked for more context");
-    expect(clarify.querySelector('[data-testid="inbox-clarify-note"]')?.textContent).toBe("Which beta?");
+    expect(clarify.querySelector('[data-testid="inbox-clarify-note"]')?.textContent.trim()).toBe("Which beta?");
     expect(clarify.querySelector('[data-testid="inbox-close-open"]')).toBeNull(); // resolve refuses an open question
     expect($('[data-testid="q-status-clarify"]')).not.toBeNull(); // the panel: Withdraw
     const free = $('[data-testid="inbox-item"][data-qid="q-e"]')!;
-    expect(free.querySelector('[data-testid="q-outcome-answer"]')?.textContent).toBe("“Only the owner's phone.”");
+    expect(free.querySelector('[data-testid="q-outcome-answer"]')?.textContent.trim()).toBe("Only the owner's phone.");
     expect(free.querySelector('[data-testid="q-outcome-date"]')?.textContent).toBe(localDate("2026-08-24T14:10:00Z"));
     expect(free.querySelector('[data-testid="q-outcome-waiting"]')?.textContent).toBe(`· waiting ${ageOf("2026-08-24T14:10:00Z")}`);
     const pick = $('[data-testid="inbox-item"][data-qid="q-f"]')!;
@@ -1423,6 +1443,41 @@ describe("the inbox route", () => {
     teardown = harness.destroy;
     await waitFor(() => expect($('[data-testid="nav-questions-badge"]')?.textContent).toBe("3"));
     expect($('[data-testid="nav-questions-badge"]')?.getAttribute("title")).toBe("3 questions to decide");
+  });
+
+  it("TCK-czk2: an answer or a clarify note alone brings its ticket's assets; the rows stay in the line", async () => {
+    inboxRows = [
+      row("q-a", "TCK-0001", { status: "answered", answer: { date: "2026-08-24T14:10:00Z", text: "So: ![s](assets/shot.png)" } }),
+      row("q-b", "TCK-0002", { clarify: { note: "[this one](assets/shot.png)?", date: "2026-08-24T14:10:00Z" } }),
+      row("q-c", "TCK-0003", { question: "plain words" }),
+    ];
+    const requested: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = apiUrl(input).pathname;
+        requested.push(path);
+        const ticket = /\/tasks\/(TCK-000[12])\/assets$/.exec(path)?.[1];
+        if (ticket !== undefined) return ok({ assets: [assetRow("a-000007", "shot.png", ticket)] });
+        return inboxFetch(input, init);
+      }),
+    );
+    await mountInbox();
+    click($('[data-testid="inbox-tab-waiting"]'));
+    const item = (qid: string): HTMLElement => $(`[data-testid="inbox-item"][data-qid="${qid}"]`)!;
+    await waitFor(() => expect(item("q-a").querySelector('[data-testid="q-outcome-answer"] img.md-asset')).not.toBeNull());
+    expect(item("q-a").querySelector('[data-testid="q-outcome-answer"] img')?.getAttribute("src")).toBe(
+      "/api/projects/TCK/tasks/TCK-0001/assets/a-000007?v=00000000",
+    );
+    await waitFor(() =>
+      expect(item("q-b").querySelector('[data-testid="inbox-clarify-note"] a.md-asset-chip')?.textContent).toBe("this one"),
+    );
+    expect(requested.filter((path) => path.endsWith("/assets")).sort()).toEqual([
+      "/api/tasks/TCK-0001/assets",
+      "/api/tasks/TCK-0002/assets",
+    ]);
+    // The panel beside the list shows the same answer in full.
+    expect($('[data-testid="inbox-panel"] [data-testid="q-decided-note"] img.md-asset')).not.toBeNull();
   });
 
   it("asset images resolve per ticket; the asset list is fetched only for rows that mention assets/ (TCK-hg07)", async () => {

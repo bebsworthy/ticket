@@ -8,10 +8,12 @@
   // ticket's Questions tab and the question page all render this; an
   // outcome of kind "none" renders nothing. TCK-t8a2: `waiting` (the
   // inbox's Waiting on agent rows) reads "answered <local date> · waiting
-  // <age>" instead — how long the agent has had it.
+  // <age>" instead — how long the agent has had it. TCK-czk2: the answer is
+  // markdown, kept in the line (AnswerText).
   import type { AssetRow, QuestionView } from "../api/types.ts";
   import { absoluteStamp, ageAgo, ageOf, decisionDate, localDate, outcomeOf } from "../lib/questions.ts";
   import ActorLabel from "./ActorLabel.svelte";
+  import AnswerText from "./AnswerText.svelte";
   import MarkdownView from "./MarkdownView.svelte";
 
   let {
@@ -50,13 +52,23 @@
         {/each}
       </p>
       {#if outcome.answer !== null}
-        <p class="note" data-testid="q-outcome-note"><span class="label">note:</span> {outcome.answer}</p>
+        <div class="note" data-testid="q-outcome-note">
+          <span class="label">note:</span> <AnswerText source={outcome.answer} inline {assetUrls} {assets} {onOpenAsset} />
+        </div>
       {/if}
     {:else if outcome.answer !== null}
-      <p class="free">
-        <span class="quote" data-testid="q-outcome-answer">“{outcome.answer}”</span>
+      <div class="free">
+        <AnswerText
+          source={outcome.answer}
+          inline
+          quoted
+          {assetUrls}
+          {assets}
+          {onOpenAsset}
+          testid="q-outcome-answer"
+        />
         <span class="label">free-text answer</span>
-      </p>
+      </div>
     {/if}
     <p class="meta" data-testid="q-outcome-meta">
       {verb}
@@ -92,12 +104,8 @@
     color: var(--tk-status-done);
     font-weight: 600;
   }
-  .quote {
-    white-space: pre-wrap;
-  }
   .note {
     font-size: var(--tk-font-size-sm);
-    white-space: pre-wrap;
   }
   .label,
   .sep {
