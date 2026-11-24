@@ -153,6 +153,23 @@ describe("plan filters (TCK-rxzg)", () => {
     expect(shown.done).toEqual([]);
   });
 
+  it("Ready keeps the rows the server calls ready (TCK-p3gf)", () => {
+    const some: PlanData = {
+      streams: [
+        stream("Up", {
+          current: "PLN-u1",
+          tickets: [ticket("PLN-u1", "todo", { ready: false }), ticket("PLN-u2", "todo", { ready: true })],
+        }),
+      ],
+      waves: [],
+      unplanned: [left("PLN-f1", "One", { ready: true }), left("PLN-f2", "Two", { ready: false })],
+    };
+    const shown = apply(some, { ready: true });
+    expect(shown.steps.flatMap((s) => shownIds(s.streams))).toEqual([["PLN-u2"]]);
+    expect(hiddenLabel(shown.steps[0]!.streams[0]!)).toBe("1 hidden by filters, including Next");
+    expect(shown.unplanned.map((t) => t.id)).toEqual(["PLN-f1"]);
+  });
+
   it("matches the parent, an id fragment, and the old id at any length", () => {
     expect(apply(data, { parent: "PLN-l1" }).steps.flatMap((s) => shownIds(s.streams))).toEqual([["PLN-u2"]]);
     expect(apply(data, { q: "x2" }).steps.flatMap((s) => shownIds(s.streams))).toEqual([["PLN-x2"]]);

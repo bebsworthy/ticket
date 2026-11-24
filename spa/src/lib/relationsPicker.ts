@@ -41,9 +41,8 @@ export function isTombstone(ticket: Ticket): boolean {
 }
 
 /** TCK-0093: a blocker that no longer blocks — closed (done/canceled)
- * or tombstoned. The server's `open_blockers` count uses the same rule
- * (store list_tickets_with_counts), so the detail panel's dimmed chips
- * and the board's `⛓ blocked` badge agree. */
+ * or tombstoned. The server's readiness rule (SPEC §4.4) says the same,
+ * so the detail panel's dimmed chips and the `⛓ blocked` badge agree. */
 export function isSatisfiedBlocker(ticket: Ticket): boolean {
   return isTombstone(ticket) || ticket.status === "done" || ticket.status === "canceled";
 }

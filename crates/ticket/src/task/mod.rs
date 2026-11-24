@@ -1881,6 +1881,9 @@ pub struct ListQuery {
     /// TCK-0116 `--parent <ID>` / `?parent=`: direct children of this
     /// ticket only (composes with every other filter; the id must exist).
     pub parent: Option<String>,
+    /// TCK-p3gf, API-only (no CLI flag; `ticket ready` lists a column):
+    /// only tickets that can start now (§4.4 *Readiness*).
+    pub ready: bool,
 }
 
 /// `ticket list …` (env wrapper).
@@ -1932,6 +1935,7 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
             themes: query.themes.clone(),
             release: query.release.map(i64::from),
             parent,
+            ready: query.ready,
             deleted: if query.all {
                 DeletedFilter::Include
             } else {

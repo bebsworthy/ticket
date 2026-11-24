@@ -1,35 +1,26 @@
 ## Goal
 
-Board shows what's actionable: a "ready" toggle (open ∧ unblocked, priority order) and ⛓ badges that name their blockers on hover.
+The web UI answers "what can start now" and "what holds this one", from the one readiness rule (SPEC §4.4, `store/readiness.rs`, TCK-sc5p). It replaces this spec's August definition: inherited blockers count, only **blocking** questions count (q-m2as7pr supersedes q-6v5373w), and so does the assignee unless the lease expired.
 
-## Ground truth (verified against code)
+## Server (no CLI byte change, no schema change)
 
-- The list payload carries no link data (`Ticket` wire = 16 scalars, types.ts:23-41); the card ⛓ badge rides per-card `/api/badges/<id>` fetches (TicketCard.svelte:65-78) and its title is the generic "blocked by another ticket".
-- `blocks (blocker, blocked)` (store/schema.rs:49-53); `Store::ticket_link_entries` already joins titles for the CLI view (store/links.rs:153-179).
-- No `GET /api/links` list endpoint exists; `link` SSE events already sweep `/api/tasks` (feed.svelte.ts:303-309) — no feed changes needed.
+1. `GET …/tasks?ready=1` → `ListQuery.ready` → `TicketFilter.ready`: open, live, and `id NOT IN (SELECT ticket FROM (NOT_READY_SQL))`, one clause in `filter_clauses`, so `count_tickets` and the window agree. Composes with every other filter. A closed ticket is never ready: `status=closed&ready=1` is empty.
+2. Rows of `GET …/tasks` and the data of `GET …/tasks/{id}` gain `not_ready`: the readiness reasons, a blocker with its `title`, a question with its `text` and `clarify` (handed back to the agent). `[]` for a ready, closed or deleted ticket. Added in the API layer, so `list --json` and `task <ID> --json` stay as they are.
+3. Rows of `GET …/history` (API only) and of `GET …/plan` (`tickets`, `unplanned`; API layer, `plan --json` unchanged) gain `ready: bool`: the timeline and the plan load everything once and filter in the browser.
 
-## Design
+## Web UI
 
-**Definition**: `ready(t)` := open AND NOT EXISTS an edge from an active blocker (blocker not done/canceled, not soft-deleted). Direct edges only. Done/tombstoned blockers do not block. Rationale: otherwise nothing downstream of shipped work is ever ready.
+- **Ready** is a shared filter: a toggle in the filter row of all four views, `?ready=1` in the URL, counted, cleared and carried like the others. Board and List ask the server (`ready=1`); Timeline and Plan use the rows' `ready`.
+- It filters every column. Open lanes hold their ready tickets in board order; the closed lanes are empty, as with any filter nothing there matches (their rail stays a drop target). The timeline's forecast does not follow it: what is ready now is not what is left to do.
+- A ticket created while Ready is on stays visible, or Ready is switched off (a closed lane; a parent that is itself not among the ready rows).
+- Card, list row: `⛓ blocked` now comes from `not_ready` (inherited blockers included), title `blocked by <ID> · <title> (via <P>); …`. `waiting on you` for an open blocking question, title the question; `waiting on agent` when every one of them was handed back (clarify).
+- Links panel: a strip above the lists of an open ticket that has dependencies or reasons: `Blocked by` + the open blockers (`via <P>`), `Waiting on you`, or `Ready` / `Not blocked`.
+- A question event also refreshes the timeline and the plan.
 
-**Server (one round-trip, two additions to `GET /api/tasks`, zero CLI byte change)**:
-1. `?ready=1` query param → `TicketFilter::ready: bool` → one `NOT EXISTS` clause in `filter_clauses` (store/tickets.rs:1060-1089); `count_tickets` shares the clauses so totals stay honest (no client-side filtering — it would lie under the 50/group window).
-2. Row annotation `blocked_by: [{id, title, status}]` added in a new API-layer wrapper (post-processing precedent: `filter_rows_by_title`, api.rs:605-628), NOT inside `list_with`'s JSON — `ticket list --json` and all goldens stay frozen. One extra `blocks JOIN tickets` pass, grouped in Rust.
+## Docs
 
-**SPA**: `?ready=1` rides BoardFilters (boardFilters.ts) with URL serialization per the sort/group precedent (serialize only when on, lenient parse); toggle `filter-ready` in the filter bar; card tooltip `title="blocked by <ID> · <title>; …"` from the annotation (native-title house rule, TCK-agbz precedent). Composes with `?group=` and sort.
+SPEC §7 (Ticket views, Kanban, Link management, Timeline, Plan) and §4.4, version bump, CHANGELOG, ARCHITECTURE.
 
-**SPEC**: §4.4 readiness semantics; §7 `?ready=` + annotation. No schema migration, no golden churn.
+## Tests
 
-## Test plan
-
-- Rust store: ready truth table (unblocked / open blocker / done blocker / tombstoned blocker / related-only), count consistency.
-- Rust api: `?ready=1` membership + annotation shape; absent param unchanged; negative pin that `ticket list --json` rows carry NO `blocked_by`.
-- SPA unit: filters round-trip; tooltip text builder; e2e: seed links via CLI (`task <B> link add blocks <A>`), ready view membership, tooltip title, link remove flips within SSE budget.
-
-## Sizing
-
-M, full-stack, 3 commits (server / SPA / e2e). No schema change.
-
-## Open questions
-
-Q1 (filed): adopt TCK-sc5p's "no unresolved questions" clause in the ready definition now, or blockers-only in v1?
+Store: `ready` against `not_ready` over the truth table, count and window. API: membership, paging total, composition, closed scope, bad value, annotation shape on list and detail, `ready` on history and plan, and no new key in the CLI's `--json`. SPA unit: URL round trip, wire query, title text, card marks, strip, history and plan filters. e2e: toggle, tooltip, inherited blocker, waiting on you, live flip, carried between views. Perf: the board's list read with and without `ready`.

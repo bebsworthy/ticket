@@ -1,5 +1,5 @@
-// The filters every ticket view shares (TCK-jg75): text, theme, release
-// and parent, with one URL form. Each view adds its own parameters to it
+// The filters every ticket view shares (TCK-jg75): text, theme, release,
+// parent and ready (TCK-p3gf), with one URL form. Each view adds its own parameters to it
 // (lib/boardFilters.ts, lib/history.ts).
 
 export interface SharedFilters {
@@ -11,10 +11,13 @@ export interface SharedFilters {
   q: string;
   /** Direct children of this parent id (TCK-0116), null = no filter. */
   parent: string | null;
+  /** Only tickets that can start now (SPEC §4.4 *Readiness*, the server's
+   * rule). */
+  ready: boolean;
 }
 
 export function noSharedFilters(): SharedFilters {
-  return { theme: null, release: null, q: "", parent: null };
+  return { theme: null, release: null, q: "", parent: null, ready: false };
 }
 
 export function searchParams(search: string): URLSearchParams {
@@ -30,6 +33,7 @@ export function parseSharedFilters(search: string): SharedFilters {
     release: release !== null && /^\d+$/.test(release) ? Number(release) : null,
     q: params.get("q") ?? "",
     parent: params.get("parent") || null,
+    ready: params.get("ready") === "1",
   };
 }
 
@@ -40,6 +44,7 @@ export function sharedFiltersParams(filters: SharedFilters): URLSearchParams {
   if (filters.release !== null) params.set("release", String(filters.release));
   if (filters.q) params.set("q", filters.q);
   if (filters.parent) params.set("parent", filters.parent);
+  if (filters.ready) params.set("ready", "1");
   return params;
 }
 
@@ -49,6 +54,7 @@ export function sharedFilterCount(filters: SharedFilters): number {
     (filters.theme !== null ? 1 : 0) +
     (filters.release !== null ? 1 : 0) +
     (filters.q.trim().length > 0 ? 1 : 0) +
-    (filters.parent ? 1 : 0)
+    (filters.parent ? 1 : 0) +
+    (filters.ready ? 1 : 0)
   );
 }

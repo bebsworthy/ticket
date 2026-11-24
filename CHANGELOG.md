@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-p3gf — Ready filter and what holds a card back.** A `Ready` toggle in
+  the filter row of Board, List, Timeline and Plan (`?ready=1`) keeps the
+  tickets that can start now, by the rule `ticket ready` uses. The `blocked`
+  badge names its blockers and knows those of a parent; a card with an open
+  blocking question says `waiting on you`; a ticket's page says above its links
+  what holds it back.
 - **TCK-qy1r — The project menu keeps the first key.** An arrow key pressed
   as the menu opened was undone a frame later, and the menu lost the focus when
   the sidebar folded under it. An asset viewer closed the instant it opened no

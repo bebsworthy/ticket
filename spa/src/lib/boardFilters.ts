@@ -49,7 +49,7 @@ export function parseGroup(search: string): GroupMode {
   return searchParams(search).get("group") === "theme" ? "theme" : "none";
 }
 
-/** Parse the shareable querystring form (`?theme=&release=&q=&parent=&group=`). */
+/** Parse the shareable querystring form (`?theme=&release=&q=&parent=&ready=&group=`). */
 export function parseBoardFilters(search: string): BoardFilters {
   return { ...parseSharedFilters(search), group: parseGroup(search) };
 }
@@ -64,7 +64,9 @@ export function boardFiltersSearch(filters: BoardFilters): string {
 /** TCK-0098: would a freshly created ticket show under `filters`? (The
  * composer inherits the theme filter, so a create usually stays visible
  * — Board clears the filters only when it would not.) Text is matched
- * the way either side of the threshold does: a title substring. */
+ * the way either side of the threshold does: a title substring.
+ * `ready` is the server's answer (the timeline's and the plan's rows carry
+ * it; the board's are filtered on the server). */
 export function matchesFilters(
   ticket: {
     id?: string;
@@ -73,12 +75,14 @@ export function matchesFilters(
     release: number | null;
     parent?: string | null;
     was?: string | null;
+    ready?: boolean;
   },
   filters: SharedFilters,
 ): boolean {
   if (filters.theme !== null && ticket.theme !== filters.theme) return false;
   if (filters.parent && (ticket.parent ?? null) !== filters.parent) return false;
   if (filters.release !== null && ticket.release !== filters.release) return false;
+  if (filters.ready && ticket.ready !== true) return false;
   return filters.q.trim().length === 0 || textMatches(ticket, filters.q);
 }
 
@@ -142,6 +146,7 @@ export function boardListQuery(
     release: filters.release ?? undefined,
     q: isServerSideText(filters.q) ? filters.q.trim() : undefined,
     parent: filters.parent ? filters.parent : undefined,
+    ready: filters.ready ? 1 : undefined,
     // The default window rides the API's own default (no `limit` param —
     // the key stays the plain filter key); a "show more" widened window
     // (TCK-0092) and the open group's LIST_ALL ask explicitly.

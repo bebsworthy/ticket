@@ -42,18 +42,24 @@
   // suggest, with a one-click fix. Parent link ops hand their advisory
   // hints to the host (`onHints` → the host's toast with a fix button).
   //
+  // TCK-p3gf: an open ticket starts with one line saying whether it can
+  // start and what holds it back, from the server's readiness reasons — the
+  // inherited blockers are in no list below. A ticket with no links and
+  // nothing in its way gets no line.
+  //
   // TCK-c04z: `readonly` (a soft-deleted ticket) keeps every chip and its
   // navigation but offers no write: no + Add, picker, remove, Change,
   // + New child or mismatch fix.
   import { linkAdd, linkRemove, type LinkKindName, type LinkChangeData } from "../api/links.ts";
   import { taskShow, tasksList } from "../api/tasks.ts";
-  import type { LinkIds, Ticket } from "../api/types.ts";
+  import type { LinkIds, NotReadyReason, Ticket } from "../api/types.ts";
   import type { FamilyRef } from "../api/types.ts";
   import { untrack } from "svelte";
   import { lastLane } from "../lib/lastView.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { consumeParentPicker, relationsCommands } from "../lib/relationsCommands.svelte.ts";
   import { hintsOf, isClosedStatus, suggestedStatus } from "../lib/parents.ts";
+  import { blockersOf, blockerText, blockingQuestionsOf, questionsText, waitingOn } from "../lib/readiness.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import {
     buildSuggestions,
@@ -80,6 +86,7 @@
     onSetStatus = undefined,
     onNewChild = undefined,
     readonly = false,
+    notReady = undefined,
   }: {
     id: string;
     /** The show payload's link id arrays, verbatim (LinkIds). */
@@ -113,6 +120,9 @@
     onNewChild?: () => void;
     /** TCK-c04z: a deleted ticket — chips navigate, nothing writes. */
     readonly?: boolean;
+    /** TCK-p3gf: the show payload's `not_ready`: the strip above the
+     * lists. Hosts without it get none. */
+    notReady?: NotReadyReason[];
   } = $props();
 
   /** The tickets under this one, on Board or List — whichever was last. */
@@ -163,6 +173,24 @@
     children.length > 0 && suggestion !== null && status !== null && status !== suggestion,
   );
   let shownChildren = $derived(expandedLists.children ? children : children.slice(0, CAP));
+
+  let linkCount = $derived(
+    links.blocks.length + links.blocked_by.length + links.related.length + children.length + (parent ? 1 : 0),
+  );
+
+  // --- readiness strip (TCK-p3gf) -------------------------------------------------------
+
+  let strip = $derived.by(() => {
+    if (readonly || notReady === undefined || status === null || isClosedStatus(status)) return null;
+    if (notReady.length === 0 && linkCount === 0) return null;
+    const ticket = { not_ready: notReady };
+    const blockers = blockersOf(ticket);
+    const questions = blockingQuestionsOf(ticket);
+    const held = blockers.length + questions.length > 0;
+    // A holder alone is the status row's to say: nothing else is in the way.
+    const clear = held ? null : notReady.length === 0 ? "Ready to start" : linkCount > 0 ? "Not blocked" : null;
+    return held || clear ? { blockers, questions, waiting: waitingOn(questions), clear } : null;
+  });
 
   // "Set parent…" from the card menu / palette: open the picker on the
   // Parent kind once this panel is the one asked for.
@@ -461,6 +489,37 @@
     <p class="error" data-testid="links-error">{error}</p>
   {/if}
 
+  {#if strip}
+    <p class="readiness" data-testid="relations-readiness">
+      {#if strip.blockers.length > 0}
+        <span class="blocked">Blocked by</span>
+        {#each strip.blockers as blocker (`${blocker.blocker} ${blocker.via ?? ""}`)}
+          <span class="by">
+            <button
+              type="button"
+              class="chip"
+              data-testid="readiness-blocker"
+              data-id={blocker.blocker}
+              title={blockerText(blocker)}
+              onclick={() => {
+                if (code) router.go(`/${code}/t/${blocker.blocker}`);
+              }}>{blocker.blocker}</button
+            >{#if blocker.via}<span class="via">{" "}via {blocker.via}</span>{/if}
+          </span>
+        {/each}
+      {/if}
+      {#if strip.waiting}
+        <span
+          class="waiting"
+          class:agent={strip.waiting === "agent"}
+          data-testid="readiness-waiting"
+          title={questionsText(strip.questions)}>Waiting on {strip.waiting}</span
+        >
+      {/if}
+      {#if strip.clear}<span class="clear">{strip.clear}</span>{/if}
+    </p>
+  {/if}
+
   {#if mismatch && suggestion && !readonly}
     <!-- TCK-0116: the parent's one-line mismatch banner — the children
          suggest another status; one click applies it (status stays
@@ -609,7 +668,7 @@
     </section>
   {/if}
 
-  {#if links.blocks.length + links.blocked_by.length + links.related.length === 0 && !parent && children.length === 0}
+  {#if linkCount === 0}
     <!-- TCK-0083: a bare `none` line per list is zero-information noise
          (the TCK-0052 zero-chip precedent) — empty groups stay home, and
          an all-empty panel invites instead. -->
@@ -866,6 +925,35 @@
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
     margin: 0;
+  }
+  /* TCK-p3gf: can it start, and what holds it back: one wrapping line. */
+  .readiness {
+    align-items: center;
+    color: var(--tk-text-muted);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: var(--tk-font-size-sm);
+    gap: var(--tk-space-1) var(--tk-space-2);
+    margin: 0;
+  }
+  .readiness .blocked {
+    color: var(--tk-danger);
+  }
+  .readiness .waiting:not(.agent) {
+    color: var(--tk-status-doing-ink);
+    font-weight: 600;
+  }
+  .readiness .by {
+    align-items: center;
+    display: inline-flex;
+    gap: var(--tk-space-1);
+  }
+  .readiness .chip {
+    font-family: var(--tk-font-mono);
+    white-space: nowrap;
+  }
+  .readiness .via {
+    white-space: nowrap;
   }
   .chain {
     color: var(--tk-text-muted);

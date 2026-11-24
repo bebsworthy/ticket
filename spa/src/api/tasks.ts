@@ -22,6 +22,8 @@ export interface TaskListQuery {
   limit?: number;
   /** TCK-0116: direct children of this parent id. */
   parent?: string;
+  /** TCK-p3gf: only tickets that can start now (SPEC §4.4). */
+  ready?: 1;
 }
 
 export function tasksList(query: TaskListQuery = {}): Promise<TaskListData> {

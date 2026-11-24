@@ -153,12 +153,23 @@ fn plan_routes_match_the_cli() {
     same("next --stream B", &out, &reply.body);
     assert_eq!(reply.json()["data"]["reason"], "waiting");
 
-    // GET /api/projects/TCK/plan == plan --json
+    // GET /api/projects/TCK/plan == plan --json, plus the web UI's `ready`
+    // (TCK-p3gf; `api::ready` pins its values)
     let (code, out) = run(&["--json", "plan"], None);
     assert_eq!(code, 0);
     let reply = call("GET", "/api/projects/TCK/plan", None);
     assert_eq!(reply.status, 200);
-    same("plan", &out, &reply.body);
+    let mut plan = reply.json();
+    let rows = |plan: &mut Value, at: &str| -> usize {
+        let rows = plan.pointer_mut(at).and_then(Value::as_array_mut);
+        rows.into_iter()
+            .flatten()
+            .filter_map(|row| row.as_object_mut()?.remove("ready"))
+            .count()
+    };
+    assert_eq!(rows(&mut plan, "/data/streams/0/tickets"), 2);
+    assert_eq!(rows(&mut plan, "/data/streams/1/tickets"), 1);
+    same("plan", &out, plan.to_string().as_bytes());
 
     // release (and the no-op second release)
     for what in ["release", "release again"] {

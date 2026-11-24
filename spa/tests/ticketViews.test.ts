@@ -86,11 +86,11 @@ describe("view URLs", () => {
 
 describe("shared filters", () => {
   it("parse and serialize round-trip; malformed values are no filter", () => {
-    const filters = { theme: "web-ui", release: 0, q: "a b", parent: "TCK-0001" };
-    expect(sharedFiltersParams(filters).toString()).toBe("theme=web-ui&release=0&q=a+b&parent=TCK-0001");
+    const filters = { theme: "web-ui", release: 0, q: "a b", parent: "TCK-0001", ready: true };
+    expect(sharedFiltersParams(filters).toString()).toBe("theme=web-ui&release=0&q=a+b&parent=TCK-0001&ready=1");
     expect(parseSharedFilters(`?${sharedFiltersParams(filters)}`)).toEqual(filters);
-    expect(sharedFilterCount(filters)).toBe(4);
-    expect(parseSharedFilters("?theme=&release=x&q=&parent=&zoom=day")).toEqual(noSharedFilters());
+    expect(sharedFilterCount(filters)).toBe(5);
+    expect(parseSharedFilters("?theme=&release=x&q=&parent=&ready=no&zoom=day")).toEqual(noSharedFilters());
     expect(sharedFilterCount({ ...noSharedFilters(), q: "  " })).toBe(0);
   });
 
@@ -110,6 +110,18 @@ describe("shared filters", () => {
     expect(here()).toBe("/TCK/board?theme=web-ui&release=3&q=smu&group=theme");
     router.go(views.href("timeline", "TCK"));
     expect(here()).toBe("/TCK/timeline?theme=web-ui&release=3&q=smu&range=7d");
+  });
+
+  it("Ready travels to every view and clears with the rest (TCK-p3gf)", () => {
+    navigate("/TCK/timeline?ready=1");
+    for (const view of ["list", "timeline", "plan"] as const) {
+      expect(views.href(view, "TCK")).toContain(`/TCK/${view}?ready=1`);
+      router.go(views.href(view, "TCK"));
+      expect(views.shared.ready).toBe(true);
+      expect(views.count).toBe(1);
+    }
+    views.clear();
+    expect(here()).toBe("/TCK/plan");
   });
 
   it("the URL you land on wins, defaults included", () => {

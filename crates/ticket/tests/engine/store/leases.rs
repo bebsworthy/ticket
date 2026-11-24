@@ -13,7 +13,8 @@ use ticket::clock::{advance_for_tests, now_utc};
 use ticket::error::{ErrorKind, TicketError};
 use ticket::model::{Ticket, TicketStatus};
 use ticket::store::{
-    is_lost_claim, ClaimMode, ClaimRequest, ExpiredLease, NewTicket, Store, TicketPatch,
+    is_lost_claim, ClaimMode, ClaimRequest, ExpiredLease, NewTicket, Store, TicketFilter,
+    TicketPatch,
 };
 
 const HOUR: i64 = 60 * 60;
@@ -60,13 +61,19 @@ fn patch(store: &Store, id: &str, patch: TicketPatch) -> Ticket {
     store.update_ticket(id, &patch).unwrap().1
 }
 
+/// Why an open ticket is not ready; the `ready` filter agrees (TCK-p3gf).
 fn why(store: &Store, id: &str) -> String {
-    store
-        .not_ready()
-        .unwrap()
-        .get(id)
-        .map(ToString::to_string)
-        .unwrap_or_default()
+    let filter = TicketFilter {
+        ready: true,
+        ..TicketFilter::default()
+    };
+    let listed = store.list_tickets(&filter).unwrap();
+    let reasons = store.not_ready().unwrap();
+    assert_eq!(
+        listed.iter().any(|ticket| ticket.id == id),
+        !reasons.contains_key(id)
+    );
+    reasons.get(id).map(ToString::to_string).unwrap_or_default()
 }
 
 #[test]

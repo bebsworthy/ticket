@@ -2124,6 +2124,7 @@
           onSetStatus={(next) => void patchMeta("status", next)}
           onNewChild={newChild}
           readonly={isDeleted}
+          notReady={show.data.not_ready}
         />
 
         <!-- TCK-sf0w (TCK-0088): the assets. Mutations invalidate the

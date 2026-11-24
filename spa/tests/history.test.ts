@@ -157,6 +157,14 @@ describe("filters", () => {
     expect(timelineMatches(old, filters({ range: "all" }), NOW)).toBe(true);
   });
 
+  it("Ready keeps the rows the server calls ready (TCK-p3gf)", () => {
+    const t = (ready?: boolean) => buildTimeline({ ...open.row, ready }, NOW);
+    const f = filters({ range: "all", ready: true });
+    expect([t(true), t(false), t()].map((each) => timelineMatches(each, f, NOW))).toEqual([true, false, false]);
+    // The forecast's queue does not follow it.
+    expect(rowInScope(t(false).row, f)).toBe(true);
+  });
+
   it("closed in range: only closes inside it", () => {
     const f = filters({ range: "30d", mode: "closed" });
     expect(timelineMatches(recent, f, NOW)).toBe(true);

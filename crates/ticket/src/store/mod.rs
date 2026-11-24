@@ -71,7 +71,7 @@ pub use questions::{
     QuestionView,
 };
 pub use reader::{ChangeProbe, FileId};
-pub use readiness::{NotReady, NotReadyReasons};
+pub use readiness::{NotReady, NotReadyReasons, ReasonLabels};
 pub(crate) use seeds::DEFAULT_THEMES;
 pub use themes::{
     derive_theme_slug, validate_new_theme, validate_theme_patch, NewTheme, ThemePatch, ThemeUsage,

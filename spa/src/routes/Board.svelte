@@ -44,6 +44,7 @@
     fixFor,
     hintsOf,
     hintTexts,
+    isClosedStatus,
     reconcileHint,
     type FixAction,
     type ParentHint,
@@ -1004,7 +1005,13 @@
     composer = null;
     // TCK-0098: the composer inherits the theme filter, so a create
     // usually stays in view — clear only filters that would hide it.
-    if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, filters)) views.clear();
+    if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, { ...filters, ready: false })) {
+      views.clear();
+    } else if (filters.ready && (isClosedStatus(ticket.status) || (parent !== null && !rowById.has(parent)))) {
+      // TCK-p3gf: a new ticket is ready, unless closed or under a parent
+      // that is not (a child inherits its parent's blockers).
+      views.setShared("ready", false);
+    }
     invalidate("/api/tasks");
     // TCK-0116: a child created under a parent may fire the parent rule.
     showToast(
@@ -1589,6 +1596,7 @@
           {#if filters.release}release {`R${filters.release}`}{/if}
           {#if filters.q}“{filters.q}”{/if}
           {#if filters.parent}children of {filters.parent}{/if}
+          {#if filters.ready}Ready{/if}
         </p>
         <button type="button" class="tk-btn tk-btn-secondary" data-testid="filter-clear" onclick={() => views.clear()}>Clear filters</button>
       </div>

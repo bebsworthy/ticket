@@ -1,6 +1,6 @@
 <script lang="ts">
   // The ticket views' one filter row (TCK-jg75): find · theme · release ·
-  // the parent chip · count + Clear on the left — shared by every view
+  // Ready (TCK-p3gf) · the parent chip · count + Clear on the left — shared by every view
   // and kept when switching — and the shown view's own options on the
   // right. It never remounts between views (the host keeps it), so the
   // row neither flashes nor drops what is being typed.
@@ -89,6 +89,15 @@
       <option value={String(release)}>{`R${release}`}</option>
     {/each}
   </select>
+  <button
+    type="button"
+    class="tk-btn tk-btn-secondary tk-btn-sm ready"
+    class:active={filters.ready}
+    data-testid="filter-ready"
+    aria-pressed={filters.ready}
+    title="Only tickets that can start now: nothing open blocks them, no blocking question waits, nobody holds them"
+    onclick={() => views.setShared("ready", !filters.ready)}>Ready</button
+  >
   {#if filters.parent}
     <span class="parent-filter" data-testid="filter-parent">
       <span title={views.parentTitle ?? filters.parent}>Children of {filters.parent}</span>
@@ -140,6 +149,10 @@
   }
   .filters :global(.active) {
     border-color: var(--tk-accent);
+  }
+  /* As tall as the selects it sits beside. */
+  .ready {
+    align-self: stretch;
   }
   .filter-count {
     color: var(--tk-text-muted);

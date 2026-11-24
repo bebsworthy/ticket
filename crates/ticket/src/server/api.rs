@@ -64,7 +64,7 @@ use crate::sync;
 use crate::task::{self, ContentOp, LinkAction, ListQuery};
 use crate::{brief, comments, questions, theme};
 
-use super::AppState;
+use super::{readiness, AppState};
 
 /// Where [`api_router`] is mounted (routing-error messages read the
 /// `OriginalUri`, since `nest` rewrites the request `Uri`).
@@ -657,7 +657,7 @@ async fn projects_list() -> Response {
 
 // --- tasks --------------------------------------------------------------------------
 
-/// `GET /api/projects/{code}/tasks?status=&theme=&release=&q=&limit=` — `list`'s filter
+/// `GET /api/projects/{code}/tasks?status=&theme=&release=&q=&limit=&parent=&ready=` — `list`'s filter
 /// surface (status/theme repeatable like the flags, group words included)
 /// plus `q`, an API-only title-substring convenience filter (spec-named,
 /// no CLI twin — logged for adjudication), and `limit` (absent → the
@@ -668,13 +668,17 @@ async fn projects_list() -> Response {
 /// (`status=closed`, `status=done`, …) orders most recently closed first
 /// (`closed_at` DESC, `num` DESC) — the board's closed-column order — so
 /// the window keeps the newest closes; every other scope stays `num` ASC
-/// like the CLI.
+/// like the CLI. TCK-p3gf: `ready=1` keeps what can start now (§4.4
+/// *Readiness*; never a closed ticket), and every row says what holds it
+/// (`not_ready`).
 async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let parsed = match parse_query(request.uri()) {
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    if let Err(err) = parsed.known(&["status", "theme", "release", "q", "limit", "parent"]) {
+    if let Err(err) = parsed.known(&[
+        "status", "theme", "release", "q", "limit", "parent", "ready",
+    ]) {
         return error_response(err);
     }
     let release = match parsed
@@ -700,6 +704,13 @@ async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Resp
         Ok(parent) => parent,
         Err(err) => return error_response(err),
     };
+    let ready = match parsed
+        .one("ready")
+        .and_then(|value| value.map(|raw| query_bool(&raw, "ready")).transpose())
+    {
+        Ok(ready) => ready.unwrap_or(false),
+        Err(err) => return error_response(err),
+    };
     let query = ListQuery {
         statuses: parsed.many("status"),
         themes: parsed.many("theme"),
@@ -715,17 +726,18 @@ async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Resp
         recent_closed_first: true,
         board_order: false,
         parent,
+        ready,
     };
     let window = limit.unwrap_or(LIST_DEFAULT_LIMIT);
-    match run_core(project, move |resolved| task::list_with(resolved, &query)).await {
-        Ok(mut out) => {
-            if let Some(needle) = needle {
-                filter_rows_by_text(&mut out.data, &needle, window);
-            }
-            output_response(&out)
+    respond_with(project, move |resolved| {
+        let mut out = task::list_with(resolved, &query)?;
+        if let Some(needle) = needle {
+            filter_rows_by_text(&mut out.data, &needle, window);
         }
-        Err(err) => error_response(err),
-    }
+        readiness::annotate_rows(resolved, &mut out.data)?;
+        Ok(out)
+    })
+    .await
 }
 
 /// `GET /api/projects/{code}/history?status=&theme=&release=&parent=&q=` (TCK-0119) — the
@@ -1008,12 +1020,18 @@ fn take_create_only(text: &str) -> Result<(String, CreateOnly), TicketError> {
 }
 
 /// `GET /api/projects/{code}/tasks/{id}` — the full `task show` payload (meta, desc,
-/// spec, links, counts, comments).
+/// spec, links, counts, comments), and why it cannot start now (`not_ready`,
+/// TCK-p3gf).
 async fn task_show(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    respond_with(project, move |resolved| task::show_with(resolved, &id)).await
+    respond_with(project, move |resolved| {
+        let mut out = task::show_with(resolved, &id)?;
+        readiness::annotate_ticket(resolved, &mut out.data)?;
+        Ok(out)
+    })
+    .await
 }
 
 /// `PATCH /api/projects/{code}/tasks/{id}` — the raw body IS the merge-patch the CLI
@@ -2597,9 +2615,15 @@ async fn search(ProjectPath(project): ProjectPath, request: Request) -> Response
 // --- plan (TCK-0138) -------------------------------------------------------------------
 
 /// `GET /api/projects/{code}/plan` — `ticket plan --json`'s data: every stream with its
-/// computed state, the waves, the unplanned todo tickets.
+/// computed state, the waves, the unplanned todo tickets; each ticket with
+/// `ready` (TCK-p3gf).
 async fn plan_get(ProjectPath(project): ProjectPath) -> Response {
-    respond_with(project, |resolved| crate::plan::plan_show_with(resolved)).await
+    respond_with(project, |resolved| {
+        let mut out = crate::plan::plan_show_with(resolved)?;
+        readiness::annotate_plan(resolved, &mut out.data)?;
+        Ok(out)
+    })
+    .await
 }
 
 /// `PUT /api/projects/{code}/plan` — `ticket plan set`: the body IS the plan text (the

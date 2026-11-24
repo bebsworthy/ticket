@@ -7,7 +7,10 @@ use tempfile::{tempdir, TempDir};
 use ticket::discussion::QuestionBody;
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
-use ticket::store::{is_lost_claim, LinkKind, NewQuestion, NewTicket, Store, TicketPatch};
+use ticket::store::{
+    is_lost_claim, DeletedFilter, LinkKind, NewQuestion, NewTicket, Store, TicketFilter,
+    TicketPatch,
+};
 
 fn store() -> (TempDir, Store) {
     let tmp = tempdir().unwrap();
@@ -50,14 +53,79 @@ fn parent(store: &Store, child: &str, of: &str) {
     store.link_add(child, LinkKind::Parent, of).unwrap();
 }
 
-/// The reasons as the shared wording; `""` is ready.
+/// The reasons as the shared wording; `""` is ready. The list's `ready`
+/// filter must say the same of every ticket (TCK-p3gf).
 fn why(store: &Store, id: &str) -> String {
-    store
-        .not_ready()
-        .unwrap()
+    let mut reasons = store.not_ready().unwrap();
+    let open = store
+        .list_tickets(&TicketFilter {
+            open_only: true,
+            ..TicketFilter::default()
+        })
+        .unwrap();
+    let want: Vec<String> = open
+        .into_iter()
+        .map(|ticket| ticket.id)
+        .filter(|id| !reasons.contains_key(id))
+        .collect();
+    assert_eq!(ready(store, DeletedFilter::Exclude), want);
+    reasons
         .remove(id)
         .map(|reasons| reasons.to_string())
         .unwrap_or_default()
+}
+
+/// The ids the `ready` filter lists, checked against its count.
+fn ready(store: &Store, deleted: DeletedFilter) -> Vec<String> {
+    let filter = TicketFilter {
+        ready: true,
+        deleted,
+        ..TicketFilter::default()
+    };
+    let rows = store.list_tickets_with_counts(&filter).unwrap();
+    assert_eq!(store.count_tickets(&filter).unwrap(), rows.len());
+    let ids: Vec<String> = rows.into_iter().map(|row| row.ticket.id).collect();
+    let plain = store.list_tickets(&filter).unwrap();
+    assert_eq!(ids, plain.into_iter().map(|t| t.id).collect::<Vec<_>>());
+    ids
+}
+
+/// TCK-p3gf: the filter keeps what can start now, whatever the other
+/// filters say, and its total ignores the window.
+#[test]
+fn the_ready_filter_composes_and_counts_past_the_window() {
+    let (_tmp, store) = store();
+    let ids: Vec<String> = (0..5).map(|n| create(&store, &format!("T{n}"))).collect();
+    blocked_by(&store, &ids[1], &ids[0]);
+    ask(&store, &ids[2], true);
+    mv(&store, &ids[3], TicketStatus::Done);
+    store.soft_delete_ticket(&ids[4]).unwrap();
+    let free = create(&store, "Free");
+    let claimed = create(&store, "Claimed");
+    store
+        .claim_ticket(&claimed, "agent:a for Ada", None)
+        .unwrap();
+    let mut want = vec![ids[0].clone(), free.clone()];
+    want.sort();
+    for deleted in [DeletedFilter::Exclude, DeletedFilter::Include] {
+        let mut got = ready(&store, deleted);
+        got.sort();
+        assert_eq!(got, want, "{deleted:?}");
+    }
+    assert!(ready(&store, DeletedFilter::Only).is_empty());
+    let filter = |f: fn(&mut TicketFilter)| {
+        let mut filter = TicketFilter {
+            ready: true,
+            ..TicketFilter::default()
+        };
+        f(&mut filter);
+        let rows = store.list_tickets_with_counts(&filter).unwrap();
+        (rows.len(), store.count_tickets(&filter).unwrap())
+    };
+    assert_eq!(filter(|f| f.limit = Some(1)), (1, 2));
+    assert_eq!(filter(|f| f.closed_only = true), (0, 0));
+    assert_eq!(filter(|f| f.statuses = vec!["todo".into()]), (2, 2));
+    assert_eq!(filter(|f| f.statuses = vec!["doing".into()]), (0, 0));
 }
 
 #[test]

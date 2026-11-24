@@ -301,9 +301,10 @@ export function rangeFrom(range: RangeKey, now: number): number | null {
 }
 
 /** The scope filters (text, theme, release, parent) — what the forecast's
- * queue follows; the status pick and the range don't apply to it. */
+ * queue follows; the status pick, the range and Ready don't apply to it
+ * (the queue holds what is in work too). */
 export function rowInScope(row: HistoryRow, filters: SharedFilters): boolean {
-  return matchesFilters(row, filters);
+  return matchesFilters(row, { ...filters, ready: false });
 }
 
 /** Does a timeline pass the filters? */
@@ -313,7 +314,7 @@ export function timelineMatches(
   now: number,
 ): boolean {
   const row = timeline.row;
-  if (!rowInScope(row, filters)) return false;
+  if (!matchesFilters(row, filters)) return false;
   if (!filters.statuses.includes(row.status)) return false;
   const from = rangeFrom(filters.range, now);
   if (filters.mode === "closed") {

@@ -239,7 +239,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
-  it("question -> the ticket family, the board LISTS (badge counts ride the rows), AND the /api/questions family (inbox + nav badge)", async () => {
+  it("question -> the ticket family, the board LISTS (badge counts ride the rows), the timeline and the plan (readiness), AND the /api/questions family (inbox + nav badge)", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const otherShow = probe("/api/tasks/TCK-0002");
     const board = probe("/api/tasks");
@@ -247,6 +247,8 @@ describe("ProjectFeed: events and the invalidation map", () => {
     const closedList = probe("/api/tasks?status=closed&limit=100");
     const inbox = probe("/api/questions?status=open&status=answered");
     const navBadge = probe("/api/questions?status=open");
+    const timeline = probe("/api/history");
+    const plan = probe("/api/plan");
     const feed = liveFeed([
       frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
       frame("question", { type: "question", kind: "answer", ticket: "TCK-0001" }, 2),
@@ -261,6 +263,7 @@ describe("ProjectFeed: events and the invalidation map", () => {
     expect(closedList.calls()).toBe(2);
     expect(inbox.calls()).toBe(2); // the project-wide inbox refetches
     expect(navBadge.calls()).toBe(2); // the nav's "Q N" open count too
+    expect([timeline.calls(), plan.calls()]).toEqual([2, 2]); // TCK-p3gf
     feed.stop();
   });
 

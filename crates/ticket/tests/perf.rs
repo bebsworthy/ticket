@@ -46,7 +46,7 @@ use ticket::comments::Anchor;
 use ticket::model::TicketStatus;
 use ticket::project::registry::Registry;
 use ticket::project::resolution::resolve_with;
-use ticket::store::{ContentTarget, LinkKind, NewQuestion, NewTicket};
+use ticket::store::{ContentTarget, LinkKind, NewQuestion, NewTicket, TicketFilter};
 
 const TICKETS: usize = 10_000;
 
@@ -254,21 +254,29 @@ fn fixture() -> &'static Fixture {
                     .link_add(&id, LinkKind::BlockedBy, blocker)
                     .expect("fixture link");
             }
+            // 10%: a child of that blocked ticket (TCK-p3gf: readiness
+            // walks the families of blocked tickets).
+            if index % 10 == 4 {
+                let parent = previous.as_deref().expect("index 4+ has a predecessor");
+                store
+                    .link_add(&id, LinkKind::Parent, parent)
+                    .expect("fixture parent");
+            }
             // 20%: one question with suggestions.
             if index % 5 == 2 {
-                store
-                    .add_questions(
-                        &id,
-                        &[NewQuestion {
-                            body: ticket::discussion::QuestionBody::plain(
-                                format!(
-                                    "Fixture question {index}: {}",
-                                    SPEC_SAMPLES[index % SPEC_SAMPLES.len()]
-                                ),
-                                vec!["yes".to_string(), "no".to_string()],
-                            ),
-                        }],
+                let body = ticket::discussion::QuestionBody {
+                    // Half of them hold their ticket (TCK-p3gf).
+                    blocking: index % 10 == 2,
+                    ..ticket::discussion::QuestionBody::plain(
+                        format!(
+                            "Fixture question {index}: {}",
+                            SPEC_SAMPLES[index % SPEC_SAMPLES.len()]
+                        ),
+                        vec!["yes".to_string(), "no".to_string()],
                     )
+                };
+                store
+                    .add_questions(&id, &[NewQuestion { body }])
                     .expect("fixture question");
             }
             previous = Some(id);
@@ -394,6 +402,59 @@ fn perf_list_created_order_under_budget() {
     let (elapsed, code) = timed(&["list", "--sort", "created", "--all"]);
     assert_eq!(code, 0);
     assert_budget("list --sort created", elapsed, LIST);
+}
+
+/// TCK-p3gf: what a board load reads beside its lists — every open
+/// ticket's reasons, named — and the Ready filter, its count included
+/// (the API's queries, best of 3, in process: no CLI command lists
+/// through them).
+#[test]
+#[ignore]
+fn perf_readiness_under_budget() {
+    let f = fixture();
+    let reg = Registry::at(&f.registry_file).expect("registry");
+    let resolved = resolve_with(None, &f.root, &reg).expect("fixture resolve");
+    let store = &resolved.store;
+    let best = |run: &dyn Fn()| {
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                run();
+                started.elapsed()
+            })
+            .min()
+            .expect("three runs")
+    };
+    let open = |ready: bool| TicketFilter {
+        open_only: true,
+        ready,
+        ..TicketFilter::default()
+    };
+    let total = |ready: bool| store.count_tickets(&open(ready)).expect("count");
+    let reasons = store.not_ready().expect("reasons");
+    assert!(reasons.len() > 1_000, "the fixture holds tickets back");
+    assert_eq!(total(true), total(false) - reasons.len());
+    let reasons = best(&|| {
+        store.not_ready().expect("reasons");
+        store.reason_labels().expect("labels");
+    });
+    let list = |ready: bool, limit: Option<usize>| {
+        let filter = TicketFilter {
+            limit,
+            ..open(ready)
+        };
+        best(&|| {
+            store.list_tickets_with_counts(&filter).expect("rows");
+            total(ready);
+        })
+    };
+    assert_budget("readiness reasons", reasons, LIST);
+    assert_budget("list, ready only", list(true, Some(50)), LIST);
+    // The board reads every open ticket in one go: the filter must not
+    // make that read slower than the read without it.
+    let (every, ready) = (list(false, None), list(true, None));
+    println!("perf board list: every open ticket {every:?}, ready only {ready:?}");
+    assert!(ready < every * 3 / 2, "{ready:?} against {every:?}");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Readiness (TCK-sc5p, SPEC §4.4): the ONE rule for "can this ticket start
-//! now?", shared by `next`, `next --stream`, `plan` and `ready`
-//! (and the advice on a ticket that starts blocked).
+//! now?", shared by `next`, `next --stream`, `plan`, `ready` and the web
+//! UI's Ready filter and marks (and the advice on a ticket that starts
+//! blocked).
 //!
 //! A ticket is **ready** when it is open and live and [`NOT_READY_SQL`] has
 //! no row for it. Every row is one reason:
@@ -14,8 +15,8 @@
 //!   questions, and answered ones, do not count;
 //! - it has an assignee, unless the claim's lease expired (TCK-6whs).
 //!
-//! The rows are set-based SQL, so a list filter can reuse them as
-//! `id NOT IN (SELECT ticket FROM (<NOT_READY_SQL>))` beside `open_only`.
+//! The rows are set-based SQL, so a list filter reuses them
+//! ([`ready_clause`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -60,6 +61,16 @@ pub(super) const NOT_READY_SQL: &str = "\
       WHERE assignee IS NOT NULL AND (until IS NULL OR until > :now)) \
     SELECT r.ticket, r.kind, r.ref, r.via FROM reasons r \
      JOIN open_tickets t ON t.id = r.ticket";
+
+/// The rule as a WHERE clause on `tickets` (TCK-p3gf): open, live and
+/// without a row in [`NOT_READY_SQL`]. `now` is the placeholder of its moment.
+pub(super) fn ready_clause(now: &str) -> String {
+    format!(
+        "status IN ('idea','backlog','todo','doing') AND deleted_at IS NULL \
+         AND id NOT IN (SELECT ticket FROM ({}))",
+        NOT_READY_SQL.replace(":now", now)
+    )
+}
 
 /// One reason a ticket is not ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,7 +212,36 @@ impl NotReadyReasons {
     pub fn json(&self) -> Value {
         self.0.iter().map(NotReady::json).collect()
     }
+
+    /// [`NotReadyReasons::json`] for a page that names things (TCK-p3gf): a
+    /// blocker's `title`, a question's `text` and `clarify` (it was handed
+    /// back to the agent).
+    pub fn labelled_json(&self, labels: &ReasonLabels) -> Value {
+        self.0
+            .iter()
+            .map(|reason| {
+                let mut value = reason.json();
+                match reason {
+                    NotReady::Blocked { blocker, .. } => {
+                        value["title"] = json!(labels.0.get(blocker).map(|(title, _)| title));
+                    }
+                    NotReady::Question { question } => {
+                        let label = labels.0.get(question);
+                        value["text"] = json!(label.map(|(text, _)| text));
+                        value["clarify"] = json!(label.is_some_and(|(_, clarify)| *clarify));
+                    }
+                    NotReady::Assigned { .. } => {}
+                }
+                value
+            })
+            .collect()
+    }
 }
+
+/// What the reasons of a project name, by id: a blocker's title, a blocking
+/// question's text and whether it was handed back.
+#[derive(Debug, Default)]
+pub struct ReasonLabels(HashMap<String, (String, bool)>);
 
 /// Every reason, `; `-joined: the wording `next` and `ready` share.
 impl fmt::Display for NotReadyReasons {
@@ -228,6 +268,26 @@ impl Store {
     /// closed, deleted or unknown).
     pub fn not_ready_for(&self, id: &str) -> Result<NotReadyReasons, TicketError> {
         not_ready_tx(&self.conn, id)
+    }
+
+    /// The names behind every reason [`Store::not_ready`] can give.
+    pub fn reason_labels(&self) -> Result<ReasonLabels, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title AS label, 0 AS clarify FROM tickets \
+              WHERE id IN (SELECT blocker FROM blocks) \
+             UNION ALL \
+             SELECT id, question, clarify_at IS NOT NULL FROM questions \
+              WHERE status = 'open' AND blocking = 1",
+        )?;
+        let labels = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get("id")?,
+                    (row.get("label")?, row.get::<_, bool>("clarify")?),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ReasonLabels(labels))
     }
 }
 

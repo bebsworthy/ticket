@@ -42,6 +42,7 @@ use crate::hashes::{canonicalize_document, recompute_hashes};
 use crate::model::{encode_status_history, Lease, StatusEntry, Ticket, TicketStatus};
 
 use super::rank::{self, RankExhausted};
+use super::readiness::ready_clause;
 use super::{map_ticket, Store};
 
 /// The result of a content write: the `(old, new)` ticket pair TCK-0006
@@ -268,6 +269,9 @@ pub struct TicketFilter {
     pub open_only: bool,
     /// Only Closed statuses (done|canceled).
     pub closed_only: bool,
+    /// TCK-p3gf: only tickets that can start now (SPEC §4.4 *Readiness*,
+    /// [`super::readiness`]) — never a closed or deleted one.
+    pub ready: bool,
     /// Deleted-ticket visibility (default: exclude).
     pub deleted: DeletedFilter,
     /// Maximum rows (applied in SQL).
@@ -2285,6 +2289,10 @@ fn filter_clauses(filter: &TicketFilter) -> (Vec<String>, Vec<SqlValue>) {
     }
     if filter.closed_only {
         clauses.push("status IN ('done','canceled')".to_string());
+    }
+    if filter.ready {
+        values.push(SqlValue::Text(now_utc()));
+        clauses.push(ready_clause(&format!("?{}", values.len())));
     }
     match filter.deleted {
         DeletedFilter::Exclude => clauses.push("deleted_at IS NULL".to_string()),

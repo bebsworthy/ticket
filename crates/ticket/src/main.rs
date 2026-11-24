@@ -128,6 +128,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
                 recent_closed_first: false,
                 board_order: sort == "board",
                 parent: parent.clone(),
+                ready: false,
             },
             ctx,
         ),

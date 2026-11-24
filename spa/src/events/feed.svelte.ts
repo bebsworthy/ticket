@@ -32,6 +32,7 @@
 // + the registry counts (TCK-0053, TCK-590a: the switcher's /api/projects rows
 // carry open-ticket counts, which a status move changes); comment -> the
 // ticket family; question -> the ticket family + the board lists + the
+// timeline and the plan (readiness, TCK-p3gf) + the
 // /api/questions family (the project inbox and the nav's "Q N" open count,
 // TCK-0027); theme -> themes; link -> the ticket family + board;
 // sync -> banner + everything visible; gap -> everything visible; plan
@@ -412,6 +413,9 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         // questions).
         if (event.type === "question" && event.ticket) {
           invalidateTaskLists();
+          // TCK-p3gf: a blocking question holds its ticket back.
+          invalidate("/api/history");
+          invalidate("/api/plan");
           // The Q&A surfaces (TCK-0027): the project-wide inbox + the nav's
           // "Q N" badge ride the /api/questions family (prefix covers both
           // status modes).

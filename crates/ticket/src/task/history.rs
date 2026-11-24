@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::discussion::Event;
 use crate::envelope::Output;
 use crate::error::TicketError;
+use crate::model::TicketStatus;
 use crate::project::resolution::ResolvedProject;
 use crate::status_notes;
 use crate::store::{DeletedFilter, ListedTicket, TicketFilter};
@@ -66,6 +67,7 @@ pub fn history_with(
         }
     };
     let notes = resolved.store.status_note_events()?;
+    let not_ready = resolved.store.not_ready()?;
     let total = rows.len();
     Ok(Output::new(
         format!(
@@ -77,7 +79,10 @@ pub fn history_with(
                 .iter()
                 .map(|row| {
                     let notes = notes.get(&row.ticket.id).map_or(&[][..], Vec::as_slice);
-                    history_row_json(row, notes)
+                    let open = TicketStatus::parse(&row.ticket.status)
+                        .is_some_and(|status| !status.is_closed());
+                    let ready = open && !not_ready.contains_key(&row.ticket.id);
+                    history_row_json(row, notes, ready)
                 })
                 .collect::<Vec<_>>(),
             "total": total,
@@ -90,7 +95,7 @@ pub fn history_with(
 
 /// One timeline row: identity, the filterable fields, and the history —
 /// never the documents (the page draws bars, not bodies).
-fn history_row_json(row: &ListedTicket, notes: &[Event]) -> Value {
+fn history_row_json(row: &ListedTicket, notes: &[Event], ready: bool) -> Value {
     let ticket = &row.ticket;
     let recorded = !ticket.status_history.is_empty();
     let history = status_notes::entries(ticket);
@@ -108,6 +113,8 @@ fn history_row_json(row: &ListedTicket, notes: &[Event]) -> Value {
         "status_changed_at": ticket.status_changed_at,
         "history": history,
         "recorded": recorded,
+        // TCK-p3gf: can it start now (§4.4 *Readiness*).
+        "ready": ready,
     });
     super::with_status_notes(row, &notes)
 }

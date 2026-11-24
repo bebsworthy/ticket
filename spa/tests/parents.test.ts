@@ -179,7 +179,7 @@ describe("bulk: one suggestion per parent", () => {
 describe("the ?parent= board filter", () => {
   it("round-trips through the URL beside the other filters", () => {
     const parsed = parseBoardFilters("?theme=web-ui&parent=TCK-0116&group=theme");
-    expect(parsed).toEqual({ theme: "web-ui", release: null, q: "", group: "theme", parent: "TCK-0116" });
+    expect(parsed).toEqual({ theme: "web-ui", release: null, q: "", ready: false, group: "theme", parent: "TCK-0116" });
     expect(boardFiltersSearch(parsed)).toBe("theme=web-ui&parent=TCK-0116&group=theme");
     expect(parseBoardFilters(boardFiltersSearch(parsed))).toEqual(parsed);
   });

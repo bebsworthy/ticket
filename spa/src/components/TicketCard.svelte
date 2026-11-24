@@ -39,13 +39,19 @@
   // they are pointer shortcuts only; the kebab menu's Open parent / Show
   // children are their keyboard/AT path (the TCK-0024 split).
   //
+  // TCK-p3gf: what holds a card back comes from the server's readiness
+  // reasons (SPEC §4.4) on the row: `⛓ blocked` names every open blocker,
+  // the ones it has through its parent included, and a blocking question
+  // shows whose answer the card waits for.
+  //
   // TCK-ma7j: a todo card without a spec says so (`no spec`).
   //
   // TCK-6whs: a doing card says since when its holder has it, until when a
   // lease runs, and once that is over how long ago.
-  import type { BadgeCounts, ParentCounts, Ticket } from "../api/types.ts";
+  import type { BadgeCounts, ParentCounts, Readiness, Ticket } from "../api/types.ts";
   import { lacksSpec } from "../lib/advice.ts";
   import { childProgress, isMismatch } from "../lib/parents.ts";
+  import { blockedText, blockersOf, blockingQuestionsOf, questionsText, waitingOn } from "../lib/readiness.ts";
   import { isDragPointer, type DragGrab } from "../lib/boardModel.ts";
   import { absoluteStamp, compactAge } from "../lib/questions.ts";
   import { actorText } from "../lib/actor.ts";
@@ -85,7 +91,7 @@
   }: {
     /** A list row; the badge counts are optional because a row merged
      * from a bare PATCH Ticket may briefly lack them (render: no badge). */
-    ticket: Ticket & Partial<BadgeCounts> & ParentCounts;
+    ticket: Ticket & Partial<BadgeCounts> & ParentCounts & Readiness;
     /** The theme row's display fields (Board's registry lookup); the chip
      * labels with the NAME so renames show immediately (SSE refetch),
      * falling back to the slug when the registry has not loaded. */
@@ -162,10 +168,9 @@
   }
 
   let openQuestions = $derived(ticket.open_questions ?? 0);
-  // TCK-0093: blocked means an OPEN blocker remains — a ticket whose
-  // blockers are all done/canceled (or tombstoned) is free to start, so
-  // the badge counts `open_blockers`, never the raw blocked-by edges.
-  let openBlockers = $derived(ticket.open_blockers ?? 0);
+  let blocked = $derived(blockedText(blockersOf(ticket)));
+  let blockingQuestions = $derived(blockingQuestionsOf(ticket));
+  let waiting = $derived(waitingOn(blockingQuestions));
 
   let hold = $derived(holdOf(ticket, currentTime()));
 
@@ -389,14 +394,18 @@
           {openQuestions}Q
         </span>
       {/if}
-      {#if openBlockers > 0}
+      {#if waiting}
         <span
-          class="badge blocked"
-          data-testid="blocked-indicator"
-          title="blocked by {openBlockers} open ticket{openBlockers === 1 ? '' : 's'}"
+          class="badge waiting"
+          class:agent={waiting === "agent"}
+          data-testid="card-waiting"
+          title={`Cannot start before this is answered:\n${questionsText(blockingQuestions)}`}
         >
-          ⛓ blocked
+          waiting on {waiting}
         </span>
+      {/if}
+      {#if blocked}
+        <span class="badge blocked" data-testid="blocked-indicator" title={blocked}>⛓ blocked</span>
       {/if}
       <!-- TCK-0059 / TCK-0098 / TCK-0108: the card's time in its current
            status — always an AGE ("3w", never a bare date), right-aligned
@@ -709,12 +718,12 @@
     .card.row .badge.assignee.expired .hold::before {
       content: none;
     }
-    /* TCK-ma7j: room for `no spec` and the age on one line; the other
-       badges wrap above it. */
-    .card.row .badges:has(.no-spec) {
+    /* TCK-ma7j, TCK-p3gf: room for one of these and the age on one line;
+       the other badges wrap above it. */
+    .card.row .badges:has(.no-spec, .waiting, .blocked) {
       flex-wrap: wrap;
       justify-content: flex-end;
-      max-width: 7rem;
+      max-width: 7.5rem;
       row-gap: var(--tk-space-1);
     }
   }
@@ -771,6 +780,22 @@
     line-height: 1;
     padding: 2px 7px;
     white-space: nowrap;
+  }
+  /* TCK-p3gf: filled, where every other badge is an outline: this one
+     wants the reader. Handed back to the agent, it is an outline too. */
+  .badge.waiting {
+    background: var(--tk-status-doing-ink);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--tk-surface);
+    line-height: 1;
+    padding: 2px 7px;
+    white-space: nowrap;
+  }
+  .badge.waiting.agent {
+    background: none;
+    border-color: var(--tk-border);
+    color: var(--tk-text-muted);
   }
   .badge.blocked {
     background: color-mix(in srgb, var(--tk-danger) 8%, transparent);

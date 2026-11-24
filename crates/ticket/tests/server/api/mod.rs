@@ -5,6 +5,7 @@
 mod assets;
 mod discussion;
 mod errors;
+mod ready;
 mod relations;
 mod routing;
 mod sync;

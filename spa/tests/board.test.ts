@@ -15,7 +15,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TicketViews from "../src/routes/TicketViews.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
-import type { BadgeCounts, Ticket } from "../src/api/types.ts";
+import { views } from "../src/lib/ticketViews.svelte.ts";
+import type { BadgeCounts, Readiness, Ticket } from "../src/api/types.ts";
 import { compactAge } from "../src/lib/questions.ts";
 import { captureDefault, fakeApi, jsonResponse, mountInto, navigate, ok, type FakeApi, type FakeCall } from "./helpers.ts";
 
@@ -51,16 +52,39 @@ const OPEN = [
 const CLOSED = [row("TCK-0004", "done", "Registry", null, null), row("TCK-0005", "canceled", "Skill docs", null, 2)];
 
 /** Per-ticket badge facts — the counts every list row carries (TCK-0097). */
-const BADGES: Record<string, BadgeCounts> = {
-  "TCK-0001": { open_questions: 2, total_blockers: 0, open_blockers: 0 },
-  "TCK-0002": { open_questions: 0, total_blockers: 1, open_blockers: 1 },
+const BADGES: Record<string, BadgeCounts & Readiness> = {
+  "TCK-0001": {
+    open_questions: 2,
+    total_blockers: 0,
+    open_blockers: 0,
+    not_ready: [
+      { kind: "question", question: "q-aaaaaaa", text: "Which way?", clarify: false },
+      { kind: "assigned", assignee: "agent:a" },
+    ],
+  },
+  // TCK-p3gf: one blocker of its own, one through a parent that has no edge
+  // here (`open_blockers` counts its own only).
+  "TCK-0002": {
+    open_questions: 0,
+    total_blockers: 1,
+    open_blockers: 1,
+    not_ready: [
+      { kind: "blocked", blocker: "TCK-0007", via: null, title: "Forest" },
+      { kind: "blocked", blocker: "TCK-0008", via: "TCK-0006", title: "Bridge" },
+    ],
+  },
   // TCK-0093: blocked-by edges exist, but every blocker is closed.
-  "TCK-0003": { open_questions: 0, total_blockers: 2, open_blockers: 0 },
+  "TCK-0003": {
+    open_questions: 1,
+    total_blockers: 2,
+    open_blockers: 0,
+    not_ready: [{ kind: "question", question: "q-bbbbbbb", text: "Reworded?", clarify: true }],
+  },
 };
-const NO_BADGES: BadgeCounts = { open_questions: 0, total_blockers: 0, open_blockers: 0 };
+const NO_BADGES: BadgeCounts & Readiness = { open_questions: 0, total_blockers: 0, open_blockers: 0, not_ready: [] };
 
 /** A served list row: the ticket plus its badge counts. */
-function withBadges(ticket: Ticket): Ticket & BadgeCounts {
+function withBadges(ticket: Ticket): Ticket & BadgeCounts & Readiness {
   return { ...ticket, ...(BADGES[ticket.id] ?? NO_BADGES) };
 }
 
@@ -232,14 +256,42 @@ describe("Board (jsdom)", () => {
     expect(target.querySelector('[data-id="TCK-0003"] [data-testid="blocked-indicator"]')).toBeNull();
   });
 
-  it("the blocked badge counts OPEN blockers only — all-closed blockers show none (TCK-0093)", async () => {
+  it("the blocked badge names every open blocker, inherited ones too; all-closed blockers show none (TCK-0093, TCK-p3gf)", async () => {
     const target = mountBoard();
     const blocked = await settled(() =>
       target.querySelector('[data-id="TCK-0002"] [data-testid="blocked-indicator"]'),
     );
-    expect(blocked?.getAttribute("title")).toBe("blocked by 1 open ticket");
+    expect(blocked?.getAttribute("title")).toBe("blocked by TCK-0007 · Forest; TCK-0008 · Bridge (via TCK-0006)");
     // TCK-0003 has two blocked-by edges, both satisfied: no badge.
     expect(target.querySelector('[data-id="TCK-0003"] [data-testid="blocked-indicator"]')).toBeNull();
+  });
+
+  it("a blocking question says whose answer the card waits for (TCK-p3gf)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const waiting = (id: string) => target.querySelector(`[data-id="${id}"] [data-testid="card-waiting"]`);
+    expect(waiting("TCK-0001")?.textContent?.trim()).toBe("waiting on you");
+    expect(waiting("TCK-0001")?.getAttribute("title")).toContain("q-aaaaaaa · Which way?");
+    expect(target.querySelector('[data-id="TCK-0001"] [data-testid="blocked-indicator"]')).toBeNull();
+    // Handed back for clarification: the agent's turn.
+    expect(waiting("TCK-0003")?.textContent?.trim()).toBe("waiting on agent");
+    expect(waiting("TCK-0002")).toBeNull();
+  });
+
+  it("Ready asks both groups and Clear takes it off again (TCK-p3gf)", async () => {
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    const toggle = target.querySelector('[data-testid="filter-ready"]') as HTMLButtonElement;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    toggle.click();
+    flushSync();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(location.search).toBe("?ready=1");
+    await until(() => expect(listCalls().filter((search) => search.includes("ready=1"))).toHaveLength(2));
+    expect(target.querySelector('[data-testid="filter-count"]')?.textContent?.trim()).toBe("1 filter");
+    (target.querySelector('[data-testid="filter-clear"]') as HTMLElement).click();
+    flushSync();
+    expect(location.search).toBe("");
   });
 
   it("badges ride the list rows: a board load is the two group fetches, zero per-card fetches (TCK-0097)", async () => {
@@ -1112,6 +1164,27 @@ describe("board UX pass (TCK-0098)", () => {
     expect(creates()).toEqual([{ title: "Lane-born", status: "backlog", theme: "web-ui" }]);
     // The new ticket matches the theme filter: the filter survives the create.
     expect(location.search).toBe("?theme=web-ui");
+  });
+
+  it("a new ticket keeps Ready on; one under a parent that is not shown takes only Ready off (TCK-p3gf)", async () => {
+    async function create(target: HTMLElement): Promise<void> {
+      press("c");
+      const title = (await settled(() => target.querySelector('[data-testid="composer-title"]'))) as HTMLInputElement;
+      title.value = "Fresh";
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+      title.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await until(() => expect(target.querySelector('[data-testid="ticket-composer"]')).toBeNull());
+    }
+    navigate("/TCK?ready=1");
+    const target = mountBoard();
+    await cardIn(target, "TCK-0001");
+    await create(target);
+    expect(location.search).toBe("?ready=1");
+    views.setShared("parent", "TCK-0099");
+    await until(() => expect(listCalls().at(-1)).toContain("parent=TCK-0099"));
+    await create(target);
+    expect(creates().at(-1)?.parent).toBe("TCK-0099");
+    expect(location.search).toBe("?parent=TCK-0099");
   });
 
   it("menu Move to top / bottom PATCH the rank verbs; closed cards offer neither", async () => {

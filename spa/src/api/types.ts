@@ -98,6 +98,8 @@ export interface HistoryRow {
   recorded: boolean;
   /** Absent without any. */
   status_notes?: StatusNote[];
+  /** TCK-p3gf: it can start now (SPEC §4.4 *Readiness*). */
+  ready?: boolean;
 }
 
 export interface HistoryData {
@@ -113,8 +115,23 @@ export interface BadgeCounts {
   open_questions: number;
   /** Every blocked-by edge. */
   total_blockers: number;
-  /** Blockers still Open (idea|backlog|todo|doing), tombstones excluded. */
+  /** Its own blockers still Open (idea|backlog|todo|doing), tombstones
+   * excluded. The card's badge reads `not_ready`, which also knows the
+   * inherited ones. */
   open_blockers: number;
+}
+
+/** TCK-p3gf: one reason a ticket cannot start (SPEC §4.4 *Readiness*).
+ * `via` names the ancestor an inherited blocker sits on. */
+export type NotReadyReason =
+  | { kind: "blocked"; blocker: string; via?: string | null; title?: string | null }
+  | { kind: "question"; question: string; text?: string | null; clarify?: boolean }
+  | { kind: "assigned"; assignee: string; expires_at?: string | null };
+
+/** Empty when ready, and for a closed or deleted ticket. Optional: a row
+ * merged from a bare PATCH Ticket lacks it. */
+export interface Readiness {
+  not_ready?: NotReadyReason[];
 }
 
 /** TCK-0116: the parent-ticket fields every `GET /api/tasks` row carries
@@ -130,7 +147,7 @@ export interface ParentCounts {
 }
 
 /** One `GET /api/tasks` row. */
-export type TicketRow = Ticket & BadgeCounts & ParentCounts;
+export type TicketRow = Ticket & BadgeCounts & ParentCounts & Readiness;
 
 /** `GET /api/tasks` data. */
 export interface TaskListData {
@@ -162,7 +179,7 @@ export interface FamilyRef {
 }
 
 /** `GET /api/tasks/{id}` data. */
-export interface TaskShowData {
+export interface TaskShowData extends Readiness {
   ticket: Ticket;
   links: LinkIds;
   open_comments: number;
@@ -532,6 +549,8 @@ export interface PlanFacets {
   parent: string | null;
   /** The legacy id the ticket was migrated from. */
   was: string | null;
+  /** TCK-p3gf: it can start now (SPEC §4.4 *Readiness*). */
+  ready?: boolean;
 }
 
 export interface PlanTicket extends PlanFacets {

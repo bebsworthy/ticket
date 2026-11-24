@@ -92,8 +92,8 @@ Invariants:
 - **Readiness** — can this ticket start now: no open blocker (its own or
   an ancestor's), no open `blocking` question, no assignee (an expired
   lease is none). One rule
-  (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `plan`
-  and `ready`; advisory, it never refuses a write (starting a blocked
+  (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `plan`,
+  `ready` and the web UI's Ready filter and marks; advisory, it never refuses a write (starting a blocked
   ticket warns: `open_blockers`). A todo ticket without
   a spec is ready and flagged (`Ticket::todo_without_spec`).
 - **Board order** — `card_rank`, a lexicographic key per open column
@@ -166,7 +166,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
 | `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `reader.rs` the read-only handle and the change probe of the cross-project routes |
-| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `inbox.rs` (`GET /api/questions`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
+| `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and plan's answers) · `inbox.rs` (`GET /api/questions`) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
 

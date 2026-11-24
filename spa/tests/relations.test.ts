@@ -172,6 +172,58 @@ describe("RelationsPanel", () => {
     expect(target.querySelector('[data-testid="cycle-warning"]')).toBeNull();
   });
 
+  it("the strip says what holds an open ticket back, inherited blockers too (TCK-p3gf)", async () => {
+    const { target } = mountInto(RelationsPanel, {
+      id: "TCK-0001",
+      links: LINKS,
+      code: "TCK",
+      status: "todo",
+      notReady: [
+        { kind: "blocked", blocker: "TCK-0004", via: null, title: "Registry hardening" },
+        { kind: "blocked", blocker: "TCK-0009", via: "TCK-0008", title: "Bridge" },
+        { kind: "question", question: "q-aaaaaaa", text: "Which way?", clarify: false },
+        { kind: "assigned", assignee: "agent:a" },
+      ],
+    });
+    const strip = target.querySelector('[data-testid="relations-readiness"]')!;
+    expect([...strip.children].map((part) => part.textContent?.trim())).toEqual([
+      "Blocked by",
+      "TCK-0004",
+      "TCK-0009 via TCK-0008",
+      "Waiting on you",
+    ]);
+    const chips = [...strip.querySelectorAll<HTMLElement>('[data-testid="readiness-blocker"]')];
+    expect(chips.map((chip) => chip.title)).toEqual([
+      "TCK-0004 · Registry hardening",
+      "TCK-0009 · Bridge (via TCK-0008)",
+    ]);
+    expect(strip.querySelector('[data-testid="readiness-waiting"]')?.getAttribute("title")).toBe("q-aaaaaaa · Which way?");
+    chips[1]!.click();
+    expect(location.pathname).toBe("/TCK/t/TCK-0009");
+  });
+
+  it("the strip says when nothing is in the way, and stays away otherwise (TCK-p3gf)", () => {
+    const strip = (props: Record<string, unknown>) => {
+      const { target, destroy } = mountInto(RelationsPanel, { id: "TCK-0001", links: LINKS, status: "todo", notReady: [], ...props });
+      const text = target.querySelector('[data-testid="relations-readiness"]')?.textContent?.trim() ?? null;
+      destroy();
+      return text;
+    };
+    const none = { blocks: [], blocked_by: [], related: [] };
+    const held = [{ kind: "assigned", assignee: "agent:a" }];
+    expect(strip({})).toBe("Ready to start");
+    expect(strip({ notReady: held })).toBe("Not blocked");
+    for (const props of [
+      { links: none },
+      { links: none, notReady: held },
+      { status: "done" },
+      { readonly: true },
+      { notReady: undefined },
+    ]) {
+      expect(strip(props), JSON.stringify(props)).toBeNull();
+    }
+  });
+
   it("satisfied blockers (done/canceled/tombstoned) dim + strike; an open one stays live (TCK-0093)", async () => {
     const { target } = mountInto(RelationsPanel, {
       id: "TCK-0001",
