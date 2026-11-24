@@ -596,7 +596,12 @@ pub enum TaskIdCommand {
     /// `"expect_revision": "<revision>"` (from `--json` output) to refuse
     /// the write when the ticket changed since you read it (exit 1,
     /// conflict); without it the last write wins.
-    Update,
+    Update {
+        /// Why the status changes: a note on the change (one line; needs
+        /// "status" in the patch)
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
+    },
     /// Open the description in $EDITOR (humans; needs a TTY — scripts use
     /// `desc set`)
     Edit,
@@ -612,6 +617,10 @@ pub enum TaskIdCommand {
         /// Place the ticket at the bottom of the column (open statuses only)
         #[arg(long)]
         bottom: bool,
+        /// Why: a note on the status change (one line); with the current
+        /// status, on the latest change
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
     },
     /// Soft-delete the ticket (hidden from list; `restore` recovers it)
     Delete {
@@ -630,7 +639,11 @@ pub enum TaskIdCommand {
     /// Only an unassigned ticket can be claimed — a ticket anyone holds,
     /// you included, exits 1 (conflict) naming the holder; a closed ticket
     /// exits 1.
-    Claim,
+    Claim {
+        /// Why: a note on the status change (one line)
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
+    },
     /// Release your claim (clears the assignee; the status is unchanged)
     ///
     /// An unassigned ticket is a no-op; a ticket someone else holds exits 1

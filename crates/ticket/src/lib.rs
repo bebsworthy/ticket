@@ -44,6 +44,7 @@ pub mod render;
 pub mod search;
 pub mod server;
 pub mod skill;
+pub mod status_notes;
 pub mod store;
 pub mod sync;
 pub mod task;

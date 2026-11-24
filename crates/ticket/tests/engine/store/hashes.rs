@@ -435,6 +435,7 @@ fn write_paths_persist_canonical_documents_and_recomputed_hashes() {
                 assignee: None,
                 expect_assignee: Default::default(),
                 expect_revision: Default::default(),
+                reason: None,
             },
         )
         .unwrap();

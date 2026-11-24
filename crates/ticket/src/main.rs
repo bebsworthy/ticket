@@ -224,18 +224,30 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
             match &target.command {
                 // Bare `ticket task <ID>` shows the ticket (SPEC §6).
                 None => ticket::task::cmd_show(&target.id, ctx),
-                Some(TaskIdCommand::Update) => ticket::task::cmd_update(&target.id, ctx),
+                Some(TaskIdCommand::Update { reason }) => {
+                    ticket::task::cmd_update(&target.id, reason.as_deref(), ctx)
+                }
                 Some(TaskIdCommand::Edit) => ticket::task::cmd_edit(&target.id, ctx),
                 Some(TaskIdCommand::Move {
                     status,
                     top,
                     bottom,
-                }) => ticket::task::cmd_move(&target.id, status, *top, *bottom, ctx),
+                    reason,
+                }) => ticket::task::cmd_move(
+                    &target.id,
+                    status,
+                    *top,
+                    *bottom,
+                    reason.as_deref(),
+                    ctx,
+                ),
                 Some(TaskIdCommand::Delete { purge, yes_purge }) => {
                     ticket::task::cmd_delete(&target.id, *purge, *yes_purge, ctx)
                 }
                 Some(TaskIdCommand::Restore) => ticket::task::cmd_restore(&target.id, ctx),
-                Some(TaskIdCommand::Claim) => ticket::task::cmd_claim(&target.id, ctx),
+                Some(TaskIdCommand::Claim { reason }) => {
+                    ticket::task::cmd_claim(&target.id, reason.as_deref(), ctx)
+                }
                 Some(TaskIdCommand::Unclaim) => ticket::task::cmd_unclaim(&target.id, ctx),
                 // Link commands (TCK-0007, SPEC §4.4).
                 Some(TaskIdCommand::Link { command }) => match command {

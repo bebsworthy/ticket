@@ -77,7 +77,8 @@ fn entering(id: &str) -> String {
     format!(
         "warning: {id} is in todo without a spec — todo means ready to implement.\n  \
          Write it now:   ticket task {id} spec set <<'EOF' … EOF\n  \
-         Or park it:     ticket task {id} move backlog\n"
+         Or park it:     ticket task {id} move backlog\n  \
+         Or say why:     ticket task {id} move todo --reason \"…\"\n"
     )
 }
 
@@ -97,6 +98,18 @@ fn a_new_ticket_starts_in_backlog_quietly() {
     let data = s.json(&["task", "new", "Plain"], "");
     assert_eq!(data["ticket"]["status"], "backlog");
     assert!(data.get("warnings").is_none(), "{data}");
+}
+
+/// TCK-s19b: with a reason the warning stays, without its last line.
+#[test]
+fn an_entry_with_a_reason_is_not_asked_for_one() {
+    let s = Setup::new();
+    let id = s.ticket("backlog");
+    let (out, err) = s.run(&["task", &id, "move", "todo", "--reason", "tiny"], "");
+    let want = entering(&id);
+    let (want, _) = want.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(err, format!("{want}\n"));
+    assert!(out.contains("\nreason: tiny"), "{out}");
 }
 
 #[test]

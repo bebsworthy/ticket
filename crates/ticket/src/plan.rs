@@ -1200,7 +1200,7 @@ fn next_stream_pick(
     let advice = crate::task::picked_advice(&id, current.no_spec);
     let state = found.state.as_str();
     if let (true, Some(actor)) = (claim, actor.as_deref()) {
-        let claimed = crate::task::claim_as(resolved, &id, actor, true)?;
+        let claimed = crate::task::claim_as(resolved, &id, actor, None, true)?;
         let out = view_of_ticket(resolved, &id, brief)?;
         let data = json!({
             "id": id,

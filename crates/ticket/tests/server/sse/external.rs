@@ -73,6 +73,28 @@ fn cli_subprocess_writes_surface() {
     assert_eq!(frame.data_json()["id"], json!(r("TCK-0002")));
 }
 
+/// TCK-s19b: a reason alone moves no revision and no child row, so it has no
+/// event of its own: the watcher's gap frame has the pages refetch.
+#[test]
+fn an_external_reason_note_reaches_open_pages() {
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    cli(
+        &server,
+        &["task", "new", "Noted", "--status", "doing"],
+        None,
+    );
+    let _ = server.sentinel();
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(EXPECT); // hello
+    let id = r("TCK-0001");
+    cli(
+        &server,
+        &["task", &id, "move", "doing", "--reason", "why"],
+        None,
+    );
+    client.next_named("gap", EXPECT).expect("a gap frame");
+}
+
 /// The agent-in-terminal Q&A flow (Run 2 finding 1): CLI-subprocess
 /// comment/question MUTATIONS — `comment edit|close|reopen|remove`,
 /// `question answer|approve|resolve|reopen` — each surface as ONE per-ticket

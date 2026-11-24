@@ -106,9 +106,12 @@
     todoWithoutSpec,
   } from "../lib/advice.ts";
   import { fixFor, hintsOf, hintTexts, type FixAction } from "../lib/parents.ts";
+  import { reasonTarget, type ReasonTarget } from "../lib/reason.ts";
+  import { notesOn } from "../lib/statusNotes.ts";
   import { newTicketIn, originOf, views } from "../lib/ticketViews.svelte.ts";
   import { consumeRestore, detailCommands } from "../lib/detailCommands.svelte.ts";
   import ActorLabel from "../components/ActorLabel.svelte";
+  import ToastReason from "../components/ToastReason.svelte";
   import AnswerText from "../components/AnswerText.svelte";
   import CommentableDoc from "../components/CommentableDoc.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
@@ -369,16 +372,31 @@
 
   // TCK-0116: a toast may carry actions (the parent-hint fix).
   type ToastAction = { label: string; run: () => void; testid?: string };
-  let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
+  // TCK-s19b: `reason` is the change its Add reason is about; `held` while
+  // that form is open.
+  interface Toast {
+    id: number;
+    text: string;
+    actions: ToastAction[];
+    reason?: ReasonTarget;
+    held?: boolean;
+  }
+  let toasts = $state<Toast[]>([]);
   let toastSeq = 0;
 
   /** Show a toast for `ms`; the result takes it down early. */
-  function toast(text: string, actions: ToastAction[] = [], ms = actions.length > 0 ? 9000 : 6000): () => void {
-    const entry = { id: ++toastSeq, text, actions };
-    toasts = [...toasts, entry];
-    const dismiss = (): void => dismissToast(entry.id);
-    setTimeout(dismiss, ms);
-    return dismiss;
+  function toast(
+    text: string,
+    actions: ToastAction[] = [],
+    ms = actions.length > 0 ? 9000 : 6000,
+    reason?: ReasonTarget,
+  ): () => void {
+    const id = ++toastSeq;
+    toasts = [...toasts, { id, text, actions, reason }];
+    setTimeout(() => {
+      toasts = toasts.filter((row) => row.id !== id || row.held);
+    }, ms);
+    return () => dismissToast(id);
   }
 
   function dismissToast(id: number): void {
@@ -425,7 +443,7 @@
       ...(started.length > 0 ? [blockedLine(started)] : []),
       ...hintTexts(data),
     ];
-    toast(lines.join("\n"), actions);
+    toast(lines.join("\n"), actions, undefined, reasonTarget(data));
     return true;
   }
 
@@ -1483,6 +1501,13 @@
               </button>
             {/if}
           </p>
+          {#each notesOn(show.data.status_notes, ticket.status, ticket.status_changed_at) as note (note.at + note.text)}
+            <!-- TCK-s19b: why it is in this status. -->
+            <p class="status-reason" data-testid="status-reason">
+              Reason: {note.text}
+              {#if note.by}<span class="by">· <ActorLabel actor={note.by} /></span>{/if}
+            </p>
+          {/each}
         </header>
 
         {#if fromQuestionShown}
@@ -2200,7 +2225,7 @@
   <div class="toasts" aria-live="polite">
     {#each toasts as entry (entry.id)}
       <!-- One line on purpose: no template whitespace in the toast's text. -->
-      <p class="toast" data-testid="editor-toast"><span class="toast-text">{entry.text}</span>{#each entry.actions as action (action.label)}<button type="button" data-testid={action.testid} onclick={() => { dismissToast(entry.id); action.run(); }}>{action.label}</button>{/each}</p>
+      <div class="toast" data-testid="editor-toast"><span class="toast-text">{entry.text}</span>{#each entry.actions as action (action.label)}<button type="button" data-testid={action.testid} onclick={() => { dismissToast(entry.id); action.run(); }}>{action.label}</button>{/each}{#if entry.reason}<ToastReason target={entry.reason} onopen={() => (entry.held = true)} onclose={() => dismissToast(entry.id)} onsaved={(text) => { dismissToast(entry.id); toast(text); }} />{/if}</div>
     {/each}
   </div>
   {#if !embedded}
@@ -2590,6 +2615,12 @@
     color: var(--tk-text);
     font-weight: 500;
     padding: 2px var(--tk-space-2) 2px 20px;
+  }
+  .status-reason {
+    color: var(--tk-text-muted);
+    font-size: var(--tk-font-size-sm);
+    margin: var(--tk-space-1) 0 0;
+    overflow-wrap: anywhere;
   }
   .external {
     align-items: center;

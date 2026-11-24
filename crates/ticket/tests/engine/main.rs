@@ -11,8 +11,8 @@
 //! - `sync::` — `core`, `resolve`, `discussion`, `shared_state`,
 //!   `history_log`, `seed_history`;
 //! - `project::` — `core`, `worktree`;
-//! - top level: `parents`, `search`, `assets`, `reanchor`, `skill`, and
-//!   `fuzz` (the stable twin of the cargo-fuzz targets).
+//! - top level: `parents`, `search`, `assets`, `reanchor`, `skill`,
+//!   `status_notes`, and `fuzz` (the stable twin of the cargo-fuzz targets).
 //!
 //! Filter by area: `cargo test --test engine sync::core::`.
 
@@ -28,5 +28,6 @@ mod project;
 mod reanchor;
 mod search;
 mod skill;
+mod status_notes;
 mod store;
 mod sync;

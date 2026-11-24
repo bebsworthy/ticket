@@ -89,6 +89,8 @@ complete):
   parent tickets group a feature's implementation tickets.
 - **Board order is priority:** `ticket order todo set` (ids on stdin),
   `move <status> --top|--bottom`.
+- **Reasons:** `--reason "…"` on `move`, `update` and `claim` notes why a
+  status changed.
 - **Coordination:** `task <ID> claim|unclaim`, `TICKET_ACTOR` (else
   `git config user.name`) records who did what, and an agent's writes read
   `agent:<name> for <you>`; `update` takes an

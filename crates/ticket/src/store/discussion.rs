@@ -195,6 +195,11 @@ pub(super) fn ticket_events_tx(conn: &Connection, ticket: &str) -> Result<Vec<Ev
     let lines = stmt
         .query_map(params![ticket], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    parse_lines(ticket, &lines)
+}
+
+/// Stored event lines, parsed back in their order.
+pub(super) fn parse_lines(ticket: &str, lines: &[String]) -> Result<Vec<Event>, TicketError> {
     lines
         .iter()
         .map(|line| {

@@ -559,15 +559,16 @@ fn cli_and_api_produce_identical_worlds() {
         cli_expect(
             &cli.world,
             &cli.root,
-            ["task", "TCK-0002", "move", status],
+            ["task", "TCK-0002", "move", status, "--reason", "because"],
             None,
             0,
         );
+        // TCK-s19b: `--reason` ↔ the patch key.
         expect_ok(
             port,
             "PATCH",
             "/api/projects/TCK/tasks/TCK-0002",
-            Some(&format!(r#"{{"status":"{status}"}}"#)),
+            Some(&format!(r#"{{"status":"{status}","reason":"because"}}"#)),
         );
     }
 
@@ -1278,6 +1279,26 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             "/api/projects/TCK/themes/nope",
             Some(r#"{"name":"X"}"#),
             404,
+        ),
+        case(
+            "a reason without a status",
+            &["task", "TCK-0001", "update", "--json"],
+            Some(r#"{"reason":"because"}"#),
+            "PATCH",
+            "/api/projects/TCK/tasks/TCK-0001",
+            Some(r#"{"reason":"because"}"#),
+            422,
+        ),
+        case(
+            "a reason of two lines",
+            &[
+                "task", "TCK-0001", "move", "done", "--reason", "a\nb", "--json",
+            ],
+            None,
+            "PATCH",
+            "/api/projects/TCK/tasks/TCK-0001",
+            Some(r#"{"status":"done","reason":"a\nb"}"#),
+            422,
         ),
         case(
             "stale expect_revision",

@@ -151,15 +151,19 @@ pub struct TicketPatch {
     /// must hold (`Some(None)` = unassigned). The final UPDATE carries it
     /// as `AND assignee IS ?`, and its rows-affected count is the verdict.
     pub expect_assignee: Option<Option<String>>,
+    /// TCK-s19b (not a field): the reason of the status change, appended as
+    /// a note on the entry the write ends on. Needs `status`.
+    pub reason: Option<String>,
 }
 
 impl TicketPatch {
     /// True when no key of the whitelist is present (the preconditions
-    /// `expect_revision`/`expect_assignee` are not keys).
+    /// `expect_revision`/`expect_assignee` and the `reason` are not keys).
     pub fn is_empty(&self) -> bool {
         TicketPatch {
             expect_revision: None,
             expect_assignee: None,
+            reason: None,
             ..self.clone()
         } == TicketPatch::default()
     }
@@ -530,7 +534,7 @@ impl Store {
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let mut rekeyed = Vec::new();
-        let result = update_ticket_tx(conn, id, patch, None, None, actor.as_deref(), &mut rekeyed);
+        let result = reasoned_update_tx(conn, id, patch, actor.as_deref(), &mut rekeyed);
         self.finish_tx(result).map(|(old, new)| (old, new, rekeyed))
     }
 
@@ -540,13 +544,15 @@ impl Store {
     /// included — is a Conflict naming the holder (details
     /// `{assignee}`); a Closed or soft-deleted ticket is Invalid. The
     /// status entry the move appends records `actor`. Third value: the
-    /// re-keyed neighbours ([`Store::update_ticket_rekeyed`]).
+    /// re-keyed neighbours ([`Store::update_ticket_rekeyed`]). `reason` is
+    /// the move's note (TCK-s19b).
     pub fn claim_ticket(
         &self,
         id: &str,
         actor: &str,
+        reason: Option<&str>,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
-        self.claim(id, actor, false)
+        self.claim(id, actor, reason, false)
     }
 
     /// [`Store::claim_ticket`] for `next --claim` (TCK-sc5p): a ticket that
@@ -557,13 +563,14 @@ impl Store {
         id: &str,
         actor: &str,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
-        self.claim(id, actor, true)
+        self.claim(id, actor, None, true)
     }
 
     fn claim(
         &self,
         id: &str,
         actor: &str,
+        reason: Option<&str>,
         must_be_ready: bool,
     ) -> Result<(Ticket, Ticket, Vec<String>), TicketError> {
         crate::actor::validate("actor", actor)?;
@@ -571,8 +578,10 @@ impl Store {
             status: Some(TicketStatus::Doing),
             assignee: Some(Some(actor.to_string())),
             expect_assignee: Some(None),
+            reason: reason.map(str::to_string),
             ..TicketPatch::default()
         };
+        validate_patch(&self.conn, &patch)?;
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
         let mut rekeyed = Vec::new();
@@ -605,7 +614,7 @@ impl Store {
                     ));
                 }
             }
-            update_ticket_tx(conn, id, &patch, None, None, Some(actor), &mut rekeyed)
+            reasoned_update_tx(conn, id, &patch, Some(actor), &mut rekeyed)
         })();
         self.finish_tx(result).map(|(old, new)| (old, new, rekeyed))
     }
@@ -1608,6 +1617,22 @@ fn adopt_ticket_tx(conn: &Connection, input: AdoptTicket) -> Result<Ticket, Tick
     require_ticket(conn, &draft.id)
 }
 
+/// [`update_ticket_tx`] plus the patch's reason note (TCK-s19b).
+fn reasoned_update_tx(
+    conn: &Connection,
+    id: &str,
+    patch: &TicketPatch,
+    actor: Option<&str>,
+    rekeyed: &mut Vec<String>,
+) -> Result<(Ticket, Ticket), TicketError> {
+    let (old, new) = update_ticket_tx(conn, id, patch, None, None, actor, rekeyed)?;
+    let Some(reason) = &patch.reason else {
+        return Ok((old, new));
+    };
+    let new = super::status_notes::append_tx(conn, &old, new, reason, actor)?;
+    Ok((old, new))
+}
+
 /// The patch application, inside the caller's `BEGIN IMMEDIATE`.
 fn update_ticket_tx(
     conn: &Connection,
@@ -1956,7 +1981,22 @@ fn validate_patch(conn: &Connection, patch: &TicketPatch) -> Result<(), TicketEr
     if let Some(Some(assignee)) = &patch.assignee {
         crate::actor::validate("assignee", assignee)?;
     }
+    if let Some(reason) = &patch.reason {
+        if patch.status.is_none() {
+            return Err(reason_without_status());
+        }
+        crate::status_notes::reason(reason)?;
+    }
     Ok(())
+}
+
+/// TCK-s19b: a reason is about a status.
+pub fn reason_without_status() -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        "a reason needs a status — it is a note on a status change (the current status puts it \
+         on the current one)",
+    )
 }
 
 /// TCK-0137's stale-write Conflict: the stored revision is not the one

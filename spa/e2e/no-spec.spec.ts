@@ -59,7 +59,7 @@ test.describe("todo without a spec (spawned server, hermetic project)", () => {
     await dragTo(page, card(page, r("NSP-0003")), column(page, "todo"));
     const said = toast(page, LINE);
     await expect(said).toBeVisible();
-    await expect(said.getByRole("button")).toHaveText(["Write spec", "Move to backlog"]);
+    await expect(said.getByRole("button")).toHaveText(["Write spec", "Move to backlog", "Add reason"]);
     await expect(badge(page, "NSP-0003")).toBeVisible();
     await shot(page, "board-light");
     await page.emulateMedia({ colorScheme: "dark" });
@@ -74,7 +74,7 @@ test.describe("todo without a spec (spawned server, hermetic project)", () => {
     await page.goto(`${p.base}/NSP`);
     await dragTo(page, card(page, r("NSP-0004")), column(page, "todo"));
     const said = toast(page, LINE);
-    await expect(said.getByRole("button")).toHaveText(["Undo", "Write spec", "Move to backlog"]);
+    await expect(said.getByRole("button")).toHaveText(["Undo", "Write spec", "Move to backlog", "Add reason"]);
     await said.getByTestId("toast-write-spec").click();
     await expect(page).toHaveURL(new RegExp(`/t/${r("NSP-0004")}`));
     await expect(page.getByTestId("editor-source")).toBeVisible();
@@ -90,7 +90,7 @@ test.describe("todo without a spec (spawned server, hermetic project)", () => {
     await page.goto(r(`${p.base}/NSP/t/NSP-0005`));
     await page.getByTestId("header-status").selectOption("todo");
     const said = toast(page, LINE);
-    await expect(said.getByRole("button")).toHaveText(["Write spec", "Move to backlog"]);
+    await expect(said.getByRole("button")).toHaveText(["Write spec", "Move to backlog", "Add reason"]);
     await shot(page, "detail-light");
     await said.getByTestId("toast-write-spec").click();
     await expect(page.getByTestId("editor-source")).toBeFocused();

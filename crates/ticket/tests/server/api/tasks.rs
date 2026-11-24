@@ -979,3 +979,36 @@ fn starting_with_an_open_blocker_warns_with_http_200() {
     let moved = ok(port, "PATCH", &path, Some(r#"{"status":"backlog"}"#));
     assert!(moved.get("warnings").is_none(), "{moved}");
 }
+
+/// TCK-s19b: a PATCH and a claim take a `reason`; the next PATCH of the same
+/// status adds one, guarded by the revision the page last read.
+#[test]
+fn a_patch_and_a_claim_take_a_reason() {
+    let server = common::api::api_server_with_env("TCK", &[("TICKET_ACTOR", "ada")]);
+    let port = server.port;
+    let id = create(port, "Probe")["id"].as_str().unwrap().to_string();
+    let path = format!("/api/projects/TCK/tasks/{id}");
+    let moved = ok(
+        port,
+        "PATCH",
+        &path,
+        Some(r#"{"status":"todo","reason":"small"}"#),
+    );
+    assert_eq!(moved["status_notes"][0]["text"], "small", "{moved}");
+    let revision = moved["ticket"]["revision"].clone();
+    let body = json!({ "status": "todo", "reason": "and clear", "expect_revision": revision });
+    let noted = ok(port, "PATCH", &path, Some(&body.to_string()));
+    assert_eq!(noted["ticket"]["revision"], revision);
+    assert_eq!(noted["status_notes"][1]["text"], "and clear");
+    assert!(noted.get("warnings").is_none(), "{noted}");
+    let claim = format!("{path}/claim");
+    let refused = request(port, "POST", &claim, &[], Some(r#"{"why":"x"}"#));
+    assert_eq!(refused.status, 422, "{}", refused.body_str());
+    let claimed = ok(port, "POST", &claim, Some(r#"{"reason":"mine"}"#));
+    assert_eq!(claimed["status_notes"][2]["status"], "doing");
+    assert_eq!(claimed["status_notes"][2]["text"], "mine");
+    let show = ok(port, "GET", &path, None);
+    assert_eq!(show["status_notes"], claimed["status_notes"]);
+    let history = ok(port, "GET", "/api/projects/TCK/history", None);
+    assert_eq!(history["rows"][0]["status_notes"], claimed["status_notes"]);
+}

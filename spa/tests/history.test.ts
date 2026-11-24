@@ -65,9 +65,27 @@ describe("buildTimeline: the rendering rules", () => {
       ["todo", false],
       ["doing", false],
     ]);
-    expect(t.close).toEqual({ status: "done", at: NOW - 2 * DAY_MS });
+    expect(t.close).toEqual({ status: "done", at: NOW - 2 * DAY_MS, notes: [] });
     expect(t.workStart).toBe(NOW - 10 * DAY_MS);
     expect(t.cycleMs).toBe(8 * DAY_MS);
+  });
+
+  it("a reason is on the entry it names: a bar or the close marker", () => {
+    const note = (status: string, ago: number, text: string) => ({ status, since: day(ago), text, at: day(0) });
+    const t = buildTimeline(
+      row("TCK-0001", [["todo", 10], ["doing", 6], ["todo", 4], ["doing", 3], ["done", 2]], {
+        status_notes: [
+          note("doing", 6, "hotfix"),
+          note("doing", 6, "approved"),
+          note("done", 2, "shipped"),
+          note("done", 1, "folded away elsewhere"),
+        ],
+      }),
+      NOW,
+    );
+    const texts = (notes: { text: string }[]) => notes.map((n) => n.text);
+    expect(t.segments.map((s) => texts(s.notes))).toEqual([[], ["hotfix", "approved"], [], []]);
+    expect(texts(t.close!.notes)).toEqual(["shipped"]);
   });
 
   it("a reopened done keeps a bar; the reopen is counted and the open tail runs to now", () => {

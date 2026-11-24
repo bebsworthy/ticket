@@ -46,6 +46,7 @@
 
 use crate::comments::{is_drifted, ReanchorReport};
 use crate::model::{Asset, Comment, Ticket, TicketStatus};
+use crate::status_notes::{self, StatusNote};
 use crate::store::{
     ContentTarget, LinkEntries, ListedTicket, ProjectQuestion, QuestionView, TicketCounts,
 };
@@ -249,7 +250,12 @@ use crate::store::{
 /// MD_FMT_VERSION moves to `24` with the re-pinned golden.
 /// TCK-218a **adds `task new --key`** (help-tree.txt). No render changes;
 /// MD_FMT_VERSION moves to `25` with the re-pinned golden.
-pub const MD_FMT_VERSION: u32 = 25;
+/// TCK-s19b **adds `--reason`** to `move`, `update` and `claim`
+/// (help-tree.txt) and a `reason: <text> · <actor>` meta line per note on
+/// the ticket's current status. A ticket without one renders the exact
+/// earlier bytes; MD_FMT_VERSION moves to `26` with the re-pinned golden and
+/// the new show-reason.md.
+pub const MD_FMT_VERSION: u32 = 26;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -302,13 +308,15 @@ pub const LIST_DEFAULT_LIMIT: usize = 50;
 /// pre-TCK-0013 contract). `comments` holds the ticket's visible
 /// (non-deleted) comments, id-ascending; drift is computed here at read
 /// time against the ticket's current hashes. `assets` holds the live
-/// assets, id-ascending.
+/// assets, id-ascending. `notes` holds the ticket's status notes; the ones
+/// on the current entry render under the meta line (TCK-s19b).
 pub fn ticket_show(
     ticket: &Ticket,
     links: &LinkEntries,
     counts: &TicketCounts,
     comments: &[Comment],
     assets: &[Asset],
+    notes: &[StatusNote],
 ) -> String {
     let release = ticket
         .release
@@ -327,6 +335,13 @@ pub fn ticket_show(
     // TCK-0137: who holds it.
     if let Some(assignee) = &ticket.assignee {
         meta.push_str(&format!(" · assignee: {assignee}"));
+    }
+    // TCK-s19b: why it is in its status, one line per note.
+    for note in status_notes::current(ticket, notes) {
+        meta.push_str(&format!("\nreason: {}", note.text));
+        if let Some(by) = &note.by {
+            meta.push_str(&format!(" · {by}"));
+        }
     }
     // Relations: `blocks` + `blocked-by` share one `·`-joined line,
     // `related` sits on its own; each part (and the whole block) is omitted

@@ -274,5 +274,5 @@ fn claim_ready_judges_readiness_in_the_claims_transaction() {
     // Naming a ticket is deliberate: a plain claim does not judge it.
     let other = create(&store, "Blocked");
     blocked_by(&store, &other, &blocker);
-    store.claim_ticket(&other, "bob").unwrap();
+    store.claim_ticket(&other, "bob", None).unwrap();
 }

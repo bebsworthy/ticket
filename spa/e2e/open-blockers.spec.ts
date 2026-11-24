@@ -50,7 +50,7 @@ test.describe("starting a blocked ticket (spawned server, hermetic project)", ()
     await dragTo(page, card(page, r("OBL-0002")), column(page, "doing"));
     const said = toast(page, "Blocked by OBL-0001.");
     await expect(said).toBeVisible();
-    await expect(said.getByRole("button")).toHaveText(["Undo", "Open blocker"]);
+    await expect(said.getByRole("button")).toHaveText(["Undo", "Open blocker", "Add reason"]);
     await shot(page, "board-light");
     await page.emulateMedia({ colorScheme: "dark" });
     await shot(page, "board-dark");
@@ -70,7 +70,7 @@ test.describe("starting a blocked ticket (spawned server, hermetic project)", ()
     };
     await pick("OBL-0002", "OBL-0006");
     const one = toast(page, "OBL-0002 is blocked by OBL-0001.");
-    await expect(one.getByRole("button")).toHaveText(["Undo", "Open blocker"]);
+    await expect(one.getByRole("button")).toHaveText(["Undo", "Open blocker", "Add reason"]);
     back("OBL-0002", "OBL-0006");
     await expect(column(page, "doing").getByTestId("ticket-card")).toHaveCount(0);
     await page.reload();
@@ -85,8 +85,8 @@ test.describe("starting a blocked ticket (spawned server, hermetic project)", ()
     await page.goto(r(`${p.base}/OBL/t/OBL-0004`));
     await page.getByTestId("header-status").selectOption("doing");
     const said = toast(page, "Blocked by OBL-0001 (via OBL-0003).");
-    // The parent rule speaks on the same move; its action comes last.
-    await expect(said.getByRole("button")).toHaveText(["Open blocker", r("Move OBL-0003 to doing")]);
+    // The parent rule speaks on the same move; its action follows.
+    await expect(said.getByRole("button")).toHaveText(["Open blocker", r("Move OBL-0003 to doing"), "Add reason"]);
     await shot(page, "detail-light");
     await said.getByTestId("toast-open-blocker").click();
     await expect(page).toHaveURL(new RegExp(`/t/${r("OBL-0001")}`));

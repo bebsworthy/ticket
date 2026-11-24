@@ -24,6 +24,7 @@
   //   recent throughput — solid to p50, faded to p85.
   import { untrack } from "svelte";
   import PeekDrawer from "../components/PeekDrawer.svelte";
+  import { actorText } from "../lib/actor.ts";
   import { createPeek } from "../lib/peek.svelte.ts";
   import type { ProjectFeed } from "../events/feed.svelte.ts";
   import { historyList } from "../api/history.ts";
@@ -52,7 +53,7 @@
     type Segment,
     type Timeline,
   } from "../lib/history.ts";
-  import type { HistoryData } from "../api/types.ts";
+  import type { HistoryData, StatusNote } from "../api/types.ts";
 
   let { code, feed: projectFeed }: { code: string; feed: ProjectFeed } = $props();
   const projectCode = untrack(() => code);
@@ -206,7 +207,14 @@
     } · ${formatDuration(segment.end - segment.start)}`;
     return segment.status === null
       ? `Status unknown (before its history was recorded) · ${span}`
-      : `${statusLabel(segment.status)} · ${span}`;
+      : `${statusLabel(segment.status)} · ${span}${reasonLines(segment.notes)}`;
+  }
+
+  /** The reasons given for a status (TCK-s19b), one per tooltip line. */
+  function reasonLines(notes: StatusNote[]): string {
+    return notes
+      .map((note) => `\nReason: ${note.text}${note.by ? ` · ${actorText(note.by)}` : ""}`)
+      .join("");
   }
 
   function rowTitle(timeline: Timeline): string {
@@ -381,7 +389,7 @@
                   data-status={timeline.close.status}
                   style:left={`${x(timeline.close.at)}px`}
                   style:background={statusColor(timeline.close.status)}
-                  title={`${statusLabel(timeline.close.status)} · ${absoluteStamp(new Date(timeline.close.at).toISOString())}`}
+                  title={`${statusLabel(timeline.close.status)} · ${absoluteStamp(new Date(timeline.close.at).toISOString())}${reasonLines(timeline.close.notes)}`}
                 ></span>
               {/if}
             </div>

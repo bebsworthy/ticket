@@ -306,6 +306,20 @@ enum Phrase {
     Restored,
 }
 
+/// End each warning about the ticket's own status change with the command
+/// that gives a reason for it (TCK-s19b); the `note:` kinds are suggestions
+/// about the parent, not something to go past.
+pub(crate) fn offer_reason(hints: &mut [ParentHint], command: &str) {
+    for hint in hints {
+        let label = match hint.kind {
+            HintKind::OpenChildren => format!("{:<40}", "Or say why:"),
+            HintKind::Reopen => "Or say why: ".to_string(),
+            HintKind::Close | HintKind::Match => continue,
+        };
+        hint.message.push_str(&format!("\n  {label}{command}"));
+    }
+}
+
 /// Fold fired hints into an output: the texts on the advisory channel,
 /// `parent_hint` = the first, `parent_hints` = all (SPEC §7).
 pub(crate) fn attach(

@@ -12,12 +12,18 @@
 //! gives the same state. Local verbs keep their strict CLI errors; only the
 //! fold is lenient (the concurrent-reversal and stale-resolve rules below).
 //!
-//! **Versions** (TCK-97av, SPEC §5.2.1): this build writes every new line
-//! as [`LOG_VERSION`] 2 and reads v1 and v2 (one key set, one op set). Each
+//! **Versions** (TCK-97av, TCK-s19b, SPEC §5.2.1): this build reads
+//! `1..=`[`LOG_VERSION`] and writes each new line at the lowest version that
+//! can hold its op ([`LogOp::min_version`]): 3 for `status.note`, else
+//! [`BASE_LOG_VERSION`] 2 (v1 and v2 share one key set and one op set). Each
 //! event keeps the `v` it was written with — `v` is part of the eid
-//! preimage, so a v1 line re-renders byte-identical with its original eid.
-//! The backfill keeps writing v1 ([`BACKFILL_LOG_VERSION`]) so a re-run on
-//! any clone reproduces the same lines.
+//! preimage, so an older line re-renders byte-identical with its original
+//! eid. The backfill keeps writing v1 ([`BACKFILL_LOG_VERSION`]) so a re-run
+//! on any clone reproduces the same lines.
+//!
+//! **Status notes** (TCK-s19b) ride the log but belong to the ticket's
+//! status history, not to a comment or question: the fold skips them, and
+//! [`crate::status_notes`] joins them to their entries on read.
 
 use std::collections::HashMap;
 
@@ -25,9 +31,17 @@ use serde_json::{Map, Value};
 
 pub use crate::eventlog::next_stamp;
 use crate::eventlog::{self, collision, json_string, LogOp};
+use crate::status_notes;
 
-/// The event-format version this build writes; it reads `1..=LOG_VERSION`.
-pub const LOG_VERSION: u64 = 2;
+/// The highest event-format version this build knows; it reads
+/// `1..=LOG_VERSION`.
+pub const LOG_VERSION: u64 = 3;
+
+/// The version every op is written at that needs no newer one.
+pub const BASE_LOG_VERSION: u64 = 2;
+
+/// The version that brought `status.note` (TCK-s19b).
+const STATUS_NOTE_VERSION: u64 = 3;
 
 /// The version the backfill stamps (TCK-97av): its lines must reproduce
 /// what every earlier release synthesized, eids included.
@@ -106,6 +120,11 @@ pub enum Op {
     },
     /// TCK-6cbv: clear the free answer. A decision.
     QuestionUnanswer,
+    /// TCK-s19b: the reason of one status change. The event's `id` names
+    /// the status entry (`<status>@<time>`).
+    StatusNote {
+        text: String,
+    },
 }
 
 /// One option of a question (TCK-97av): the title (`text`, the frozen
@@ -200,10 +219,11 @@ impl Op {
             Op::QuestionUnclarify => "question.unclarify",
             Op::QuestionUnapprove { .. } => "question.unapprove",
             Op::QuestionUnanswer => "question.unanswer",
+            Op::StatusNote { .. } => "status.note",
         }
     }
 
-    /// `true` for the comment ops (ids `c-…`), `false` for questions.
+    /// `true` for the comment ops (ids `c-…`).
     pub fn is_comment(&self) -> bool {
         self.name().starts_with("comment.")
     }
@@ -212,6 +232,13 @@ impl Op {
 impl LogOp for Op {
     const FILE: &'static str = DISCUSSION_LOG;
     const VERSION: u64 = LOG_VERSION;
+
+    fn min_version(&self) -> u64 {
+        match self {
+            Op::StatusNote { .. } => STATUS_NOTE_VERSION,
+            _ => BASE_LOG_VERSION,
+        }
+    }
 
     fn name(&self) -> &'static str {
         Op::name(self)
@@ -246,7 +273,7 @@ impl LogOp for Op {
                     push("was", json_string(was));
                 }
             }
-            Op::CommentEdit { text } | Op::QuestionAnswer { text } => {
+            Op::CommentEdit { text } | Op::QuestionAnswer { text } | Op::StatusNote { text } => {
                 push("text", json_string(text))
             }
             Op::QuestionAdd { body, was } => {
@@ -292,6 +319,7 @@ impl LogOp for Op {
     }
 
     fn parse(
+        version: u64,
         name: &str,
         map: &Map<String, Value>,
     ) -> Result<(Op, &'static [&'static str]), String> {
@@ -412,12 +440,34 @@ impl LogOp for Op {
                 }
             }
             "question.unanswer" => Op::QuestionUnanswer,
+            "status.note" => {
+                if version < STATUS_NOTE_VERSION {
+                    return Err(format!(
+                        "op status.note needs event format v{STATUS_NOTE_VERSION} (the line is \
+                         v{version})"
+                    ));
+                }
+                allowed = &["text"];
+                let text = eventlog::string_field(map, "text")?;
+                if !status_notes::is_note_text(&text) {
+                    return Err("\"text\" is not one line of text".to_string());
+                }
+                Op::StatusNote { text }
+            }
             other => return Err(eventlog::unknown_op(other)),
         };
         Ok((op, allowed))
     }
 
     fn check_id(&self, id: &str) -> Result<(), String> {
+        if matches!(self, Op::StatusNote { .. }) {
+            return match status_notes::parse_target(id) {
+                Some(_) => Ok(()),
+                None => Err(format!(
+                    "\"id\" {id:?} is not a status entry (doing@2026-08-24T18:00:00Z)"
+                )),
+            };
+        }
         let shape_ok = (is_hash_id(id) || is_legacy_id(id))
             && id.starts_with(if self.is_comment() { "c-" } else { "q-" });
         if shape_ok {
@@ -860,6 +910,8 @@ pub fn fold(events: &[Event]) -> Result<FoldState, String> {
                     last_decision: event.eid.clone(),
                 });
             }
+            // TCK-s19b: joined to the status history on read.
+            Op::StatusNote { .. } => {}
             Op::QuestionAnswer { .. }
             | Op::QuestionApprove { .. }
             | Op::QuestionResolve { .. }
@@ -1425,7 +1477,7 @@ mod tests {
         assert!(parse_line(extra.trim_end())
             .unwrap_err()
             .contains("unknown key"));
-        let newer = line.replacen("{\"v\":2", "{\"v\":3", 1);
+        let newer = line.replacen("{\"v\":2", "{\"v\":4", 1);
         assert!(parse_line(newer.trim_end())
             .unwrap_err()
             .contains("newer ticket"));
@@ -1761,7 +1813,7 @@ mod tests {
         }
         // A v2 line appended after them leaves every v1 line as it was.
         let fresh = add_question(T0, 0, "q-qqqqqqq");
-        assert_eq!(fresh.v, LOG_VERSION);
+        assert_eq!(fresh.v, BASE_LOG_VERSION);
         log.push_str(&fresh.line());
         let parsed = parse_log(log.as_bytes()).unwrap();
         let rendered: String = parsed.events.iter().map(Event::line).collect();
@@ -1775,6 +1827,66 @@ mod tests {
             state.question("q-rq5s5ca").unwrap().asked_by.as_deref(),
             Some("Boyd")
         );
+    }
+
+    /// TCK-s19b: a v3 line beside v2 ones; each keeps its own version, and a
+    /// comment or question is still written at v2.
+    #[test]
+    fn a_status_note_is_v3_and_leaves_every_other_op_at_v2() {
+        let op = Op::StatusNote {
+            text: "waits on \"the\" API".into(),
+        };
+        let note = Event::new(T1, 0, &format!("doing@{T0}"), Some("Boyd".into()), op);
+        assert_eq!(
+            note.line(),
+            format!(
+                "{{\"v\":3,\"eid\":\"{}\",\"at\":\"{T1}\",\"n\":0,\"op\":\"status.note\",\
+                 \"id\":\"doing@{T0}\",\"by\":\"Boyd\",\"text\":\"waits on \\\"the\\\" API\"}}\n",
+                note.eid
+            )
+        );
+        let comment = add_comment(T0, 0, "c-7k2m9xq", "x");
+        let question = add_question(T0, 1, "q-qqqqqqq");
+        assert_eq!((comment.v, question.v), (2, 2));
+        let log = eventlog::render_log(&[comment, question, note.clone()]);
+        let parsed = parse_log(log.as_bytes()).unwrap();
+        assert_eq!(eventlog::render_log(&parsed.events), log, "byte-identical");
+        // The fold has no state for it.
+        let state = fold(&parsed.events).unwrap();
+        assert_eq!(state, fold(&parsed.events[..2]).unwrap());
+    }
+
+    #[test]
+    fn a_malformed_status_note_is_refused() {
+        let line = |v: u64, id: &str, text: &str| {
+            let op = Op::StatusNote { text: text.into() };
+            Event::with_version(v, T1, 0, id, None, op).line()
+        };
+        let id = format!("doing@{T0}");
+        assert!(parse_line(line(3, &id, "why").trim_end()).is_ok());
+        // Longer than a command accepts: the log does not mind.
+        assert!(parse_line(line(3, &id, &"x".repeat(5000)).trim_end()).is_ok());
+        let cases = [
+            (line(2, &id, "why"), "needs event format v3"),
+            (line(1, &id, "why"), "needs event format v3"),
+            (line(3, "c-7k2m9xq", "why"), "is not a status entry"),
+            (
+                line(3, &format!("nope@{T0}"), "why"),
+                "is not a status entry",
+            ),
+            (line(3, "doing@yesterday", "why"), "is not a status entry"),
+            (line(3, &id, ""), "not one line"),
+            (line(3, &id, " why"), "not one line"),
+            (line(3, &id, "a\nb"), "not one line"),
+            (
+                line(3, &id, "why").replacen("\"text\"", "\"text\":\"a\",\"was\"", 1),
+                "unknown key",
+            ),
+        ];
+        for (line, want) in cases {
+            let err = parse_line(line.trim_end()).unwrap_err();
+            assert!(err.contains(want), "{err}: {line}");
+        }
     }
 
     #[test]
@@ -1923,10 +2035,10 @@ mod tests {
         assert!(parse_line(&zero)
             .unwrap_err()
             .contains("unknown event format v0"));
-        let three = line.replacen("{\"v\":2", "{\"v\":3", 1);
-        let err = parse_line(&three).unwrap_err();
+        let four = line.replacen("{\"v\":2", "{\"v\":4", 1);
+        let err = parse_line(&four).unwrap_err();
         assert!(
-            err.contains("written by a newer ticket (event format v3; this build reads v2)"),
+            err.contains("written by a newer ticket (event format v4; this build reads v3)"),
             "{err}"
         );
         let cases = [

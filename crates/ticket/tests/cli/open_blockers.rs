@@ -82,7 +82,11 @@ fn fired(data: &Value) -> Vec<Value> {
 }
 
 fn one(id: &str, blocker: &str) -> String {
-    format!("{id} has 1 open blocker: {blocker}.\n  Look first:     ticket task {blocker}")
+    format!(
+        "{id} has 1 open blocker: {blocker}.\n  \
+         Look first:     ticket task {blocker}\n  \
+         Or say why:     ticket task {id} move doing --reason \"…\""
+    )
 }
 
 fn blocked(blocker: &str, via: Option<&str>) -> Value {
@@ -120,6 +124,62 @@ fn every_start_with_an_open_blocker_warns_and_exits_zero() {
     }
 }
 
+/// TCK-s19b: with a reason the warning stays and its last line goes; the
+/// reason is on the change, by its writer.
+#[test]
+fn a_start_with_a_reason_is_not_asked_for_one() {
+    let s = Setup::new();
+    let starts: [(&[&str], &str); 4] = [
+        (&["move", "doing", "--reason", "only a doc"], ""),
+        (
+            &["update", "--reason", "only a doc"],
+            r#"{"status":"doing"}"#,
+        ),
+        (&["update"], r#"{"status":"doing","reason":"only a doc"}"#),
+        (&["claim", "--reason", "only a doc"], ""),
+    ];
+    for (tail, stdin) in starts {
+        let (id, blocker) = s.pair();
+        let args = |id| [&["task", id], tail].concat();
+        let want = one(&id, &blocker);
+        let (want, _) = want.rsplit_once('\n').unwrap();
+        assert_eq!(
+            s.run(&args(&id), stdin),
+            format!("warning: {want}\n"),
+            "{tail:?}"
+        );
+        let show = s.json(&["task", &id], "");
+        let notes = show["status_notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1, "{tail:?}");
+        assert_eq!(notes[0]["text"], "only a doc", "{tail:?}");
+        assert_eq!(notes[0]["status"], "doing", "{tail:?}");
+        assert!(
+            notes[0]["by"].as_str().unwrap().contains("ada"),
+            "{notes:?}"
+        );
+    }
+}
+
+/// The suggested command, run as printed.
+#[test]
+fn the_suggested_command_notes_the_change_it_warned_about() {
+    let s = Setup::new();
+    let (id, _) = s.pair();
+    let data = s.json(&["task", &id, "move", "doing"], "");
+    let message = data["warnings"][0]["message"].as_str().unwrap().to_string();
+    let command = message.rsplit_once("Or say why:     ticket ").unwrap().1;
+    let mut args: Vec<&str> = command.split(' ').collect();
+    assert_eq!(args.pop(), Some("\"…\""), "{message}");
+    args.push("the doc comes first");
+    assert_eq!(s.run(&args, ""), "", "quiet: nothing started");
+    let show = s.json(&["task", &id], "");
+    assert_eq!(show["status_notes"][0]["text"], "the doc comes first");
+    assert_eq!(
+        show["status_notes"][0]["since"],
+        data["ticket"]["status_changed_at"]
+    );
+}
+
 #[test]
 fn blockers_are_counted_and_inherited_ones_say_where_from() {
     let s = Setup::new();
@@ -138,7 +198,8 @@ fn blockers_are_counted_and_inherited_ones_say_where_from() {
         warnings[0]["message"],
         format!(
             "{child} has 2 open blockers: {own}, {inherited} (via {parent}).\n  \
-             Look first:     ticket task {own}"
+             Look first:     ticket task {own}\n  \
+             Or say why:     ticket task {child} move doing --reason \"…\""
         )
     );
     assert_eq!(

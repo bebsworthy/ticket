@@ -20,8 +20,8 @@ use ticket::project::resolution::ResolvedProject;
 use ticket::store::LinkKind;
 use ticket::sync::sync_with;
 use ticket::task::{
-    delete_with, link_with, links_with, list_with, move_with, new_with, new_with_parent,
-    restore_with, show_with, update_with, LinkAction, ListQuery,
+    delete_with, link_with, links_with, list_with, move_reasoned_with, move_with, new_with,
+    new_with_parent, restore_with, show_with, update_with, LinkAction, ListQuery,
 };
 
 // --- sandbox -------------------------------------------------------------------------
@@ -335,15 +335,21 @@ fn closing_a_parent_with_open_children_warns_with_the_fix_commands() {
         "warning: {p} closed with 2 open children: {c1}, {c2}.\n  \
          Reopen it if the feature is incomplete: ticket task {p} move backlog\n  \
          Or make a child a plain relation:       ticket task {c1} link remove parent {p}\n\
-         {pad}ticket task {c1} link add related {p}",
+         {pad}ticket task {c1} link add related {p}\n  \
+         Or say why:                             ticket task {p} move done --reason \"…\"",
         pad = " ".repeat(42)
     );
-    assert_eq!(out.advisories, vec![expected]);
+    assert_eq!(out.advisories, vec![expected.clone()]);
     assert_eq!(kind_of(&out).as_deref(), Some("open_children"));
     assert!(!out.needs_attention_code());
     // Closed → closed again with open children: not a "moved to closed".
     let out = mv(&mut resolved, &p, TicketStatus::Done);
     assert!(out.advisories.is_empty());
+    // TCK-s19b: given a reason, the message does not ask for one.
+    mv(&mut resolved, &p, TicketStatus::Doing);
+    let out = move_reasoned_with(&mut resolved, &p, TicketStatus::Done, None, Some("enough"));
+    let (unasked, _) = expected.rsplit_once('\n').unwrap();
+    assert_eq!(out.unwrap().advisories, vec![unasked.to_string()]);
 }
 
 #[test]
@@ -358,7 +364,8 @@ fn reopening_a_child_under_a_closed_parent_warns() {
     assert_eq!(
         out.advisories,
         vec![format!(
-            "warning: {c1} is open but its parent {p} is done. Reopen it: ticket task {p} move todo"
+            "warning: {c1} is open but its parent {p} is done. Reopen it: ticket task {p} move \
+             todo\n  Or say why: ticket task {c1} move todo --reason \"…\""
         )]
     );
     assert_eq!(kind_of(&out).as_deref(), Some("reopen"));
@@ -366,6 +373,12 @@ fn reopening_a_child_under_a_closed_parent_warns() {
     let c3 = new(&mut resolved, "Late slice", TicketStatus::Doing);
     let out = set_parent(&mut resolved, &c3, &p);
     assert_eq!(kind_of(&out).as_deref(), Some("reopen"));
+    // (TCK-s19b: a link is not a status change, so there is nothing to note.)
+    assert!(
+        !out.advisories[0].contains("say why"),
+        "{:?}",
+        out.advisories
+    );
     // An already-open child moving under the closed parent is quiet.
     let out = mv(&mut resolved, &c1, TicketStatus::Backlog);
     assert!(out.advisories.is_empty(), "{:?}", out.advisories);

@@ -340,6 +340,7 @@ fn update_applies_each_field_and_reports_before_after() {
         assignee: None,
         expect_assignee: Default::default(),
         expect_revision: Default::default(),
+        reason: None,
     };
     let (old, new) = store.update_ticket(&id, &patch).unwrap();
     assert_eq!(old.title, "Original");

@@ -1126,7 +1126,7 @@ async fn task_restore(
 /// `POST /api/projects/{code}/tasks/{id}/claim` (TCK-0137) — `task <ID> claim`: the
 /// server's actor (its `TICKET_ACTOR`, else the project's git
 /// `user.name`; never a detected agent) takes the ticket; a held ticket is 409 `ok:false`
-/// `conflict`. Empty body.
+/// `conflict`. Empty body, or `{"reason": "…"}` (TCK-s19b).
 async fn task_claim(
     ProjectPath(project): ProjectPath,
     axum::extract::Path((_, id)): axum::extract::Path<(String, String)>,
@@ -1136,10 +1136,25 @@ async fn task_claim(
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
     };
-    if let Err(err) = require_empty_body(&bytes) {
-        return error_response(err);
-    }
-    respond_with(project, move |resolved| task::claim_with(resolved, &id)).await
+    let reason = if require_empty_body(&bytes).is_ok() {
+        None
+    } else {
+        match strict_json::<ClaimBody>(&bytes, "the claim body") {
+            Ok(body) => body.reason,
+            Err(err) => return error_response(err),
+        }
+    };
+    respond_with(project, move |resolved| {
+        task::claim_with(resolved, &id, reason.as_deref())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimBody {
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// `POST /api/projects/{code}/tasks/{id}/unclaim` (TCK-0137) — `task <ID> unclaim`.

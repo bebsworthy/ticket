@@ -101,6 +101,10 @@ impl LogOp for Op {
     const FILE: &'static str = ASSET_LOG;
     const VERSION: u64 = ASSET_LOG_VERSION;
 
+    fn min_version(&self) -> u64 {
+        ASSET_LOG_VERSION
+    }
+
     fn name(&self) -> &'static str {
         Op::name(self)
     }
@@ -139,6 +143,7 @@ impl LogOp for Op {
     }
 
     fn parse(
+        _version: u64,
         name: &str,
         map: &Map<String, Value>,
     ) -> Result<(Op, &'static [&'static str]), String> {

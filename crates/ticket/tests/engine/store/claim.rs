@@ -103,7 +103,7 @@ fn claim_and_unclaim_compare_and_set() {
     let tmp = tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let ticket = create(&store, "Work");
-    let (old, new, _) = store.claim_ticket(&ticket.id, "alice").unwrap();
+    let (old, new, _) = store.claim_ticket(&ticket.id, "alice", None).unwrap();
     assert_eq!(old.assignee, None);
     assert_eq!(new.assignee.as_deref(), Some("alice"));
     assert_eq!(new.status, "doing");
@@ -116,7 +116,7 @@ fn claim_and_unclaim_compare_and_set() {
         "the assignee is revision-covered"
     );
     for actor in ["bob", "alice"] {
-        let err = store.claim_ticket(&ticket.id, actor).unwrap_err();
+        let err = store.claim_ticket(&ticket.id, actor, None).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Conflict, "{actor}");
         assert!(ticket::store::is_lost_claim(&err));
         assert_eq!(err.details["assignee"], "alice");
@@ -140,7 +140,7 @@ fn claim_and_unclaim_compare_and_set() {
             },
         )
         .unwrap();
-    let err = store.claim_ticket(&ticket.id, "bob").unwrap_err();
+    let err = store.claim_ticket(&ticket.id, "bob", None).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Invalid);
     // A plain `assignee` patch sets and clears without a guard.
     let other = create(&store, "Other");

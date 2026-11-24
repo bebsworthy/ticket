@@ -201,7 +201,7 @@ fn task_id_crud_commands_parse() {
     }
     assert!(matches!(
         parse_task(&["PRJ-0001", "move", "done"]).command,
-        Some(TaskIdCommand::Move { ref status, top: false, bottom: false }) if status == "done"
+        Some(TaskIdCommand::Move { ref status, top: false, bottom: false, reason: None }) if status == "done"
     ));
     // TCK-0122: --top / --bottom place the card; they conflict.
     assert!(matches!(
@@ -241,7 +241,7 @@ fn task_id_crud_commands_parse() {
     // TCK-0137: the claim verbs take no arguments.
     assert!(matches!(
         parse_task(&["PRJ-0001", "claim"]).command,
-        Some(TaskIdCommand::Claim)
+        Some(TaskIdCommand::Claim { reason: None })
     ));
     assert!(matches!(
         parse_task(&["PRJ-0001", "unclaim"]).command,

@@ -15,10 +15,11 @@
 
 use serde_json::{json, Value};
 
+use crate::discussion::Event;
 use crate::envelope::Output;
 use crate::error::TicketError;
-use crate::model::StatusEntry;
 use crate::project::resolution::ResolvedProject;
+use crate::status_notes;
 use crate::store::{DeletedFilter, ListedTicket, TicketFilter};
 
 use super::{require, resolve_status_set, ListQuery};
@@ -64,6 +65,7 @@ pub fn history_with(
             resolved.store.list_tickets_with_counts(&filter)?
         }
     };
+    let notes = resolved.store.status_note_events()?;
     let total = rows.len();
     Ok(Output::new(
         format!(
@@ -71,7 +73,13 @@ pub fn history_with(
             if total == 1 { "" } else { "s" }
         ),
         json!({
-            "rows": rows.iter().map(history_row_json).collect::<Vec<_>>(),
+            "rows": rows
+                .iter()
+                .map(|row| {
+                    let notes = notes.get(&row.ticket.id).map_or(&[][..], Vec::as_slice);
+                    history_row_json(row, notes)
+                })
+                .collect::<Vec<_>>(),
             "total": total,
             "shown": total,
             "truncated": false,
@@ -82,15 +90,12 @@ pub fn history_with(
 
 /// One timeline row: identity, the filterable fields, and the history —
 /// never the documents (the page draws bars, not bodies).
-fn history_row_json(row: &ListedTicket) -> Value {
+fn history_row_json(row: &ListedTicket, notes: &[Event]) -> Value {
     let ticket = &row.ticket;
     let recorded = !ticket.status_history.is_empty();
-    let history: Vec<StatusEntry> = if recorded {
-        ticket.status_history.clone()
-    } else {
-        vec![StatusEntry::new(&ticket.status, &ticket.status_changed_at)]
-    };
-    json!({
+    let history = status_notes::entries(ticket);
+    let notes = status_notes::join(notes, &history);
+    let row = json!({
         "id": ticket.id,
         "num": ticket.num,
         "title": ticket.title,
@@ -103,5 +108,6 @@ fn history_row_json(row: &ListedTicket) -> Value {
         "status_changed_at": ticket.status_changed_at,
         "history": history,
         "recorded": recorded,
-    })
+    });
+    super::with_status_notes(row, &notes)
 }

@@ -332,7 +332,7 @@ pub fn next_claim_with(
             seen.skip_not_ready(entry);
             continue;
         }
-        let claimed = match super::claim_as(resolved, &id, &actor, true) {
+        let claimed = match super::claim_as(resolved, &id, &actor, None, true) {
             Ok(out) => out,
             Err(err) if crate::store::is_lost_claim(&err) => {
                 let holder = err

@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-s19b — Say why a status changed.** `--reason` on `task <ID> move`,
+  `update` and `claim` (and `reason` on the API) leaves a one-line note on the
+  change; on the current status it goes on the latest one. A warned change
+  (no spec, open blockers, open children) ends with that command, and its
+  toast has Add reason. The ticket shows the reasons of its current status,
+  the Timeline those of every one. A note is a `status.note` line in
+  `discussion.jsonl` (version 3): older builds report a conflict on a ticket
+  that has one, and read every other ticket as before. Storage schema 24.
 - **TCK-218a — A retried create makes one ticket.** `ticket task new --key K`
   (and `key` on the create API) returns the ticket already created with that
   key instead of a second one: same id on line 1, a `nothing created` line,

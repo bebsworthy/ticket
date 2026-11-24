@@ -25,6 +25,7 @@ use common::{check_or_bless, Fixture};
 use serde_json::json;
 use ticket::model::Ticket;
 use ticket::render;
+use ticket::status_notes::StatusNote;
 use ticket::task::{list_with, show_with, ListQuery};
 
 /// The CLI's list query: board order is `ticket list`'s default (TCK-0122).
@@ -874,7 +875,7 @@ fn show_relation_titles_truncate_at_40_chars() {
         assignee: None,
     };
     let counts = Default::default();
-    let rendered = render::ticket_show(&ticket, &entries, &counts, &[], &[]);
+    let rendered = render::ticket_show(&ticket, &entries, &counts, &[], &[], &[]);
     assert!(
         rendered.contains(&format!("blocks: TCK-k3v9 ({}…)", "x".repeat(40))),
         "{rendered}"
@@ -1002,7 +1003,14 @@ fn actor_ticket() -> Ticket {
 #[test]
 fn assigned_show_is_pinned() {
     let ticket = actor_ticket();
-    let rendered = render::ticket_show(&ticket, &Default::default(), &Default::default(), &[], &[]);
+    let rendered = render::ticket_show(
+        &ticket,
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &[],
+        &[],
+    );
     assert!(
         rendered.contains(" · assignee: agent-auth (wt-auth)\n"),
         "{rendered}"
@@ -1010,10 +1018,44 @@ fn assigned_show_is_pinned() {
     check_or_bless("show-assigned.md", &rendered);
     let mut plain = ticket.clone();
     plain.assignee = None;
-    assert!(
-        !render::ticket_show(&plain, &Default::default(), &Default::default(), &[], &[])
-            .contains("assignee")
+    assert!(!render::ticket_show(
+        &plain,
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &[],
+        &[]
+    )
+    .contains("assignee"));
+}
+
+/// TCK-s19b: the notes on the current status render one `reason:` line
+/// each; one on an earlier status does not.
+#[test]
+fn a_reasoned_show_is_pinned() {
+    let ticket = actor_ticket();
+    let note = |status: &str, since: &str, text: &str, by: Option<&str>| StatusNote {
+        status: status.into(),
+        since: since.into(),
+        text: text.into(),
+        at: "2026-08-24T12:00:00Z".into(),
+        by: by.map(str::to_string),
+    };
+    let now = ticket.status_changed_at.as_str();
+    let notes = [
+        note("todo", "2026-08-24T11:00:00Z", "An earlier status.", None),
+        note("doing", now, "The blocker is a formality.", Some("Ada")),
+        note("doing", now, "Agreed in chat.", None),
+    ];
+    let rendered = render::ticket_show(
+        &ticket,
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &[],
+        &notes,
     );
+    check_or_bless("show-reason.md", &rendered);
 }
 
 /// A comment with a known author: the status line gains ` · by <actor>`.
@@ -1040,6 +1082,7 @@ fn comment_with_actor_is_pinned() {
         &Default::default(),
         &Default::default(),
         std::slice::from_ref(&comment),
+        &[],
         &[],
     );
     assert!(rendered.contains("Say more here.  · open · 2026-08-24 12:05 · by Ada"));
@@ -1488,7 +1531,7 @@ fn show_with_a_blocking_question_is_pinned() {
         open_blocking_question_ids: vec!["q-k3v9m2a".into()],
         ..Default::default()
     };
-    let rendered = render::ticket_show(&ticket, &Default::default(), &counts, &[], &[]);
+    let rendered = render::ticket_show(&ticket, &Default::default(), &counts, &[], &[], &[]);
     assert!(
         rendered.contains("open questions: 2 (q-k3v9m2a blocking, q-p4n8x2b) · open comments: 0")
     );
@@ -1568,7 +1611,7 @@ fn show_with_a_clarify_request_is_pinned() {
         open_clarify_question_ids: vec!["q-k3v9m2a".into(), "q-p4n8x2b".into()],
         ..Default::default()
     };
-    let rendered = render::ticket_show(&ticket, &Default::default(), &counts, &[], &[]);
+    let rendered = render::ticket_show(&ticket, &Default::default(), &counts, &[], &[], &[]);
     assert!(rendered.contains(
         "open questions: 2 (q-k3v9m2a blocking clarify, q-p4n8x2b clarify) · open comments: 0"
     ));

@@ -499,6 +499,34 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "title cannot be null",
         )
         .stdin(r#"{"title":null}"#),
+        // TCK-s19b: the reason note.
+        row(
+            "task <ID> update",
+            &["task", t, "update", "--reason", "why"],
+            "invalid",
+            "a reason needs a status",
+        )
+        .stdin(r#"{"title":"Renamed"}"#),
+        row(
+            "task <ID> update",
+            &["task", t, "update", "--reason", "why"],
+            "invalid",
+            "the reason was given twice",
+        )
+        .stdin(r#"{"status":"done","reason":"why"}"#),
+        row(
+            "task <ID> move",
+            &["task", t, "move", "done", "--reason", " "],
+            "invalid",
+            "the reason is empty",
+        ),
+        row(
+            "task <ID> claim",
+            &["task", t, "claim", "--reason", "a\nb"],
+            "invalid",
+            "a reason is one line of plain text",
+        )
+        .actor("ada"),
         // edit without a terminal: SPEC §6 lists it under needs-attention.
         row(
             "task <ID> edit",

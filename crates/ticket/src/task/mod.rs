@@ -41,6 +41,7 @@ use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::render;
 use crate::server::events;
+use crate::status_notes::{self, StatusNote};
 use crate::store::{
     self, invalid_link_kind, invalid_status, BoardPosition, ContentTarget, DeletedFilter,
     LinkEntries, LinkEntry, LinkKind, ListedTicket, NewTicket, TicketFilter, TicketOrder,
@@ -56,6 +57,10 @@ const PATCH_FIELDS: [&str; 6] = [
 
 /// TCK-0137: the patch preconditions — accepted keys that are not fields.
 const PATCH_PRECONDITIONS: [&str; 1] = ["expect_revision"];
+
+/// TCK-s19b: the patch key of the status change's reason (`--reason` on the
+/// CLI) — not a field either.
+const PATCH_REASON: &str = "reason";
 
 /// The status of a ticket created without one (TCK-ma7j, SPEC §6): todo
 /// means ready to implement, which a new ticket is not yet.
@@ -243,6 +248,7 @@ pub fn new_keyed(
         events::emit(resolved, events::Change::link(&ticket.id));
         events::emit(resolved, events::Change::link(parent_id));
         hints = parent::child_hints(resolved, &ticket.id, parent::ChildEvent::Created, &before)?;
+        parent::offer_reason(&mut hints, &say_why(&ticket));
     }
     let mut report = pre;
     report.merge(&mirror::regenerate_ticket(resolved, &ticket.id)?);
@@ -259,13 +265,13 @@ pub fn new_keyed(
         format!(
             "{}\n\n{}",
             ticket.id,
-            render::ticket_show(&ticket, &links, &counts, &[], &[])
+            render::ticket_show(&ticket, &links, &counts, &[], &[], &[])
         ),
         data,
     )
     .with_warnings(drift_warnings(std::slice::from_ref(&report)))
     .with_notes(import_notes(&[report]))
-    .with_advice(status_advice(resolved, None, &ticket)?);
+    .with_advice(status_advice(resolved, None, &ticket, false)?);
     Ok(parent::attach(out, hints))
 }
 
@@ -286,6 +292,7 @@ fn key_hit(
     let counts = resolved.store.ticket_counts(id)?;
     let comments = resolved.store.ticket_comments_for_show(id)?;
     let assets = resolved.store.list_assets(id, false)?;
+    let notes = resolved.store.status_notes(&ticket)?;
     let mut note = format!(
         "nothing created: {id} already has key \"{key}\"; this call's title and options were \
          not applied"
@@ -301,7 +308,7 @@ fn key_hit(
     Ok(Output::new(
         format!(
             "{id}\n\n{note}\n\n{}",
-            render::ticket_show(&ticket, &links, &counts, &comments, &assets)
+            render::ticket_show(&ticket, &links, &counts, &comments, &assets, &notes)
         ),
         json!({ "id": ticket.id, "ticket": ticket, "key": key, "created": false }),
     )
@@ -311,17 +318,19 @@ fn key_hit(
 
 /// The advice on the status `new` just entered (`old` is `None` on a
 /// creation): `todo_without_spec` (TCK-ma7j), `open_blockers` (TCK-8aa8).
-/// Nothing when the status did not change.
+/// Nothing when the status did not change. Unless the change was `reasoned`
+/// (TCK-s19b), each message ends with the command that adds a reason.
 fn status_advice(
     resolved: &ResolvedProject,
     old: Option<&Ticket>,
     new: &Ticket,
+    reasoned: bool,
 ) -> Result<Vec<Advice>, TicketError> {
     if old.is_some_and(|old| old.status == new.status) {
         return Ok(Vec::new());
     }
     if new.status == TicketStatus::Doing.as_str() {
-        return open_blockers(resolved, &new.id);
+        return open_blockers(resolved, new, reasoned);
     }
     let mut advice = Vec::new();
     if new.todo_without_spec() {
@@ -331,7 +340,8 @@ fn status_advice(
             format!(
                 "{id} is in todo without a spec — todo means ready to implement.\n  \
                  Write it now:   ticket task {id} spec set <<'EOF' … EOF\n  \
-                 Or park it:     ticket task {id} move backlog"
+                 Or park it:     ticket task {id} move backlog{}",
+                or_say_why(new, reasoned)
             ),
         ));
     }
@@ -340,7 +350,12 @@ fn status_advice(
 
 /// The advice on a ticket that just started (TCK-8aa8): its open blockers,
 /// by the one readiness rule (its blocking questions are not part of it).
-fn open_blockers(resolved: &ResolvedProject, id: &str) -> Result<Vec<Advice>, TicketError> {
+fn open_blockers(
+    resolved: &ResolvedProject,
+    ticket: &Ticket,
+    reasoned: bool,
+) -> Result<Vec<Advice>, TicketError> {
+    let id = &ticket.id;
     let reasons = resolved.store.not_ready_for(id)?;
     let blockers = reasons.blockers();
     let Some(first) = blockers.first() else {
@@ -351,12 +366,31 @@ fn open_blockers(resolved: &ResolvedProject, id: &str) -> Result<Vec<Advice>, Ti
         kind: "open_blockers",
         message: format!(
             "{id} has {count} open blocker{}: {}.\n  \
-             Look first:     ticket task {first}",
+             Look first:     ticket task {first}{}",
             if count == 1 { "" } else { "s" },
-            reasons.blocker_list()
+            reasons.blocker_list(),
+            or_say_why(ticket, reasoned)
         ),
         data: json!({ "id": id, "blockers": reasons.blocked_json() }),
     }])
+}
+
+/// The command that says why `ticket` is in its status (TCK-s19b).
+fn say_why(ticket: &Ticket) -> String {
+    format!(
+        "ticket task {} move {} --reason \"…\"",
+        ticket.id, ticket.status
+    )
+}
+
+/// [`say_why`] as an advice message's last line; nothing when a reason was
+/// given.
+fn or_say_why(ticket: &Ticket, reasoned: bool) -> String {
+    if reasoned {
+        String::new()
+    } else {
+        format!("\n  Or say why:     {}", say_why(ticket))
+    }
 }
 
 /// `next`'s advice on the ticket it hands out (TCK-ma7j): a todo ticket
@@ -391,6 +425,7 @@ fn status_hints(
     old: &Ticket,
     new: &Ticket,
     before: &parent::Snapshot,
+    reasoned: bool,
 ) -> Result<Vec<parent::ParentHint>, TicketError> {
     let mut hints = Vec::new();
     if old.status == new.status {
@@ -405,6 +440,9 @@ fn status_hints(
         parent::ChildEvent::Moved,
         before,
     )?);
+    if !reasoned {
+        parent::offer_reason(&mut hints, &say_why(new));
+    }
     Ok(hints)
 }
 
@@ -436,6 +474,7 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
     let counts = resolved.store.ticket_counts(id)?;
     let comments = resolved.store.ticket_comments_for_show(id)?;
     let assets = resolved.store.list_assets(id, false)?;
+    let notes = resolved.store.status_notes(&ticket)?;
     let banner = if ticket.deleted_at.is_some() {
         format!("{}\n\n", render::deleted_banner(&ticket))
     } else {
@@ -444,38 +483,50 @@ pub fn show_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Tic
     Ok(Output::new(
         format!(
             "{banner}{}",
-            render::ticket_show(&ticket, &links, &counts, &comments, &assets)
+            render::ticket_show(&ticket, &links, &counts, &comments, &assets, &notes)
         ),
-        json!({
-            "ticket": ticket,
-            "assets": assets,
-            "links": links_json(&links),
-            // TCK-0116: the parent chip and the children list, resolved
-            // (titles + statuses inline — the SPA renders them directly).
-            "parent": links.parent.as_ref().map(child_json),
-            "children": links.children.iter().map(child_json).collect::<Vec<_>>(),
-            "open_comments": counts.open_comments,
-            "open_questions": counts.open_questions,
-            "open_question_ids": counts.open_question_ids,
-            "open_comment_ids": counts.open_comment_ids,
-            // TCK-218a: the key it was created with (`task new --key`).
-            "key": resolved.store.key_of_ticket(id)?,
-            "comments": comments
-                .iter()
-                .map(|comment| crate::comments::comment_json(comment, &ticket))
-                .collect::<Vec<_>>(),
-            "deleted": ticket.deleted_at.is_some(),
-        }),
+        with_status_notes(
+            json!({
+                "ticket": ticket,
+                "assets": assets,
+                "links": links_json(&links),
+                // TCK-0116: the parent chip and the children list, resolved
+                // (titles + statuses inline — the SPA renders them directly).
+                "parent": links.parent.as_ref().map(child_json),
+                "children": links.children.iter().map(child_json).collect::<Vec<_>>(),
+                "open_comments": counts.open_comments,
+                "open_questions": counts.open_questions,
+                "open_question_ids": counts.open_question_ids,
+                "open_comment_ids": counts.open_comment_ids,
+                // TCK-218a: the key it was created with (`task new --key`).
+                "key": resolved.store.key_of_ticket(id)?,
+                "comments": comments
+                    .iter()
+                    .map(|comment| crate::comments::comment_json(comment, &ticket))
+                    .collect::<Vec<_>>(),
+                "deleted": ticket.deleted_at.is_some(),
+            }),
+            &notes,
+        ),
     ))
+}
+
+/// A payload with its `status_notes` (TCK-s19b), the key only when there
+/// are any.
+fn with_status_notes(mut data: Value, notes: &[StatusNote]) -> Value {
+    if !notes.is_empty() {
+        data["status_notes"] = json!(notes);
+    }
+    data
 }
 
 // --- update / move -------------------------------------------------------------
 
 /// `task <ID> update` (env wrapper): merge JSON patch from stdin.
-pub fn cmd_update(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+pub fn cmd_update(id: &str, reason: Option<&str>, ctx: &CliContext) -> Result<Output, TicketError> {
     let patch_input = read_stdin()?;
     let mut resolved = resolve(ctx)?;
-    update_with(&mut resolved, id, patch_input.as_bytes())
+    update_reasoned_with(&mut resolved, id, patch_input.as_bytes(), reason)
 }
 
 /// Read stdin fully (the update patch — SPEC §6: bulky payloads travel via
@@ -496,11 +547,22 @@ fn read_stdin() -> Result<String, TicketError> {
 /// updated ticket plus `changed:` lines. TCK-0137: an `expect_revision`
 /// key makes it a checked write (a Conflict when the ticket moved since);
 /// without one it is last-write-wins (SPEC §10). A status change records
-/// the actor.
+/// the actor; a `reason` key notes why (TCK-s19b).
 pub fn update_with(
     resolved: &mut ResolvedProject,
     id: &str,
+    stdin: impl Read,
+) -> Result<Output, TicketError> {
+    update_reasoned_with(resolved, id, stdin, None)
+}
+
+/// [`update_with`] plus the CLI's `--reason`, which is the patch's `reason`
+/// key spelled as a flag.
+fn update_reasoned_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
     mut stdin: impl Read,
+    reason: Option<&str>,
 ) -> Result<Output, TicketError> {
     // TCK-0128: a legacy id resolves through its alias; the canonical
     // id is what every write and render below sees.
@@ -511,6 +573,18 @@ pub fn update_with(
         .read_to_string(&mut raw)
         .map_err(|err| TicketError::new(ErrorKind::Io, format!("cannot read the patch: {err}")))?;
     let mut patch = parse_patch(&raw)?;
+    if let Some(reason) = reason {
+        if patch.reason.is_some() {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                "the reason was given twice — use --reason or the patch's \"reason\" key",
+            ));
+        }
+        patch.reason = Some(status_notes::reason(reason)?);
+    }
+    if patch.reason.is_some() && patch.status.is_none() {
+        return Err(store::reason_without_status());
+    }
     // TCK-0128: a position target may be a legacy id.
     match &mut patch.position {
         Some(BoardPosition::After(target)) | Some(BoardPosition::Before(target)) => {
@@ -537,8 +611,9 @@ pub fn update_with(
     for other in &rekeyed {
         report.merge(&mirror::regenerate_ticket(resolved, other)?);
     }
-    let hints = status_hints(resolved, &old, &new, &before)?;
-    let advice = status_advice(resolved, Some(&old), &new)?;
+    let reasoned = patch.reason.is_some();
+    let hints = status_hints(resolved, &old, &new, &before, reasoned)?;
+    let advice = status_advice(resolved, Some(&old), &new, reasoned)?;
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
@@ -554,6 +629,7 @@ pub fn cmd_move(
     status: &str,
     top: bool,
     bottom: bool,
+    reason: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
     let status = parse_status_arg(status)?;
@@ -565,7 +641,7 @@ pub fn cmd_move(
         None
     };
     let mut resolved = resolve(ctx)?;
-    move_positioned_with(&mut resolved, id, status, position)
+    move_reasoned_with(&mut resolved, id, status, position, reason)
 }
 
 /// Move with the status already parsed (same output shape as `update`).
@@ -586,6 +662,19 @@ pub fn move_positioned_with(
     status: TicketStatus,
     position: Option<BoardPosition>,
 ) -> Result<Output, TicketError> {
+    move_reasoned_with(resolved, id, status, position, None)
+}
+
+/// [`move_positioned_with`] plus a reason note (TCK-s19b: `move <status>
+/// --reason`). With the current status it goes on the current entry.
+pub fn move_reasoned_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    status: TicketStatus,
+    position: Option<BoardPosition>,
+    reason: Option<&str>,
+) -> Result<Output, TicketError> {
+    let reason = reason.map(status_notes::reason).transpose()?;
     // TCK-0128: a legacy id resolves through its alias; the canonical
     // id is what every write and render below sees.
     let id = &resolved.store.resolve_ticket_id(id)?;
@@ -593,6 +682,7 @@ pub fn move_positioned_with(
     let patch = TicketPatch {
         status: Some(status),
         position,
+        reason,
         ..TicketPatch::default()
     };
     // TCK-0136: the whole import → write → regenerate batch runs under the
@@ -611,8 +701,9 @@ pub fn move_positioned_with(
     for other in &rekeyed {
         report.merge(&mirror::regenerate_ticket(resolved, other)?);
     }
-    let hints = status_hints(resolved, &old, &new, &before)?;
-    let advice = status_advice(resolved, Some(&old), &new)?;
+    let reasoned = patch.reason.is_some();
+    let hints = status_hints(resolved, &old, &new, &before, reasoned)?;
+    let advice = status_advice(resolved, Some(&old), &new, reasoned)?;
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
@@ -625,21 +716,26 @@ pub fn move_positioned_with(
 // --- claim / unclaim (TCK-0137) -------------------------------------------------
 
 /// `task <ID> claim` (env wrapper).
-pub fn cmd_claim(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
+pub fn cmd_claim(id: &str, reason: Option<&str>, ctx: &CliContext) -> Result<Output, TicketError> {
     let mut resolved = resolve(ctx)?;
-    claim_with(&mut resolved, id)
+    claim_with(&mut resolved, id, reason)
 }
 
 /// Claim a ticket for the current actor: assignee + `doing` in one guarded
 /// UPDATE (`Store::claim_ticket` — strict: a ticket already held, by
 /// anyone, is a Conflict, exit 1; a closed ticket is Invalid). Needs an
 /// actor identity (`TICKET_ACTOR` or git `user.name`). Prints the updated
-/// ticket plus `changed:` lines, like `move`.
-pub fn claim_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, TicketError> {
+/// ticket plus `changed:` lines, like `move`; `reason` is its note.
+pub fn claim_with(
+    resolved: &mut ResolvedProject,
+    id: &str,
+    reason: Option<&str>,
+) -> Result<Output, TicketError> {
+    let reason = reason.map(status_notes::reason).transpose()?;
     let id = &resolved.store.resolve_ticket_id(id)?;
     let id: &str = id;
     let actor = crate::actor::require(resolved)?;
-    claim_as(resolved, id, &actor, false)
+    claim_as(resolved, id, &actor, reason.as_deref(), false)
 }
 
 /// [`claim_with`] for a resolved id and actor (`next --claim` retries it);
@@ -648,6 +744,7 @@ pub(crate) fn claim_as(
     resolved: &mut ResolvedProject,
     id: &str,
     actor: &str,
+    reason: Option<&str>,
     must_be_ready: bool,
 ) -> Result<Output, TicketError> {
     // TCK-0136: the whole import → write → regenerate batch runs under the
@@ -659,20 +756,20 @@ pub(crate) fn claim_as(
     let (old, new, rekeyed) = if must_be_ready {
         resolved.store.claim_ready_ticket(id, actor)?
     } else {
-        resolved.store.claim_ticket(id, actor)?
+        resolved.store.claim_ticket(id, actor, reason)?
     };
     events::emit(resolved, events::Change::task("updated", &new));
     report.merge(&mirror::regenerate_ticket(resolved, id)?);
     for other in &rekeyed {
         report.merge(&mirror::regenerate_ticket(resolved, other)?);
     }
-    let hints = status_hints(resolved, &old, &new, &before)?;
+    let hints = status_hints(resolved, &old, &new, &before, reason.is_some())?;
     // A claim starts the ticket whatever its status was; `must_be_ready`
     // has just refused an open blocker.
     let advice = if must_be_ready {
         Vec::new()
     } else {
-        open_blockers(resolved, id)?
+        open_blockers(resolved, &new, reason.is_some())?
     };
     mutation_output(resolved, &old, &new).map(|out| {
         let out = out
@@ -1979,19 +2076,20 @@ fn mutation_output(
     let counts = resolved.store.ticket_counts(&new.id)?;
     let comments = resolved.store.ticket_comments_for_show(&new.id)?;
     let assets = resolved.store.list_assets(&new.id, false)?;
+    let notes = resolved.store.status_notes(new)?;
     let changed = render::changed_entries(old, new);
     let markdown = if changed.is_empty() {
-        render::ticket_show(new, &links, &counts, &comments, &assets)
+        render::ticket_show(new, &links, &counts, &comments, &assets, &notes)
     } else {
         format!(
             "{}\n\n{}",
-            render::ticket_show(new, &links, &counts, &comments, &assets),
+            render::ticket_show(new, &links, &counts, &comments, &assets, &notes),
             render::changed_markdown(&changed)
         )
     };
     Ok(Output::new(
         markdown,
-        json!({ "ticket": new, "changed": changed }),
+        with_status_notes(json!({ "ticket": new, "changed": changed }), &notes),
     ))
 }
 
@@ -2050,7 +2148,9 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
     let unknown: Vec<&str> = map
         .keys()
         .filter(|key| {
-            !PATCH_FIELDS.contains(&key.as_str()) && !PATCH_PRECONDITIONS.contains(&key.as_str())
+            !PATCH_FIELDS.contains(&key.as_str())
+                && !PATCH_PRECONDITIONS.contains(&key.as_str())
+                && *key != PATCH_REASON
         })
         .map(String::as_str)
         .collect();
@@ -2074,7 +2174,7 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
             format!(
                 "unknown field(s): {}; content fields belong to desc/spec commands \
                  (`ticket task <ID> desc set` / `spec set`); accepted fields: {} (plus the \
-                 precondition {}).{order_hint}",
+                 precondition {} and the status change's {PATCH_REASON}).{order_hint}",
                 unknown.join(", "),
                 PATCH_FIELDS.join(", "),
                 PATCH_PRECONDITIONS.join(", ")
@@ -2154,6 +2254,9 @@ pub fn parse_patch(raw: &str) -> Result<TicketPatch, TicketError> {
             Value::String(revision) => revision.clone(),
             other => return Err(type_error(other, "expect_revision", "a revision string")),
         });
+    }
+    if let Some(value) = map.get(PATCH_REASON) {
+        patch.reason = Some(status_notes::reason(&expect_string(value, PATCH_REASON)?)?);
     }
     Ok(patch)
 }

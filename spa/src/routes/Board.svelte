@@ -48,6 +48,7 @@
     type FixAction,
     type ParentHint,
   } from "../lib/parents.ts";
+  import { reasonTarget, type ReasonTarget } from "../lib/reason.ts";
   import {
     blockedLine,
     blockerAction,
@@ -85,6 +86,7 @@
     type StatusOverrides,
   } from "../lib/boardModel.ts";
   import TicketCard from "../components/TicketCard.svelte";
+  import ToastReason from "../components/ToastReason.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
   import NewTicketComposer from "../components/NewTicketComposer.svelte";
   // G1 (TCK-0033): the shell's "+ New" routes here with a pending request
@@ -285,15 +287,28 @@
   // todo without a spec adds Write spec + Move to backlog; TCK-8aa8: one
   // that started blocked adds Open blocker.
   type ToastAction = { label: string; run: () => void; testid?: string };
-  let toasts = $state<{ id: number; text: string; actions: ToastAction[] }[]>([]);
+  // TCK-s19b: `reason` is the change its Add reason is about; `held` while
+  // that form is open.
+  interface Toast {
+    id: number;
+    text: string;
+    actions: ToastAction[];
+    reason?: ReasonTarget;
+    held?: boolean;
+  }
+  let toasts = $state<Toast[]>([]);
   let toastSeq = 0;
 
   function toast(text: string, ...actions: Array<ToastAction | undefined>): void {
+    showToast(text, actions);
+  }
+
+  function showToast(text: string, actions: Array<ToastAction | undefined>, reason?: ReasonTarget): void {
     const id = ++toastSeq;
     const kept = actions.filter((action): action is ToastAction => action !== undefined);
-    toasts = [...toasts, { id, text, actions: kept }];
+    toasts = [...toasts, { id, text, actions: kept, reason }];
     setTimeout(() => {
-      toasts = toasts.filter((entry) => entry.id !== id);
+      toasts = toasts.filter((entry) => entry.id !== id || entry.held);
     }, kept.some((action) => action.testid !== undefined) ? 9000 : 5000);
   }
 
@@ -360,10 +375,10 @@
       const result = await taskUpdate(fix.parent, JSON.stringify({ status: fix.to }));
       invalidateTaskLists();
       invalidate(`/api/tasks/${fix.parent}`);
-      toast(
+      showToast(
         withHintText(`${fix.parent} → ${fix.to}`, result),
-        ...adviceActions(todoWithoutSpec(result), openBlockers(result)),
-        fixAction(hintsOf(result)),
+        [...adviceActions(todoWithoutSpec(result), openBlockers(result)), fixAction(hintsOf(result))],
+        reasonTarget(result),
       );
     } catch (error) {
       if (error instanceof ConflictError) invalidate("/api/tasks");
@@ -524,14 +539,17 @@
       if (isCurrentMove(moveSeqs, id, result.seq)) {
         const label = `${result.ticket.id} → ${to}`;
         const bare = todoWithoutSpec(result.data);
-        toast(
+        showToast(
           withHintText(label, result.data),
-          // From backlog, "Move to backlog" is the Undo.
-          bare.length > 0 && from === "backlog"
-            ? undefined
-            : { label: "Undo", run: () => void moveTicket(id, from) },
-          ...adviceActions(bare, openBlockers(result.data)),
-          fixAction(hintsOf(result.data)),
+          [
+            // From backlog, "Move to backlog" is the Undo.
+            bare.length > 0 && from === "backlog"
+              ? undefined
+              : { label: "Undo", run: () => void moveTicket(id, from) },
+            ...adviceActions(bare, openBlockers(result.data)),
+            fixAction(hintsOf(result.data)),
+          ],
+          reasonTarget(result.data),
         );
       }
     } else if (result.kind === "failed") {
@@ -583,6 +601,7 @@
     const hints: ParentHint[] = [];
     const bare: string[] = [];
     const started: OpenBlockers[] = [];
+    const advised: ReasonTarget[] = [];
     let failure: string | null = null;
     for (const id of ids) {
       const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
@@ -603,6 +622,8 @@
           hints.push(...hintsOf(result.data));
           bare.push(...todoWithoutSpec(result.data));
           started.push(...openBlockers(result.data));
+          const target = reasonTarget(result.data);
+          if (target) advised.push(target);
         }
       } else if (result.kind === "failed") {
         failure = (result.error as Error).message;
@@ -629,13 +650,17 @@
       ...adviceLines(bare, started, undo.length > 1),
       ...settledHints.map(describeHint),
     ].join("\n");
-    toast(
+    showToast(
       text,
-      undo.length > 0 ? { label: "Undo", run: () => void replayBulkUndo(undo) } : undefined,
-      ...adviceActions(bare, started),
-      fixLabel
-        ? { label: fixLabel, run: () => void applyFixes(settledHints.map(fixFor)), testid: "toast-fix" }
-        : undefined,
+      [
+        undo.length > 0 ? { label: "Undo", run: () => void replayBulkUndo(undo) } : undefined,
+        ...adviceActions(bare, started),
+        fixLabel
+          ? { label: fixLabel, run: () => void applyFixes(settledHints.map(fixFor)), testid: "toast-fix" }
+          : undefined,
+      ],
+      // A reason is about one change: offered when one ticket is advised.
+      advised.length === 1 && bare.length + started.length === 1 ? advised[0] : undefined,
     );
   }
 
@@ -982,10 +1007,10 @@
     if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, filters)) views.clear();
     invalidate("/api/tasks");
     // TCK-0116: a child created under a parent may fire the parent rule.
-    toast(
+    showToast(
       withHintText(`created ${id}`, data),
-      ...adviceActions(todoWithoutSpec(data), openBlockers(data)),
-      fixAction(hintsOf(data)),
+      [...adviceActions(todoWithoutSpec(data), openBlockers(data)), fixAction(hintsOf(data))],
+      reasonTarget(data),
     );
   }
 
@@ -1762,7 +1787,7 @@
     {#each toasts as entry (entry.id)}
       <!-- TCK-0116 / TCK-ma7j: Undo, then the advice's actions, which
            dismiss the toast. -->
-      <p class="toast" data-testid="board-toast">
+      <div class="toast" data-testid="board-toast">
         <span class="toast-text">{entry.text}</span>
         {#each entry.actions as action (action.label)}
           <button
@@ -1774,7 +1799,18 @@
             }}
           >{action.label}</button>
         {/each}
-      </p>
+        {#if entry.reason}
+          <ToastReason
+            target={entry.reason}
+            onopen={() => (entry.held = true)}
+            onclose={() => dismissToast(entry.id)}
+            onsaved={(text) => {
+              dismissToast(entry.id);
+              toast(text);
+            }}
+          />
+        {/if}
+      </div>
     {/each}
   </div>
 

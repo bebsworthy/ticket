@@ -35,8 +35,14 @@ pub trait LogOp: Clone + Debug + PartialEq + Eq + Sized {
     /// The log's file name inside `<ID>-<slug>/`.
     const FILE: &'static str;
 
-    /// The event-format version this build writes; it reads `1..=VERSION`.
+    /// The highest event-format version this build knows; it reads
+    /// `1..=VERSION`.
     const VERSION: u64;
+
+    /// The version a new line of this op is written at (TCK-s19b): the
+    /// lowest that can hold it, so an older build refuses only the logs
+    /// that use something it cannot read.
+    fn min_version(&self) -> u64;
 
     /// The `op` key's value.
     fn name(&self) -> &'static str;
@@ -44,9 +50,10 @@ pub trait LogOp: Clone + Debug + PartialEq + Eq + Sized {
     /// The payload, rendered as `,"key":value` pairs in the fixed order.
     fn payload(&self) -> String;
 
-    /// Parse the op `name` from a line's object: the op and the payload
-    /// keys it allows.
+    /// Parse the op `name` from the object of a line of format `version`:
+    /// the op and the payload keys it allows.
     fn parse(
+        version: u64,
         name: &str,
         map: &Map<String, Value>,
     ) -> Result<(Self, &'static [&'static str]), String>;
@@ -67,7 +74,8 @@ pub struct Event<O> {
     pub at: String,
     /// Tie-break counter among the ticket's events sharing `at`.
     pub n: i64,
-    /// The entity the event acts on (`c-…`, `q-…`, `a-…`).
+    /// The entity the event acts on (`c-…`, `q-…`, `a-…`; a status entry,
+    /// `<status>@<time>`).
     pub id: String,
     /// The actor (TCK-0137): who wrote the event; `None` when unknown.
     pub by: Option<String>,
@@ -75,10 +83,10 @@ pub struct Event<O> {
 }
 
 impl<O: LogOp> Event<O> {
-    /// Build an event in this build's format ([`LogOp::VERSION`]) and
+    /// Build an event at its op's version ([`LogOp::min_version`]) and
     /// compute its eid.
     pub fn new(at: &str, n: i64, id: &str, by: Option<String>, op: O) -> Event<O> {
-        Event::with_version(O::VERSION, at, n, id, by, op)
+        Event::with_version(op.min_version(), at, n, id, by, op)
     }
 
     /// [`Event::new`] stamping an explicit format version.
@@ -344,9 +352,7 @@ pub fn parse_line<O: LogOp>(line: &str) -> Result<Event<O>, String> {
         ));
     }
     let at = string_field(&map, "at")?;
-    if chrono::NaiveDateTime::parse_from_str(&at, crate::clock::TS_FORMAT).is_err()
-        || at.len() != "2026-08-24T18:00:00Z".len()
-    {
+    if !is_canonical_time(&at) {
         return Err(format!(
             "\"at\" {at:?} is not a canonical timestamp (2026-08-24T18:00:00Z)"
         ));
@@ -355,7 +361,7 @@ pub fn parse_line<O: LogOp>(line: &str) -> Result<Event<O>, String> {
     let op_name = string_field(&map, "op")?;
     let id = string_field(&map, "id")?;
     let by = optional_string_field(&map, "by")?;
-    let (op, allowed) = O::parse(&op_name, &map)?;
+    let (op, allowed) = O::parse(version, &op_name, &map)?;
     const ENVELOPE: [&str; 7] = ["v", "eid", "at", "n", "op", "id", "by"];
     if let Some(key) = map
         .keys()
@@ -380,6 +386,12 @@ pub fn parse_line<O: LogOp>(line: &str) -> Result<Event<O>, String> {
         ));
     }
     Ok(event)
+}
+
+/// `2026-08-24T18:00:00Z`, exactly.
+pub(crate) fn is_canonical_time(at: &str) -> bool {
+    at.len() == "2026-08-24T18:00:00Z".len()
+        && chrono::NaiveDateTime::parse_from_str(at, crate::clock::TS_FORMAT).is_ok()
 }
 
 /// The [`LogOp::parse`] error of an op this build does not know.

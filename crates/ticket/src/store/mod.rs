@@ -22,6 +22,7 @@ pub mod rank;
 mod reader;
 mod schema;
 mod seeds;
+mod status_notes;
 #[doc(hidden)]
 pub mod testing;
 mod themes;
@@ -77,9 +78,9 @@ pub use themes::{
 pub(crate) use themes::{validate_color, validate_explicit_slug, validate_theme_name};
 pub(crate) use tickets::deleted_mutation_error;
 pub use tickets::{
-    format_ticket_id, invalid_status, is_lost_claim, stale_revision_error, AdoptTicket,
-    BoardPosition, ContentTarget, ContentWrite, DeletedFilter, ListedTicket, NewTicket,
-    PurgeReport, TicketCounts, TicketFilter, TicketLinks, TicketOrder, TicketPatch,
+    format_ticket_id, invalid_status, is_lost_claim, reason_without_status, stale_revision_error,
+    AdoptTicket, BoardPosition, ContentTarget, ContentWrite, DeletedFilter, ListedTicket,
+    NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks, TicketOrder, TicketPatch,
 };
 
 /// How many times [`enable_wal`] retries the WAL switch while another

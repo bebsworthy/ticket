@@ -65,6 +65,16 @@ export interface StatusEntry {
   actor?: string;
 }
 
+/** TCK-s19b: the reason someone gave for a status change. `status` and
+ * `since` name the history entry it is shown on. */
+export interface StatusNote {
+  status: string;
+  since: string;
+  text: string;
+  at: string;
+  by?: string;
+}
+
 /** TCK-0119: one `GET /api/history` row (task/history.rs) — the
  * timeline's lean shape (no documents). `recorded: false` = a legacy
  * ticket: `history` is the one synthesized entry (current status since
@@ -82,6 +92,8 @@ export interface HistoryRow {
   status_changed_at: string;
   history: StatusEntry[];
   recorded: boolean;
+  /** Absent without any. */
+  status_notes?: StatusNote[];
 }
 
 export interface HistoryData {
@@ -161,6 +173,8 @@ export interface TaskShowData {
   parent?: FamilyRef | null;
   children?: FamilyRef[];
   deleted: boolean;
+  /** TCK-s19b: absent without any. */
+  status_notes?: StatusNote[];
 }
 
 /** `GET|PUT /api/tasks/{id}/desc|spec` data. */

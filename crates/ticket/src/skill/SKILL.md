@@ -202,7 +202,9 @@ Exit codes:
    each, then `ticket task <ID> comment close <cid>`.
 6. Keep status honest: claim (or `move doing`) when you start, `move done` only when
    the acceptance criteria hold, `move canceled` for work that will not
-   happen.
+   happen. When a warning does not apply, or the reason is not obvious, say
+   why: `--reason "…"` (one line) on `move`, `update` or `claim`; repeating
+   `move` with the current status adds it afterwards.
 7. **Board order is the priority order.** Each open column (idea, backlog,
    todo, doing) is ordered top to bottom; `ticket list` prints it (the `#`
    column is the position in the column). To reprioritize, state the order

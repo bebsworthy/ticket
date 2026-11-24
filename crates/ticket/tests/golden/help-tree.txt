@@ -200,6 +200,9 @@ Example: `{"status":"doing"}`. `null` clears theme, release and assignee. `posit
 Usage: ticket task <ID> update [OPTIONS]
 
 Options:
+      --reason <TEXT>
+          Why the status changes: a note on the change (one line; needs "status" in the patch)
+
       --json
           Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
 
@@ -232,6 +235,7 @@ Arguments:
 Options:
       --top             Place the ticket at the top of the column (open statuses only)
       --bottom          Place the ticket at the bottom of the column (open statuses only)
+      --reason <TEXT>   Why: a note on the status change (one line); with the current status, on the latest change
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
   -h, --help            Print help
@@ -266,6 +270,9 @@ You are TICKET_ACTOR, else git config user.name (one is required). Only an unass
 Usage: ticket task <ID> claim [OPTIONS]
 
 Options:
+      --reason <TEXT>
+          Why: a note on the status change (one line)
+
       --json
           Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
 

@@ -160,8 +160,11 @@ discover a new gotcha, add it here under its area.
   `now_utc()`, in-process only), never sleep.
 - Every discussion event keeps the `v` it was written with (TCK-97av):
   `v` is part of the eid preimage, so re-serialize only through
-  `Event::line()` and never restamp an old event. New events are
-  `LOG_VERSION` (2) via `Event::new`; the backfill stamps
+  `Event::line()` and never restamp an old event. New events get
+  the lowest version that holds their op (`LogOp::min_version`, TCK-s19b: 3
+  for `status.note`, 2 for the rest) via `Event::new`, so an older build
+  keeps reading tickets that do not use the new op; `LOG_VERSION` (3) is the
+  highest read. A new op or key raises both. The backfill stamps
   `BACKFILL_LOG_VERSION` (1) so its lines reproduce on every release.
 - `discussion.jsonl` is set-based, not hash-guarded, and is not in
   `MIRROR_FILES`. Never write `comments`/`questions`/`suggestions` rows

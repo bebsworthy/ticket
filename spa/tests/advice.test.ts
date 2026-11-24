@@ -204,7 +204,7 @@ describe("the board", () => {
     await menuMove("TCK-0001", "todo");
     const toast = await toastWith("TCK-0001 → todo");
     expect(toast.textContent).toContain("No spec yet. Todo means ready to implement.");
-    expect(labels(toast)).toEqual(["Write spec", "Move to backlog"]);
+    expect(labels(toast)).toEqual(["Write spec", "Move to backlog", "Add reason"]);
     await until(() => badge("TCK-0001"));
     expect(badge("TCK-0002")).toBeNull();
 
@@ -219,7 +219,7 @@ describe("the board", () => {
 
   it("Undo stays when the ticket did not come from backlog", async () => {
     await menuMove("TCK-0003", "todo");
-    expect(labels(await toastWith("TCK-0003 → todo"))).toEqual(["Undo", "Write spec", "Move to backlog"]);
+    expect(labels(await toastWith("TCK-0003 → todo"))).toEqual(["Undo", "Write spec", "Move to backlog", "Add reason"]);
   });
 
   it("Write spec opens the ticket's spec in the editor", async () => {
@@ -257,7 +257,7 @@ describe("the board", () => {
     await menuMove("TCK-0001", "doing");
     const toast = await toastWith("TCK-0001 → doing");
     expect(toast.textContent).toContain("Blocked by TCK-0002.");
-    expect(labels(toast)).toEqual(["Undo", "Open blocker"]);
+    expect(labels(toast)).toEqual(["Undo", "Open blocker", "Add reason"]);
     click(toast, "toast-open-blocker");
     await until(() => new URLSearchParams(location.search).get("peek") === "TCK-0002");
   });

@@ -519,7 +519,17 @@ fn seed_log(index: u64) -> Vec<u8> {
             basis: answer.eid.clone(),
         },
     );
-    [add, answer, resolve]
+    // TCK-s19b: the one v3 op.
+    let note = Event::new(
+        &at,
+        3,
+        &format!("doing@{at}"),
+        Some("Boyd".into()),
+        Op::StatusNote {
+            text: "why \"not\"".into(),
+        },
+    );
+    [add, answer, resolve, note]
         .iter()
         .map(Event::line)
         .collect::<String>()

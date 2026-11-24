@@ -107,6 +107,9 @@ Invariants:
   stored as an append-only event log per ticket (`discussion.rs`); the
   database rows are a cache of the log's fold. Ids are random (`c-…`,
   `q-…`).
+- **Reason notes** — why a status changed: `status.note` events of the same
+  log, joined to `status_history` on read (`status_notes.rs`), in no table of
+  their own and not part of the revision.
 - **Themes** — a managed registry of slugs; tickets reference them.
 - **Assets** — files attached to a ticket. The bytes live only in the
   mirror (`<dir>/assets/`); the metadata (id, name, caption, sha256 of every
@@ -135,6 +138,7 @@ Rust, `crates/ticket/src/`:
 | `envelope.rs` · `render/` | JSON envelope; `Advice` is the one shape for advice with a kind (`data.warnings[]` objects, SPEC §4.4) · the markdown output contract |
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · `now_utc()` · versions and layout names |
 | `ids.rs` | ticket-id rules: suffix length, shapes, case, directory names |
+| `status_notes.rs` | reason notes on status changes: the text rule, and which history entry a note is shown on (worked out on read) |
 | `hashes.rs` | document hashes and the composite revision |
 | `actor.rs` | actor resolution and validation |
 | `eventlog.rs` | the event-log core both logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
@@ -172,7 +176,7 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | shell | `App.svelte` (the sidebar beside a `.column` of banners and `main`, on every route but the picker), `components/Sidebar.svelte` (sidebar, rail, phone row and panel), `ProjectSwitcher.svelte` (the project menu), `ThemeToggle.svelte`, `Icon.svelte`; `lib/layout.svelte.ts` (the fold choice, phone or not, and the room a page has: `layout.under`, `underRem`, `docks`) |
 | ticket views | `lib/ticketViews.svelte.ts` (the shared filters and each view's options: the URL landed on wins, links are built from here; `originOf`, `projectPath`, `newTicketIn`), `lib/sharedFilters.ts` (their URL form), `lib/lastView.ts` (the remembered view), `components/FilterBar.svelte` and `TimelineOptions.svelte`. `router.onRoute` runs before anything renders or handles the navigation; `router.from` is a ticket page's origin, so whatever writes a history entry keeps `history.state` |
 | `src/lib/markdown/` | the tracked by-construction markdown renderer (`render.ts`, no innerHTML) and the post-render mermaid pass (`mermaid.ts`, a lazy chunk graph; see docs/build.md; `renderDiagram` renders one diagram for the asset viewer and the embeds) and asset-embed pass (`embeds.ts`: `render.ts` marks what resolves to an asset, the pass adds images, diagrams, cards and chips, no text nodes) |
-| advice | `lib/advice.ts`: the objects of `data.warnings`, read by `Board` and `Detail` for their toasts; the card's `no spec` rule |
+| advice | `lib/advice.ts`: the objects of `data.warnings`, read by `Board` and `Detail` for their toasts; the card's `no spec` rule. `lib/reason.ts` and `components/ToastReason.svelte`: those toasts' Add reason |
 | asset viewer | `lib/assetKind.ts` (the one owner of per-kind helpers), `lib/assetText.ts` (streamed, limited text fetch), `components/AssetViewer.svelte` (the preview body by kind) and `AssetViewerDialog.svelte` (the modal, a lazy chunk Detail opens from `?asset=`; read-only, with `actions` and `caption` slots the host fills) |
 | assets panel | `components/assets/`: `AssetsPanel` (list, drop, paste, keyboard; `act()` is the one entry of every action, the viewer's header included), `AssetRow`, `AssetMenu`, `AssetVersions`, `UploadQueue`, `AssetTextEditor` (a lazy chunk). State that outlives a panel is at module level, keyed per project + ticket: `lib/assetUpload.svelte.ts` (the upload queue; `add(…).result` is the uploaded row) and `lib/assetRemoval.svelte.ts` (the 8 s undo, the deferred DELETE). `lib/ownKeys.ts` keeps a surface's keys from the page's shortcuts |
 | assets in editors | `lib/textInsert.ts` (`InsertSurface`: one draft and its ticket; insert at the caret, paste and drop uploads with their placeholders), `components/AssetPicker.svelte` (the Asset button of every markdown textarea), `lib/assetRefs.ts` (`referenceWithLabel`, the twin of the server's `asset_reference`), `lib/assetUrls.ts` (`assetIndex`: name or former name → row), `components/AssetViewerHost.svelte` (the viewer for the question page and the inbox) |

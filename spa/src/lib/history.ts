@@ -27,8 +27,9 @@
 //     daily throughput on active days (idle stretches skipped) — never
 //     by summing doing time, which assumes serial, gap-free work.
 
-import type { HistoryRow } from "../api/types.ts";
+import type { HistoryRow, StatusNote } from "../api/types.ts";
 import { matchesFilters } from "./boardFilters.ts";
+import { notesOn } from "./statusNotes.ts";
 import {
   noSharedFilters,
   parseSharedFilters,
@@ -56,11 +57,14 @@ export interface Segment {
   pre: boolean;
   /** The last open status — runs to now (soft trailing edge). */
   open: boolean;
+  /** TCK-s19b: the reasons given for entering it. */
+  notes: StatusNote[];
 }
 
 export interface CloseMarker {
   status: string;
   at: number;
+  notes: StatusNote[];
 }
 
 export interface Timeline {
@@ -78,7 +82,11 @@ export interface Timeline {
 /** Build one row's timeline at `now` (ms). */
 export function buildTimeline(row: HistoryRow, now: number): Timeline {
   const entries = row.history
-    .map((entry) => ({ status: entry.status, at: Date.parse(entry.at) }))
+    .map((entry) => ({
+      status: entry.status,
+      at: Date.parse(entry.at),
+      notes: notesOn(row.status_notes, entry.status, entry.at),
+    }))
     .filter((entry) => !Number.isNaN(entry.at));
   const created = Date.parse(row.created_at);
   const firstWork = entries.findIndex((entry) => !PRE_STATUSES.has(entry.status));
@@ -93,6 +101,7 @@ export function buildTimeline(row: HistoryRow, now: number): Timeline {
       end: first.at,
       pre: firstWork !== 0,
       open: false,
+      notes: [],
     });
   }
   let close: CloseMarker | null = null;
@@ -101,7 +110,7 @@ export function buildTimeline(row: HistoryRow, now: number): Timeline {
     const next = entries[index + 1];
     if (!next) {
       if (CLOSED_STATUSES.has(entry.status)) {
-        close = { status: entry.status, at: entry.at };
+        close = { status: entry.status, at: entry.at, notes: entry.notes };
         return;
       }
       segments.push({
@@ -110,6 +119,7 @@ export function buildTimeline(row: HistoryRow, now: number): Timeline {
         end: Math.max(entry.at, now),
         pre: firstWork === -1,
         open: true,
+        notes: entry.notes,
       });
       return;
     }
@@ -120,6 +130,7 @@ export function buildTimeline(row: HistoryRow, now: number): Timeline {
       end: next.at,
       pre: firstWork === -1 || index < firstWork,
       open: false,
+      notes: entry.notes,
     });
   });
   const workStart = firstWork === -1 ? null : (entries[firstWork] as { at: number }).at;

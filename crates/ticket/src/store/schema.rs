@@ -535,6 +535,14 @@ pub(crate) fn migrations() -> &'static [Migration] {
                   );",
             post_fn: None,
         },
+        Migration {
+            // TCK-s19b: the status notes of the discussion log (v3 lines,
+            // which a build below this level cannot read).
+            version: 24,
+            sql: "CREATE INDEX IF NOT EXISTS idx_discussion_events_status_note \
+                  ON discussion_events(ticket, at, n, eid) WHERE op = 'status.note';",
+            post_fn: None,
+        },
     ]
 }
 
@@ -1089,7 +1097,7 @@ mod tests {
     #[test]
     fn the_chain_is_consecutive_and_ends_on_the_storage_version() {
         // The one literal pin: bump it in the same commit as each migration.
-        assert_eq!(STORAGE_SCHEMA_VERSION, 23);
+        assert_eq!(STORAGE_SCHEMA_VERSION, 24);
         let steps = migrations();
         assert_eq!(
             steps.last().map(|step| step.version),
