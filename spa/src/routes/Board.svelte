@@ -98,6 +98,7 @@
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   // TCK-0058: the multi-selection state machine (pure lib, see there).
   import { columnStep, prune, rangeTo, toggle } from "../lib/boardSelection.ts";
+  import { edgeScroll, listDropTarget, type DropPlace, type ListDrop } from "../lib/listDrag.ts";
   import { copyText } from "../lib/clipboard.ts";
   import type { LaneView } from "../lib/lastView.ts";
   import { layout } from "../lib/layout.svelte.ts";
@@ -105,7 +106,7 @@
   import { views } from "../lib/ticketViews.svelte.ts";
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
-  import { STATUS_ORDER, statusColor } from "../lib/statusColor.ts";
+  import { STATUS_ORDER, isKnownStatus, statusColor } from "../lib/statusColor.ts";
 
   let { code, view, feed }: { code: string; view: LaneView; feed: ProjectFeed } = $props();
 
@@ -522,19 +523,19 @@
   }
 
   /**
-   * The guarded status move: `to` the column, optionally `before` a card
-   * (TCK-0080's positioned drop — omitted/undefined appends, the
-   * q-000017 default). The same-column `before`-only reorder goes through
+   * The guarded status move: `to` the column, optionally at a `place` in it
+   * (TCK-0080's positioned drop — null appends, the q-000017 default; a
+   * closed column has no places). The same-column reorder goes through
    * reorderTicket below.
    */
-  async function moveTicket(id: string, to: string, before?: string): Promise<void> {
+  async function moveTicket(id: string, to: string, place: DropPlace | null = null): Promise<void> {
     const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
     if (!row || effectiveStatus(row, overrides) === to) return;
     const from = effectiveStatus(row, overrides); // the Undo target (G4)
     conflict = null;
-    const patch: Record<string, unknown> =
-      before === undefined ? { status: to } : { status: to, position: { before } };
-    const result = await patchTicket(id, patch, before ?? null);
+    const positioned = place !== null && !isClosedStatus(to);
+    const patch: Record<string, unknown> = positioned ? { status: to, position: place } : { status: to };
+    const result = await patchTicket(id, patch, slotBefore(place));
     if (result.kind === "applied") {
       // G4 (TCK-0034): every successful move is undoable for its toast
       // lifetime — the counter-move rides the same guarded path.
@@ -559,14 +560,19 @@
     }
   }
 
-  /** The same-column drag: take a position without changing status. */
-  async function reorderTicket(id: string, before: string | null): Promise<void> {
+  /** The optimistic slot of a place: the id to sit before (null = the
+   * column's visible tail, the only place that is `after` a row). */
+  function slotBefore(place: DropPlace | null): string | null {
+    return place !== null && "before" in place ? place.before : null;
+  }
+
+  /** The same-column drag: take a place (null = the bottom) without
+   * changing status. Closed columns carry no order. */
+  async function reorderTicket(id: string, place: DropPlace | null): Promise<void> {
     const row = [...openRows, ...closedRows].find((entry) => entry.id === id);
-    if (!row) return;
+    if (!row || isClosedStatus(effectiveStatus(row, overrides))) return;
     conflict = null;
-    const patch: Record<string, unknown> =
-      before === null ? { position: "bottom" } : { position: { before } };
-    const result = await patchTicket(id, patch, before);
+    const result = await patchTicket(id, { position: place ?? "bottom" }, slotBefore(place));
     if (result.kind === "failed") toast((result.error as Error).message);
   }
 
@@ -1034,66 +1040,125 @@
   // that card, or before the NEXT one below the midpoint), and a drop on
   // bare column space appends to the end. The drop patches `status`
   // (cross-column), `position` (same-column reorder), or both.
+  //
+  // TCK-veh6: in the list the row keeps its slot (stacked one-line rows
+  // would close the gap under the pointer) and a short copy of it, beside
+  // the pointer, is the ghost: a whole row would hide the line and the
+  // header that say where it lands. The list's sections are the drop
+  // targets; lib/listDrag.ts says where a drop lands. The list scrolls near
+  // its edges, and what is under the pointer is asked again whenever the
+  // rows move under it.
 
   interface DragState {
     id: string;
-    from: string;
-    /** The hovered column's status (data-drop), or null. */
+    /** The list's drag (else the lanes'). */
+    list: boolean;
+    /** The target status, or null: the lane under the pointer; in the list
+     * the section where a drop would do something. */
     over: string | null;
-    /** The insertion point: sit before this card (null = the column
-     * tail). Recomputed on every pointer move. */
-    before: string | null;
-    el: HTMLElement;
+    /** The slot in it (null = the column tail, or a closed status).
+     * Recomputed on every pointer move. */
+    place: DropPlace | null;
+    /** What follows the pointer: the card itself, or the row's copy. */
+    ghost: HTMLElement;
     grab: DragGrab;
+    /** The pointer. */
+    x: number;
+    y: number;
   }
 
   let drag = $state<DragState | null>(null);
+  let listEl = $state<HTMLElement | null>(null);
+  let scrollFrame = 0;
 
+  // What the rows show of it.
+  let draggedRow = $derived(drag?.list ? drag.id : null);
+  let dropBefore = $derived(drag?.list && drag.place && "before" in drag.place ? drag.place.before : null);
+  let dropAfter = $derived(drag?.list && drag.place && "after" in drag.place ? drag.place.after : null);
+
+  /** Escape cancels the drag and nothing else: caught before anything else
+   * on the page hears it. */
   function onDragKey(event: KeyboardEvent): void {
-    if (event.key === "Escape") onDragEnd(true);
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onDragEnd(true);
+  }
+
+  const COPY_WIDTH = 320;
+
+  /** The row's copy, its id and title: never a second match for a locator,
+   * nor for a reader. */
+  function rowGhost(row: HTMLElement): HTMLElement {
+    const ghost = row.cloneNode(true) as HTMLElement;
+    for (const el of ghost.querySelectorAll(".menu-slot, .badges, .family")) el.remove();
+    ghost.classList.remove("selected", "picked");
+    ghost.classList.add("drag-copy");
+    for (const el of [ghost, ...ghost.querySelectorAll("*")]) {
+      el.removeAttribute("data-testid");
+      el.removeAttribute("data-id");
+    }
+    ghost.setAttribute("inert", "");
+    ghost.setAttribute("aria-hidden", "true");
+    return document.body.appendChild(ghost);
   }
 
   function onDragStart(ticket: Ticket, element: HTMLElement, grab: DragGrab): void {
-    drag = { id: ticket.id, from: ticket.status, over: null, before: null, el: element, grab };
-    element.classList.add("drag-ghost");
-    element.dataset.dragGhost = ""; // the e2e hook (`[data-drag-ghost]`)
+    endDrag();
+    const list = view === "list";
+    const ghost = list ? rowGhost(element) : element;
+    drag = { id: ticket.id, list, over: null, place: null, ghost, grab, x: grab.x, y: grab.y };
+    ghost.classList.add("drag-ghost");
+    ghost.dataset.dragGhost = ""; // the e2e hook (`[data-drag-ghost]`)
     // position/width go INLINE, not in the .drag-ghost class: TicketCard's
     // scoped `.card.svelte-x { position: relative; width: 100% }` (0-2-0)
     // beats an unscoped class (0-1-0), and relative + left/top offsets from
     // the card's own slot — the ghost drifts away from the pointer and is
     // clipped by the column scroller (TCK-0039). Inline beats both; width
     // must be pinned because fixed resolves 100% against the viewport.
-    element.style.position = "fixed";
-    element.style.width = `${grab.width}px`;
-    positionGhost(grab.x, grab.y);
-    window.addEventListener("keydown", onDragKey);
+    ghost.style.position = "fixed";
+    ghost.style.width = `${list ? Math.min(grab.width, COPY_WIDTH) : grab.width}px`;
+    positionGhost();
+    window.addEventListener("keydown", onDragKey, true);
+    if (list) scrollFrame = requestAnimationFrame(scrollAtEdge);
   }
 
-  function positionGhost(x: number, y: number): void {
+  function positionGhost(): void {
     if (!drag) return;
-    drag.el.style.left = `${x - drag.grab.offX}px`;
-    drag.el.style.top = `${y - drag.grab.offY}px`;
+    const { ghost, grab, list, x, y } = drag;
+    const widest = document.documentElement.clientWidth - COPY_WIDTH;
+    ghost.style.left = `${list ? Math.min(x + 12, widest) : x - grab.offX}px`;
+    ghost.style.top = `${list ? y + 12 : y - grab.offY}px`;
+  }
+
+  function onDragMove(x: number, y: number): void {
+    if (!drag) return;
+    drag.x = x;
+    drag.y = y;
+    positionGhost();
+    if (drag.list) aimInList();
+    else aimAtLane(x, y);
   }
 
   /** The insertion point within the hovered card: above its vertical
    * midpoint → before it; below → before its NEXT sibling (null when it
    * is the column's last card — the tail). */
-  function onDragMove(x: number, y: number): void {
+  function aimAtLane(x: number, y: number): void {
     if (!drag) return;
-    positionGhost(x, y);
     const hit = document.elementFromPoint(x, y)?.closest("[data-drop]") ?? null;
     drag.over = hit?.getAttribute("data-drop") ?? null;
     // The card under the pointer decides the slot: above its midpoint we
     // sit before it, below it we sit before the next card (the tail when
     // there is none).
-    drag.before = null;
+    drag.place = null;
     if (!drag.over) return;
     let node = document.elementFromPoint(x, y)?.closest('[data-testid="ticket-card"]') ?? null;
     while (node) {
       const id = node.getAttribute("data-id") ?? "";
       if (id !== drag.id) {
         const rect = node.getBoundingClientRect();
-        drag.before = y <= rect.top + rect.height / 2 ? id : nextCardId(node, drag.id);
+        const before = y <= rect.top + rect.height / 2 ? id : nextCardId(node, drag.id);
+        drag.place = before === null ? null : { before };
         return;
       }
       // The dragged card's own slot (pointer-events:none makes this rare)
@@ -1113,23 +1178,88 @@
     return null;
   }
 
-  function onDragEnd(cancelled: boolean): void {
+  function aimInList(): void {
+    if (!drag?.list) return;
+    const target = listTarget(drag.id, drag.x, drag.y);
+    drag.over = target?.status ?? null;
+    drag.place = target?.place ?? null;
+  }
+
+  function listTarget(id: string, x: number, y: number): ListDrop | null {
+    const ticket = rowById.get(id);
+    const el = document.elementFromPoint(x, y);
+    const status = el?.closest("[data-drop]")?.getAttribute("data-drop");
+    if (!ticket || !el || !status) return null;
+    const row = el.closest('[data-testid="ticket-card"]');
+    const rect = row?.getBoundingClientRect();
+    // The sub-label of its own theme is the head of its rows.
+    const head = el.closest(".lhead") ?? el.closest(`.lsub[data-group="${CSS.escape(ticket.theme ?? "")}"]`);
+    return listDropTarget(
+      {
+        status,
+        rowId: row?.getAttribute("data-id") ?? null,
+        half: rect && y <= rect.top + rect.height / 2 ? "top" : "bottom",
+        zone: row ? "row" : head ? "header" : "other",
+      },
+      { id, status: effectiveStatus(ticket, overrides), theme: ticket.theme },
+      listSections,
+      listFolded,
+    );
+  }
+
+  // A refetch, a fold or the group lens moved the rows under the pointer.
+  $effect(() => {
+    for (const col of listSections) listFolded(col.status);
+    untrack(aimInList);
+  });
+
+  /** One frame of a list drag; the list's own scroll event aims again. */
+  function scrollAtEdge(): void {
+    if (!drag) return;
+    const box = listEl?.getBoundingClientRect();
+    if (listEl && box && drag.x >= box.left && drag.x <= box.right) {
+      const step = edgeScroll(drag.y, box.top, box.bottom);
+      if (step !== 0) listEl.scrollTop += step;
+    }
+    scrollFrame = requestAnimationFrame(scrollAtEdge);
+  }
+
+  /** Every way out of a drag: what it was, with nothing of it left. */
+  function endDrag(): DragState | null {
     const current = drag;
-    if (!current) return;
-    window.removeEventListener("keydown", onDragKey);
-    current.el.classList.remove("drag-ghost");
-    delete current.el.dataset.dragGhost;
-    current.el.style.cssText = "";
+    if (!current) return null;
     drag = null;
-    if (cancelled || !current.over) return;
-    if (current.over === current.from) {
-      // Same column: a reorder (the rank write is idempotent — sending an
-      // unchanged position is a harmless no-op write the server skips).
-      void reorderTicket(current.id, current.before);
-    } else if (current.before === null) {
-      void moveTicket(current.id, current.over); // append (q-000017)
+    window.removeEventListener("keydown", onDragKey, true);
+    cancelAnimationFrame(scrollFrame);
+    if (current.list) {
+      current.ghost.remove();
     } else {
-      void moveTicket(current.id, current.over, current.before);
+      current.ghost.classList.remove("drag-ghost");
+      delete current.ghost.dataset.dragGhost;
+      current.ghost.style.cssText = "";
+    }
+    return current;
+  }
+
+  // Board ↔ List and the unmount end it.
+  $effect(() => {
+    void view;
+    return () => void endDrag();
+  });
+
+  function onDragEnd(cancelled: boolean): void {
+    const current = endDrag();
+    if (cancelled || !current?.over) return;
+    const { id, over, place } = current;
+    const row = rowById.get(id);
+    if (!row) return;
+    // Its status now, not at the start: it may have been moved meanwhile.
+    if (effectiveStatus(row, overrides) === over) {
+      // Same column: a reorder (a lane sends an unchanged position too, a
+      // harmless write).
+      void reorderTicket(id, place);
+    } else {
+      void moveTicket(id, over, place);
     }
   }
 
@@ -1399,6 +1529,8 @@
           onDelete={() => void deleteTicket(ticket)}
           onPeek={onCardPeek}
           {variant}
+          dragging={draggedRow === ticket.id}
+          dropEdge={dropBefore === ticket.id ? "before" : dropAfter === ticket.id ? "after" : null}
           parentTitle={ticket.parent ? (rowById.get(ticket.parent)?.title ?? null) : null}
           onOpenParent={openRelated}
           onShowChildren={() => showChildren(ticket.id)}
@@ -1606,11 +1738,16 @@
         {#if view === "list"}
           <!-- TCK-0112: the list — status sections of one-line rows; the
                peek opens beside it (split view on wide screens). -->
-          <div class="list" data-testid="board-list">
+          <div class="list" data-testid="board-list" bind:this={listEl} onscroll={aimInList}>
             {#each listSections as col (col.status)}
               {@const folded = listFolded(col.status)}
-              <section class="lgroup" data-testid="list-group" data-status={col.status}>
-                <div class="lhead">
+              <section
+                class="lgroup"
+                data-testid="list-group"
+                data-status={col.status}
+                data-drop={isKnownStatus(col.status) ? col.status : undefined}
+              >
+                <div class="lhead" class:drop-target={drag?.over === col.status}>
                   <button
                     type="button"
                     class="lfold"
@@ -1876,6 +2013,10 @@
     position: sticky;
     top: 0;
     z-index: 1;
+  }
+  .lhead.drop-target {
+    background: color-mix(in srgb, var(--tk-accent) 10%, var(--tk-surface));
+    box-shadow: 0 0 0 1px var(--tk-accent) inset;
   }
   .lfold {
     align-items: center;
@@ -2178,14 +2319,21 @@
     cursor: progress;
     text-decoration: none;
   }
-  /* The drag ghost is the CARD element restyled by Board (the class is
-     added from JS to another component's element — hence :global). */
+  /* The drag ghost is the CARD element restyled by Board, or a list row's
+     copy (the class is added from JS to another component's element —
+     hence :global). */
   :global(.drag-ghost) {
     box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
     opacity: 0.92;
     pointer-events: none;
     position: fixed;
     z-index: 100;
+  }
+  /* More specific than the row's own look (TicketCard.svelte). */
+  :global(.card.row.drag-ghost.drag-copy) {
+    background: var(--tk-surface);
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
   }
   .conflict {
     margin-top: var(--tk-space-4);

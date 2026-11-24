@@ -174,8 +174,8 @@ ticket serve            # http://127.0.0.1:7878 — opens the browser; --no-open
 Run it anywhere: inside a project it opens that board, elsewhere a picker of
 the registered projects.
 
-Board (drag or keyboard between and within columns), ticket detail with
-markdown editing, anchored comments on the rendered document, a questions
+Board and list (drag or keyboard between and within columns), ticket detail
+with markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents (per project, and `/q` over all of them), themes,
 a status-history timeline, the streams, and a ⌘K command palette that also
 opens any ticket or question of any project by a pasted or partial id. Every

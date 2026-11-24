@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-veh6 — Drag and drop in the list.** Drag a row to sort it in its
+  section or into another section to change its status; a line shows where it
+  lands, folded and empty sections take a drop, and the list scrolls near its
+  edges. On the board, a drop on a card of an open Done or Canceled column no
+  longer fails, and Escape during a drag no longer closes the peek or clears
+  the selection.
 - **TCK-thtz — A selection on a ticket page survives live updates.** Every
   event in the project (another ticket's move, a comment on the spec) redrew
   the document on screen, and the text you had selected was lost. It is now

@@ -3,8 +3,9 @@
 // the kebab menu's keyboard move path, the optimistic move machine
 // (persist / 422 rollback + toast / 409 conflict commands), and the
 // filter row's URL sync (deep links, lenient params, clear-filters).
-// Pointer DnD itself is e2e-only
-// (real hit testing); here the menu exercises the same moveTicket core.
+// Pointer DnD with real hit testing is e2e-only (board.spec.ts,
+// list-drag.spec.ts); here the menu exercises the same moveTicket core, and
+// the drags of TCK-veh6 say themselves what is under the pointer.
 // TCK-0098: card link semantics (plain vs modifier clicks), the h/l
 // column cursor, the `c` key + per-column "+" presets, the grown card
 // menu (top/bottom, theme, brief, delete), the toolbar's filter count,
@@ -14,7 +15,7 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TicketViews from "../src/routes/TicketViews.svelte";
 import { ProjectFeed } from "../src/events/feed.svelte.ts";
-import { resetQueries } from "../src/state/queries.svelte.ts";
+import { invalidate, resetQueries } from "../src/state/queries.svelte.ts";
 import { views } from "../src/lib/ticketViews.svelte.ts";
 import type { BadgeCounts, Readiness, Ticket } from "../src/api/types.ts";
 import { compactAge } from "../src/lib/questions.ts";
@@ -236,9 +237,13 @@ beforeEach(() => {
   api = fakeApi({ tasks: [...OPEN, ...CLOSED], listRow: withBadges }, boardRoutes);
 });
 
-afterEach(() => {
+function unmountBoard(): void {
   cleanup?.();
   cleanup = null;
+}
+
+afterEach(() => {
+  unmountBoard();
   vi.unstubAllGlobals();
 });
 
@@ -1376,5 +1381,356 @@ describe("board list view (TCK-0110 / TCK-0112)", () => {
     // The project's bare URL opens it again (TCK-jg75).
     navigate("/TCK");
     expect(location.pathname).toBe("/TCK/list");
+  });
+});
+
+describe("drags on the board and in the list (TCK-veh6)", () => {
+  const realFromPoint = document.elementFromPoint;
+  const realScrollIntoView = Element.prototype.scrollIntoView;
+  let under: Element | null = null;
+
+  beforeEach(() => {
+    under = null;
+    Element.prototype.scrollIntoView = () => {};
+    // jsdom has no hit testing: the test says what is under the pointer.
+    document.elementFromPoint = () => under;
+  });
+
+  afterEach(() => {
+    document.elementFromPoint = realFromPoint;
+    Element.prototype.scrollIntoView = realScrollIntoView;
+  });
+
+  function pointer(type: string, x: number, y: number, pointerType = "mouse"): Event {
+    const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+    Object.defineProperty(event, "pointerType", { value: pointerType });
+    return event;
+  }
+
+  function press(key: string): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    flushSync();
+    return event;
+  }
+
+  function cardOf(target: HTMLElement, id: string): HTMLElement {
+    return target.querySelector(`[data-testid="ticket-card"][data-id="${id}"]`) as HTMLElement;
+  }
+
+  function linkOf(target: HTMLElement, id: string): HTMLAnchorElement {
+    return cardOf(target, id).querySelector('[data-testid="card-open"]') as HTMLAnchorElement;
+  }
+
+  function idsIn(target: HTMLElement, status: string): (string | null)[] {
+    return [...sectionOf(target, status).querySelectorAll('[data-testid="ticket-card"]')].map((card) =>
+      card.getAttribute("data-id"),
+    );
+  }
+
+  /** The section or lane of `status`. */
+  function sectionOf(target: HTMLElement, status: string): HTMLElement {
+    return target.querySelector(
+      `[data-testid="board-column"][data-status="${status}"], [data-testid="list-group"][data-status="${status}"]`,
+    ) as HTMLElement;
+  }
+
+  /** Press on `id` and cross the threshold. Rows report a zero-size box in
+   * jsdom: y 0 is the top half, anything below it the bottom half. */
+  function pickUp(target: HTMLElement, id: string): void {
+    cardOf(target, id).dispatchEvent(pointer("pointerdown", 10, 10));
+    window.dispatchEvent(pointer("pointermove", 40, 40));
+    flushSync();
+  }
+
+  function over(el: Element | null, half: "top" | "bottom" = "top"): void {
+    under = el;
+    window.dispatchEvent(pointer("pointermove", 40, half === "top" ? 0 : 40));
+    flushSync();
+  }
+
+  function drop(): void {
+    window.dispatchEvent(pointer("pointerup", 40, 0));
+    flushSync();
+  }
+
+  const ghosts = (): number => document.querySelectorAll("[data-drag-ghost]").length;
+  const bodies = () => patches().map(({ id, body }) => ({ id, ...(JSON.parse(body) as object) }));
+
+  /** Every request has been made once a later one came back. */
+  async function nothingSent(): Promise<void> {
+    await fetch("/api/health");
+    flushSync();
+    expect(patches()).toEqual([]);
+  }
+
+  async function open(view: "board" | "list", closed = false): Promise<HTMLElement> {
+    const target = mountBoard("TCK", view);
+    await cardIn(target, "TCK-0003");
+    if (closed) {
+      const toggle = view === "list" ? '[data-status="done"] [data-testid="list-group-head"]' : '[data-testid="closed-toggle"]';
+      (target.querySelector(toggle) as HTMLElement).click();
+      await cardIn(target, "TCK-0004");
+    }
+    return target;
+  }
+
+  for (const view of ["board", "list"] as const) {
+    it(`${view}: Escape cancels the drag and nothing else: the selection and the peek stay`, async () => {
+      const target = await open(view);
+      press("j");
+      press("x");
+      press("x");
+      expect(target.querySelectorAll(".card.picked")).toHaveLength(2);
+      const url = () => location.pathname + location.search;
+
+      pickUp(target, "TCK-0001");
+      over(sectionOf(target, "doing"));
+      expect(ghosts()).toBe(1);
+      const heard = vi.fn();
+      document.body.addEventListener("keydown", heard);
+      press("Escape");
+      document.body.removeEventListener("keydown", heard);
+      expect(heard).not.toHaveBeenCalled(); // no field's, no panel's
+      expect(ghosts()).toBe(0);
+      expect(target.querySelectorAll(".card.picked")).toHaveLength(2);
+      drop();
+
+      press(" ");
+      await until(() => expect(target.querySelector('[data-testid="peek"]')).not.toBeNull());
+      const peeked = url();
+      pickUp(target, "TCK-0001");
+      over(sectionOf(target, "doing"));
+      press("Escape");
+      expect(ghosts()).toBe(0);
+      drop();
+      expect(target.querySelector('[data-testid="peek"]')).not.toBeNull();
+      expect(url()).toBe(peeked);
+      await nothingSent();
+      // No drag any more: Escape closes the peek again.
+      press("Escape");
+      await until(() => expect(target.querySelector('[data-testid="peek"]')).toBeNull());
+    });
+
+    it(`${view}: a closed status takes no position`, async () => {
+      const target = await open(view, true);
+      pickUp(target, "TCK-0001");
+      over(cardOf(target, "TCK-0004")); // on a closed card
+      drop();
+      await until(() => expect(bodies()).toEqual([{ id: "TCK-0001", status: "done", expect_revision: "r1" }]));
+      expect(columnOf(target, "TCK-0001")).toBe("done");
+    });
+
+    it(`${view}: a drop inside the same closed status sends nothing`, async () => {
+      const target = await open(view, true);
+      pickUp(target, "TCK-0004");
+      over(sectionOf(target, "done"));
+      drop();
+      await nothingSent();
+    });
+  }
+
+  it("list: the row keeps its slot, dimmed; one copy follows the pointer", async () => {
+    const target = await open("list");
+    const row = cardOf(target, "TCK-0001");
+    pickUp(target, "TCK-0001");
+    expect(row.isConnected).toBe(true);
+    expect(row.classList.contains("dragging")).toBe(true);
+    expect(row.classList.contains("drag-ghost")).toBe(false);
+    expect(row.style.cssText).toBe("");
+    expect(ghosts()).toBe(1);
+    const ghost = document.querySelector("[data-drag-ghost]") as HTMLElement;
+    expect(ghost.parentElement).toBe(document.body);
+    expect(ghost.hasAttribute("inert")).toBe(true);
+    expect(ghost.getAttribute("aria-hidden")).toBe("true");
+    expect(ghost.style.position).toBe("fixed");
+    expect(ghost.textContent).toContain("Foundation");
+    // No second match for a locator, no duplicate id.
+    expect(ghost.matches("[data-testid], [data-id]")).toBe(false);
+    expect(ghost.querySelectorAll("[data-testid], [data-id], [id], button")).toHaveLength(0);
+    expect(document.querySelectorAll('[data-id="TCK-0001"]')).toHaveLength(1);
+    over(sectionOf(target, "doing").querySelector('[data-testid="list-group-head"]'));
+    drop();
+    expect(ghosts()).toBe(0);
+    expect(document.querySelector(".dragging, .drop-before, .drop-after, .lhead.drop-target")).toBeNull();
+  });
+
+  it("list: the line and the section's header say where it lands; the drop sends that place", async () => {
+    const target = await open("list");
+    const head = (status: string) => sectionOf(target, status).querySelector(".lhead") as HTMLElement;
+    pickUp(target, "TCK-0003"); // doing
+    over(cardOf(target, "TCK-0002"), "top");
+    expect(cardOf(target, "TCK-0002").classList.contains("drop-before")).toBe(true);
+    expect(head("todo").classList.contains("drop-target")).toBe(true);
+    over(cardOf(target, "TCK-0001"), "bottom"); // the same slot
+    expect(cardOf(target, "TCK-0002").classList.contains("drop-before")).toBe(true);
+    over(cardOf(target, "TCK-0002"), "bottom");
+    expect(target.querySelector(".drop-before")).toBeNull();
+    expect(cardOf(target, "TCK-0002").classList.contains("drop-after")).toBe(true);
+    over(head("done"));
+    expect(target.querySelector(".drop-before, .drop-after")).toBeNull();
+    expect(head("todo").classList.contains("drop-target")).toBe(false);
+    expect(head("done").classList.contains("drop-target")).toBe(true);
+    over(null);
+    expect(target.querySelector(".lhead.drop-target")).toBeNull();
+
+    over(cardOf(target, "TCK-0002"), "bottom");
+    drop();
+    expect(idsIn(target, "todo")).toEqual(["TCK-0001", "TCK-0002", "TCK-0003"]); // optimistic
+    await until(() =>
+      expect(bodies()).toEqual([
+        { id: "TCK-0003", status: "todo", position: { after: "TCK-0002" }, expect_revision: "r1" },
+      ]),
+    );
+    await until(() => expect(target.querySelector('[data-testid="board-toast"]')?.textContent).toContain("Undo"));
+  });
+
+  it("list: a sort sends the place alone; a slot that is its own sends nothing", async () => {
+    const target = await open("list");
+    pickUp(target, "TCK-0001");
+    over(cardOf(target, "TCK-0002"), "top");
+    expect(target.querySelector(".drop-before, .drop-after, .lhead.drop-target")).toBeNull();
+    drop();
+    pickUp(target, "TCK-0002");
+    over(cardOf(target, "TCK-0001"), "bottom");
+    drop();
+    pickUp(target, "TCK-0002");
+    over(cardOf(target, "TCK-0002"), "bottom");
+    drop();
+    await nothingSent();
+    pickUp(target, "TCK-0002");
+    over(cardOf(target, "TCK-0001"), "top");
+    drop();
+    expect(idsIn(target, "todo")).toEqual(["TCK-0002", "TCK-0001"]);
+    await until(() => expect(bodies()).toEqual([{ id: "TCK-0002", position: { before: "TCK-0001" } }]));
+  });
+
+  it("list: a drop on a row opens nothing", async () => {
+    const target = await open("list");
+    pickUp(target, "TCK-0001");
+    over(cardOf(target, "TCK-0001"));
+    drop();
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    linkOf(target, "TCK-0001").dispatchEvent(click);
+    flushSync();
+    expect(click.defaultPrevented).toBe(true);
+    expect(target.querySelector('[data-testid="peek"]')).toBeNull();
+    expect(location.search).toBe("");
+  });
+
+  it("list: a cancelled pointer ends the drag, and the next click is a click", async () => {
+    const target = await open("list");
+    pickUp(target, "TCK-0001");
+    over(sectionOf(target, "doing").querySelector(".lhead"));
+    window.dispatchEvent(pointer("pointercancel", 40, 0));
+    flushSync();
+    expect(ghosts()).toBe(0);
+    await nothingSent();
+    await new Promise((done) => setTimeout(done, 0)); // the drop's own click would be over
+    linkOf(target, "TCK-0001").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await until(() => expect(location.search).toBe("?peek=TCK-0001"));
+  });
+
+  it("list: a touch never drags", async () => {
+    const target = await open("list");
+    cardOf(target, "TCK-0001").dispatchEvent(pointer("pointerdown", 10, 10, "touch"));
+    window.dispatchEvent(pointer("pointermove", 40, 40, "touch"));
+    flushSync();
+    expect(ghosts()).toBe(0);
+  });
+
+  it("list: leaving mid-drag leaves nothing behind: no copy, no frame, no key", async () => {
+    const target = await open("list");
+    const asked = vi.spyOn(window, "requestAnimationFrame");
+    const stopped = vi.spyOn(window, "cancelAnimationFrame");
+    pickUp(target, "TCK-0001");
+    over(sectionOf(target, "doing").querySelector(".lhead"));
+    await vi.waitFor(() => expect(asked.mock.calls.length).toBeGreaterThan(1)); // it runs
+    unmountBoard();
+    expect(ghosts()).toBe(0);
+    expect(stopped).toHaveBeenCalledWith(asked.mock.results.at(-1)!.value);
+    expect(press("Escape").defaultPrevented).toBe(false);
+    drop();
+    asked.mockRestore();
+    stopped.mockRestore();
+
+    // Between the press and the threshold: it never becomes a drag.
+    const again = await open("list");
+    cardOf(again, "TCK-0001").dispatchEvent(pointer("pointerdown", 10, 10));
+    unmountBoard();
+    window.dispatchEvent(pointer("pointermove", 40, 40));
+    expect(ghosts()).toBe(0);
+    drop();
+    await nothingSent();
+  });
+
+  it("list: a refetch mid-drag aims again, against the ticket's status by then", async () => {
+    const target = await open("list");
+    pickUp(target, "TCK-0001"); // todo
+    over(sectionOf(target, "doing").querySelector(".lhead"));
+    expect(cardOf(target, "TCK-0003").classList.contains("drop-before")).toBe(true);
+    // An agent starts it: doing is its own section now, it the last row.
+    api.tasks = api.tasks.map((row) =>
+      row.id === "TCK-0001" ? { ...row, status: "doing", card_rank: "z" } : row.id === "TCK-0003" ? { ...row, card_rank: "a" } : row,
+    );
+    invalidate("/api/tasks");
+    await until(() => expect(columnOf(target, "TCK-0001")).toBe("doing"));
+    expect(cardOf(target, "TCK-0001").classList.contains("dragging")).toBe(true);
+    expect(ghosts()).toBe(1);
+    drop();
+    expect(ghosts()).toBe(0);
+    await until(() => expect(bodies()).toEqual([{ id: "TCK-0001", position: { before: "TCK-0003" } }]));
+  });
+
+  it("list: the row under the pointer goes away: the drop appends; the dragged one: nothing", async () => {
+    const target = await open("list");
+    pickUp(target, "TCK-0003"); // doing
+    over(cardOf(target, "TCK-0002"), "top");
+    expect(target.querySelectorAll(".drop-before")).toHaveLength(1);
+    const gone = cardOf(target, "TCK-0002");
+    under = sectionOf(target, "todo"); // what the browser hits without it; the pointer rests
+    api.tasks = api.tasks.filter((row) => row.id !== "TCK-0002");
+    invalidate("/api/tasks");
+    await until(() => expect(gone.isConnected).toBe(false));
+    expect(target.querySelector(".drop-before, .drop-after")).toBeNull();
+    expect(sectionOf(target, "todo").querySelector(".lhead.drop-target")).not.toBeNull();
+    drop();
+    await until(() => expect(bodies()).toEqual([{ id: "TCK-0003", status: "todo", expect_revision: "r1" }]));
+
+    pickUp(target, "TCK-0001");
+    over(sectionOf(target, "done").querySelector(".lhead"));
+    api.tasks = api.tasks.filter((row) => row.id !== "TCK-0001");
+    invalidate("/api/tasks");
+    await until(() => expect(cardOf(target, "TCK-0001")).toBeNull());
+    expect(target.querySelector(".lhead.drop-target")).toBeNull();
+    drop();
+    expect(ghosts()).toBe(0);
+    await fetch("/api/health");
+    expect(patches()).toHaveLength(1);
+  });
+
+  it("list: a failed PATCH snaps the row back with the error", async () => {
+    const target = await open("list");
+    patchMode = "invalid";
+    pickUp(target, "TCK-0001");
+    over(cardOf(target, "TCK-0003"), "top");
+    drop();
+    expect(columnOf(target, "TCK-0001")).toBe("doing");
+    await until(() => expect(columnOf(target, "TCK-0001")).toBe("todo"));
+    await until(() => expect(target.querySelector('[data-testid="board-toast"]')?.textContent).toContain("invalid status"));
+  });
+
+  it("list: a picked row moves alone", async () => {
+    const target = await open("list");
+    press("j");
+    press("j");
+    press("x");
+    press("x");
+    expect([...target.querySelectorAll(".card.picked")].map((el) => el.getAttribute("data-id"))).toEqual(["TCK-0001", "TCK-0002"]);
+    pickUp(target, "TCK-0001");
+    over(sectionOf(target, "idea").querySelector(".lempty"));
+    drop();
+    await until(() => expect(bodies()).toEqual([{ id: "TCK-0001", status: "idea", expect_revision: "r1" }]));
+    expect(columnOf(target, "TCK-0002")).toBe("todo");
   });
 });

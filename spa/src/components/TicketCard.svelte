@@ -83,6 +83,8 @@
     onDelete,
     onPeek,
     variant = "card",
+    dragging = false,
+    dropEdge = null,
     parentTitle = null,
     onOpenParent,
     onShowChildren,
@@ -129,9 +131,12 @@
      * drawer instead of routing (the menu's "Open" still routes). */
     onPeek?: (ticket: Ticket) => void;
     /** TCK-0112: "row" = the list view's dense one-line anatomy (same
-     * link, selection, peek and menu semantics; no pointer DnD — the list
-     * moves status through the menu and the digit keys). */
+     * link, selection, peek, menu and drag semantics). */
     variant?: "card" | "row";
+    /** TCK-veh6: this row is being dragged (a copy follows the pointer). */
+    dragging?: boolean;
+    /** TCK-veh6: the edge where the dragged row would land. */
+    dropEdge?: "before" | "after" | null;
     /** TCK-0116: the parent's title for the chip's tooltip (Board's row
      * lookup — null when the parent is not on the board). */
     parentTitle?: string | null;
@@ -196,7 +201,6 @@
     // card is handed straight to the browser (the ghost can never fight a
     // scroll gesture). The kebab menu is the touch move path.
     if (!isDragPointer(event.pointerType)) return;
-    if (variant === "row") return; // TCK-0112: list rows never drag
     if (event.button !== 0) return;
     if ((event.target as Element).closest("[data-no-drag]")) return;
     if (!root) return;
@@ -231,13 +235,14 @@
     window.removeEventListener("pointercancel", onPointerCancel);
   }
 
-  function onPointerUp(): void {
+  function finish(cancelled: boolean): void {
     release();
     if (press?.active) {
-      onDragEnd(false);
+      onDragEnd(cancelled);
       // TCK-0098: the drop's click (if any) dispatches in this same task;
-      // a drop that lands OFF the card never clicks it — clear the flag
-      // after the task so it cannot swallow the next real click.
+      // a drop that lands OFF the card never clicks it, nor does a cancel —
+      // clear the flag after the task so it cannot swallow the next real
+      // click.
       setTimeout(() => {
         suppressClick = false;
       }, 0);
@@ -245,10 +250,12 @@
     press = null;
   }
 
+  function onPointerUp(): void {
+    finish(false);
+  }
+
   function onPointerCancel(): void {
-    release();
-    if (press?.active) onDragEnd(true);
-    press = null;
+    finish(true);
   }
 
   function onCardClick(event: MouseEvent): void {
@@ -306,6 +313,12 @@
         node.removeEventListener("pointerdown", onPointerDown);
         node.removeEventListener("click", onCardClick);
         node.removeEventListener("dragstart", noNativeDrag);
+        // A live drag outlives its card (a refetch may render it in another
+        // section); a press that has not become one goes with it.
+        if (press && !press.active) {
+          release();
+          press = null;
+        }
       },
     };
   }
@@ -316,6 +329,9 @@
   class:row={variant === "row"}
   class:selected
   class:picked
+  class:dragging
+  class:drop-before={dropEdge === "before"}
+  class:drop-after={dropEdge === "after"}
   data-testid="ticket-card"
   data-picked={picked ? "true" : undefined}
   data-id={ticket.id}
@@ -563,6 +579,27 @@
   }
   .card.row.picked {
     background: color-mix(in srgb, var(--tk-accent) 12%, transparent);
+  }
+  /* TCK-veh6: the dragged row keeps its slot; the line is where it will
+     land. */
+  .card.row.dragging {
+    opacity: 0.4;
+  }
+  .card.row.drop-before::before,
+  .card.row.drop-after::after {
+    background: var(--tk-accent);
+    content: "";
+    height: 2px;
+    left: 0;
+    pointer-events: none;
+    position: absolute;
+    right: 0;
+  }
+  .card.row.drop-before::before {
+    top: 0;
+  }
+  .card.row.drop-after::after {
+    bottom: -1px; /* over the hairline */
   }
   .card.row .open {
     align-items: center;
