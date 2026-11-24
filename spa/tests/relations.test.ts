@@ -13,8 +13,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RelationsPanel from "../src/components/RelationsPanel.svelte";
 import { flushSync } from "svelte";
-import { jsonResponse, mountInto, navigate, ok, apiUrl } from "./helpers.ts";
-import type { Ticket } from "../src/api/types.ts";
+import { apiUrl, captureDefault, jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
+import type { NotReadyReason, Ticket } from "../src/api/types.ts";
 import { router } from "../src/lib/router.svelte.ts";
 
 function ticketRow(id: string, title: string, status = "todo"): Ticket {
@@ -343,17 +343,56 @@ describe("RelationsPanel", () => {
     });
     // A short list grows no toggle.
     expect(target.querySelector('[data-testid="relations-toggle"]')).toBeNull();
-    target.querySelector<HTMLButtonElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
+    target.querySelector<HTMLAnchorElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
     flushSync();
     expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0003" });
   });
 
+  const EVERY_CHIP = {
+    id: "TCK-0001",
+    links: LINKS,
+    parent: { id: "TCK-0007", title: "The parent", status: "doing" },
+    children: [{ id: "TCK-0010", title: "A child", status: "done" }],
+    status: "todo",
+    notReady: [{ kind: "blocked", blocker: "TCK-0004", title: "Registry hardening" }] as NotReadyReason[],
+  };
+
+  it("every chip is a link: a plain click is the router's, the rest the browser's (TCK-hr1p)", () => {
+    const { target, destroy } = mountInto(RelationsPanel, { ...EVERY_CHIP, code: "TCK" });
+    const chips = [...target.querySelectorAll<HTMLAnchorElement>(".chip")];
+    expect(new Set(chips.map((chip) => chip.dataset.testid))).toEqual(
+      new Set(["readiness-blocker", "relations-parent-chip", "relations-child-chip", "relations-chip"]),
+    );
+    expect(chips.filter((chip) => chip.dataset.testid === "relations-chip")).toHaveLength(
+      LINKS.blocks.length + LINKS.blocked_by.length + LINKS.related.length,
+    );
+    for (const chip of chips) {
+      const id = chip.dataset.id!;
+      navigate("/TCK/t/TCK-0001");
+      expect(chip.tagName).toBe("A");
+      expect(chip.getAttribute("href")).toBe(`/TCK/t/${id}`);
+      expect(chip.draggable).toBe(false);
+      for (const modified of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+        expect(captureDefault(chip, modified), id).toBe(false);
+      }
+      expect(location.pathname).toBe("/TCK/t/TCK-0001");
+      expect(captureDefault(chip)).toBe(true);
+      expect(router.route).toEqual({ name: "detail", code: "TCK", id });
+    }
+    destroy();
+  });
+
   it("chips without a host code render inert (the shared-component contract)", async () => {
     navigate("/TCK/t/TCK-0001");
-    const { target } = mountInto(RelationsPanel, { id: "TCK-0001", links: LINKS });
-    target.querySelector<HTMLButtonElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
-    flushSync();
+    const { target, destroy } = mountInto(RelationsPanel, EVERY_CHIP);
+    const chips = [...target.querySelectorAll<HTMLAnchorElement>(".chip")];
+    expect(chips.length).toBeGreaterThan(4);
+    for (const chip of chips) {
+      expect(chip.hasAttribute("href")).toBe(false);
+      captureDefault(chip);
+    }
     expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0001" });
+    destroy();
   });
 
   it("the remove × carries a per-id accessible name; the resolved status paints the dot (TCK-0081)", async () => {
@@ -818,7 +857,7 @@ describe("RelationsPanel", () => {
     ]) {
       expect(target.querySelector(`[data-testid="${testid}"]`), testid).toBeNull();
     }
-    target.querySelector<HTMLButtonElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
+    target.querySelector<HTMLAnchorElement>('[data-testid="relations-chip"][data-id="TCK-0003"]')!.click();
     flushSync();
     expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0003" });
     expect(mutations).toEqual([]);

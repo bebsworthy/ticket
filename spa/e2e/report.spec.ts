@@ -12,7 +12,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { devices, expect, test, type Page } from "@playwright/test";
 import { useProject } from "./fixture.ts";
-import { paletteResult, selectInPreview } from "./helpers.ts";
+import { answerLeave, paletteResult, selectInPreview } from "./helpers.ts";
 
 const shots = process.env.TICKET_E2E_SHOTS ?? "";
 
@@ -162,10 +162,10 @@ test.describe("the report on the ticket page (spawned server, hermetic project)"
 
   test("unsaved drafts of all three save one after the other, none refused", async ({ page }) => {
     const id = r("RPT-0002");
-    page.on("dialog", (dialog) => void dialog.accept());
     await page.goto(`${p.base}/RPT/t/${id}`);
     for (const doc of ["desc", "spec", "report"]) {
       await tab(page, doc).click();
+      if (doc !== "desc") await answerLeave(page, "leave"); // the one before is unsaved
       if (doc === "desc") await page.keyboard.press("e");
       await page.getByTestId("editor-source").fill(`The ${doc}.\n`);
       await expect(tab(page, doc)).toContainText("•");

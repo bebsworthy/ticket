@@ -575,7 +575,14 @@ test.describe("assets panel (spawned server, hermetic temp project)", () => {
     await page.evaluate(() => location.reload()).catch(() => undefined); // refused: nothing loads
     await expect.poll(() => asked).toEqual(["beforeunload"]);
     await page.evaluate(() => document.querySelector<HTMLAnchorElement>('a[href$="/APN/themes"]')?.click());
-    expect(asked.slice(1)).toEqual(["This asset has unsaved edits — leave and lose them?"]);
+    // Over the editor, and Esc is the question's alone.
+    await expect(page.getByTestId("leave-question")).toHaveText("This asset has unsaved edits — leave and lose them?");
+    await expect(page.getByTestId("leave-stay")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("leave-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("asset-editor-unsaved")).toHaveCount(0);
+    await expect(source).toBeFocused();
+    expect(asked).toEqual(["beforeunload"]);
     await expect(page).toHaveURL(r(`${p.base}/APN/t/APN-0011`));
     await expect(source).toHaveValue("gone");
     await page.keyboard.press("Escape");

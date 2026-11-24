@@ -170,7 +170,7 @@ export function projectPath(code: string): string {
 
 /** Open the composer: it lives on Board and List, so go there first. */
 export function newTicketIn(code: string, preset: { parent?: string | null } = {}): void {
-  if (!isLaneView(router.route.name)) router.go(views.lanes(code));
-  // A refused navigation (unsaved edits) opens nothing.
   if (isLaneView(router.route.name)) requestNewTicket(preset);
+  // A refused navigation (unsaved edits) opens nothing.
+  else router.go(views.lanes(code), () => requestNewTicket(preset));
 }

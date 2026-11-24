@@ -247,10 +247,6 @@ describe("the three documents together", () => {
     for (const doc of DOCUMENTS) localStorage.setItem(draftKey(ID, doc), `My ${doc}.\n`);
   }
 
-  beforeEach(() => {
-    vi.stubGlobal("confirm", () => true); // leaving an unsaved tab
-  });
-
   for (const order of [
     ["desc", "spec", "report"],
     ["spec", "report", "desc"],
@@ -261,6 +257,7 @@ describe("the three documents together", () => {
       await open();
       for (const [index, doc] of order.entries()) {
         click(`tab-${doc}`);
+        router.answer(true); // leaving an unsaved tab
         await settled(() => expect(at("editor-source")?.dataset.tab).toBe(doc));
         await settled(() => expect(at<HTMLButtonElement>("editor-save")?.disabled).toBe(false));
         click("editor-save");
@@ -289,8 +286,9 @@ describe("the three documents together", () => {
       const unload = new Event("beforeunload", { cancelable: true });
       window.dispatchEvent(unload);
       expect(unload.defaultPrevented).toBe(true);
-      vi.stubGlobal("confirm", () => false);
       router.go("/EDT/board");
+      expect(router.leaving?.question).toBe("This ticket has unsaved edits — leave? (kept as a draft)");
+      router.answer(false);
       expect(location.pathname).toBe(`/EDT/t/${ID}`);
 
       sse({ type: "task", kind: "updated", id: ID, rev: "elsewhere" } as SseEvent);

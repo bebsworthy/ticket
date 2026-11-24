@@ -3,7 +3,7 @@
   // (blocks / blocked-by / related) with title chips, an "+ add" picker and
   // remove (DELETE link). Built as a SHARED component: the contract is
   // {id, links, theme?, chain?, code?, onChanged}. TCK-0081: chips navigate
-  // palette-style (needs `code`), lists longer than five fold behind a
+  // palette-style (needs `code`; links since TCK-hr1p), lists longer than five fold behind a
   // `show all N` toggle, and the remove `×` carries a per-id accessible
   // name on a ~24px target. TCK-0093: closed/tombstoned blockers render
   // as satisfied (dimmed + struck), matching the board's open-blocker badge.
@@ -124,6 +124,18 @@
      * lists. Hosts without it get none. */
     notReady?: NotReadyReason[];
   } = $props();
+
+  /** A chip's link; none without a project (the chip is then inert). */
+  const ticketHref = (ticket: string): string | undefined =>
+    code ? `/${code}/t/${encodeURIComponent(ticket)}` : undefined;
+
+  /** A plain click on a chip routes in-app; the rest is the browser's. */
+  function follow(event: MouseEvent & { currentTarget: HTMLAnchorElement }): void {
+    const href = event.currentTarget.getAttribute("href");
+    if (href === null || !isPlainClick(event)) return;
+    event.preventDefault();
+    router.go(href);
+  }
 
   /** The tickets under this one, on Board or List — whichever was last. */
   const childrenHref = (project: string): string =>
@@ -486,15 +498,14 @@
         <span class="blocked">Blocked by</span>
         {#each strip.blockers as blocker (`${blocker.blocker} ${blocker.via ?? ""}`)}
           <span class="by">
-            <button
-              type="button"
+            <a
               class="chip"
+              href={ticketHref(blocker.blocker)}
+              draggable="false"
               data-testid="readiness-blocker"
               data-id={blocker.blocker}
               title={blockerText(blocker)}
-              onclick={() => {
-                if (code) router.go(`/${code}/t/${blocker.blocker}`);
-              }}>{blocker.blocker}</button
+              onclick={follow}>{blocker.blocker}</a
             >{#if blocker.via}<span class="via">{" "}via {blocker.via}</span>{/if}
           </span>
         {/each}
@@ -537,19 +548,18 @@
       <h4 class="tk-field-label">Parent</h4>
       <ul>
         <li>
-          <button
-            type="button"
+          <a
             class="chip"
+            href={ticketHref(parent.id)}
+            draggable="false"
             data-testid="relations-parent-chip"
             data-id={parent.id}
             title={`${parent.id} · ${parent.title} — ${parent.status}`}
-            onclick={() => {
-              if (code) router.go(`/${code}/t/${parent!.id}`);
-            }}
+            onclick={follow}
           >
             <span class="dot" style={`--st:${statusColor(parent.status)}`} aria-hidden="true"></span>
             <span class="chip-text">{parent.id} · {parent.title}</span>
-          </button>
+          </a>
           {#if !readonly}
             <span class="row-actions">
               <button
@@ -614,21 +624,20 @@
       <ul>
         {#each shownChildren as child (child.id)}
           <li>
-            <button
-              type="button"
+            <a
               class="chip"
               class:satisfied={isClosedStatus(child.status)}
+              href={ticketHref(child.id)}
+              draggable="false"
               data-testid="relations-child-chip"
               data-id={child.id}
               data-status={child.status}
               title={`${child.id} · ${child.title} — ${child.status}`}
-              onclick={() => {
-                if (code) router.go(`/${code}/t/${child.id}`);
-              }}
+              onclick={follow}
             >
               <span class="dot" style={`--st:${statusColor(child.status)}`} aria-hidden="true"></span>
               <span class="chip-text">{child.id} · {child.title}</span>
-            </button>
+            </a>
             {#if !readonly}
               <button
                 type="button"
@@ -679,22 +688,21 @@
         <ul>
           {#each (expandedLists[list.key] ? links[list.key] : links[list.key].slice(0, CAP)) as entry (entry)}
             <li>
-              <!-- TCK-0081: the chip IS the navigation (the similar-panel
-                   row contract) — one click opens the target ticket; the
-                   full `id · title` rides the tooltip. Inert when the host
-                   passes no project code (unit mounts). -->
-              <button
-                type="button"
+              <!-- TCK-0081: the chip IS the navigation — one click opens
+                   the target ticket; the full `id · title` rides the
+                   tooltip. Inert when the host passes no project code
+                   (unit mounts). -->
+              <a
                 class="chip"
                 class:satisfied={satisfied(list.key, entry)}
+                href={ticketHref(entry)}
+                draggable="false"
                 data-testid="relations-chip"
                 data-id={entry}
                 data-satisfied={satisfied(list.key, entry) ? "" : undefined}
                 title={(known[entry]?.title ? `${entry} · ${known[entry].title}` : entry) +
                   (satisfied(list.key, entry) ? ` — ${known[entry]?.deleted_at ? "deleted" : known[entry]?.status}, no longer blocking` : "")}
-                onclick={() => {
-                  if (code) router.go(`/${code}/t/${entry}`);
-                }}
+                onclick={follow}
               >
                 {#if known[entry]?.status}
                   <span
@@ -706,7 +714,7 @@
                 <span class="chip-text">
                   {entry}{known[entry]?.title ? ` · ${known[entry]?.title}` : ""}
                 </span>
-              </button>
+              </a>
               {#if !readonly}
                 <button
                   type="button"
@@ -837,8 +845,9 @@
     gap: var(--tk-space-1);
     justify-content: space-between;
   }
-  /* TCK-0081: the chip is a BUTTON now (navigation) wearing the same
-     skin — flex so the status dot and the ellipsized text share the row. */
+  /* The chip is a link (TCK-hr1p) with a button's manners: no underline,
+     no text selection, the touch floor — flex so the status dot and the
+     ellipsized text share the row. */
   .chip {
     align-items: center;
     background: none;
@@ -849,11 +858,18 @@
     display: inline-flex;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-1);
+    line-height: normal;
     max-width: 100%;
     min-width: 0;
     overflow: hidden;
     padding: 2px var(--tk-space-2);
-    text-align: left;
+    text-decoration: none;
+    user-select: none;
+  }
+  @media (pointer: coarse) {
+    .chip {
+      min-height: 2.25rem;
+    }
   }
   .chip:hover,
   .chip:focus-visible {

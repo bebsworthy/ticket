@@ -363,15 +363,16 @@
   /** The document on screen (Comments and Questions have no pane). */
   const activePane = $derived(isDocument(tab) ? panes[tab] : null);
 
-  function switchTab(next: Tab): void {
-    if (next === tab) return;
-    if (
-      activePane?.dirty &&
-      !confirm(`The ${tab} pane has unsaved changes — leave it? (kept as a draft)`)
-    ) {
-      return;
-    }
-    tab = next;
+  /** Show `next`; `then` runs once it is shown. A dirty pane asks first
+   * (TCK-hr1p). */
+  function switchTab(next: Tab, then?: () => void): void {
+    const show = (): void => {
+      tab = next;
+      then?.();
+    };
+    if (next !== tab && activePane?.dirty) {
+      router.ask(`The ${tab} pane has unsaved changes — leave it? (kept as a draft)`, show);
+    } else show();
   }
 
   // --- toasts ------------------------------------------------------------------------
@@ -459,8 +460,7 @@
       router.go(specEditHref(id));
       return;
     }
-    switchTab("spec");
-    if (tab === "spec") void startEditing();
+    switchTab("spec", () => void startEditing());
   }
 
   /** The fix: move the parent to the suggestion — through patchMeta when
@@ -787,9 +787,10 @@
 
   $effect(() => {
     router.setLeaveGuard(() => {
-      if (assetEditorDirty && !confirm("This asset has unsaved edits — leave and lose them?")) return false;
-      if (!anyDirty()) return true;
-      return confirm("This ticket has unsaved edits — leave? (kept as a draft)");
+      const questions: string[] = [];
+      if (assetEditorDirty) questions.push("This asset has unsaved edits — leave and lose them?");
+      if (anyDirty()) questions.push("This ticket has unsaved edits — leave? (kept as a draft)");
+      return questions.length > 0 ? questions.join("\n") : null;
     });
     return () => router.setLeaveGuard(null);
   });
@@ -842,10 +843,12 @@
   /** A Comments-tab row click: switch to the thread's document, then open
    * its popover on the anchor (the threads chip's jump, TCK-0061). A
    * dirty pane has no overlays (the lock), so it says so instead. */
-  async function jumpToComment(row: CommentView): Promise<void> {
+  function jumpToComment(row: CommentView): void {
+    switchTab(row.target, () => void openThread(row));
+  }
+
+  async function openThread(row: CommentView): Promise<void> {
     const target = row.target;
-    switchTab(target);
-    if (tab !== target) return; // the dirty-leave confirm said no
     await tick();
     if (!docview?.openThreadFor(row.id)) {
       toast(
@@ -1838,7 +1841,7 @@
                       class="thread-quote"
                       data-testid="comment-row-open"
                       title="show this thread in the {DOC_NAMES[row.target]}"
-                      onclick={() => void jumpToComment(row)}
+                      onclick={() => jumpToComment(row)}
                     >{excerpt(row.src_text)}</button>
                     <div class="thread-body" data-testid="comment-row-text">
                       <MarkdownView source={row.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} {refs} />

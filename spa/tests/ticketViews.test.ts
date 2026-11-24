@@ -203,6 +203,29 @@ describe("a ticket page's origin", () => {
     expect(originOf("TCK")).toEqual(origin);
   });
 
+  it("what goes into history can be cloned, from a ticket with an origin too (TCK-hr1p)", () => {
+    // A browser clones the state and throws on a Svelte proxy; jsdom keeps it.
+    const states: unknown[] = [];
+    for (const how of ["pushState", "replaceState"] as const) {
+      const real = history[how].bind(history);
+      vi.spyOn(history, how).mockImplementation((state, unused, url) => {
+        states.push(structuredClone(state));
+        real(state, unused, url);
+      });
+    }
+    navigate("/TCK/list?theme=web-ui");
+    const origin = { section: "list", url: "/TCK/list?theme=web-ui" };
+    router.go("/TCK/t/TCK-0001");
+    router.go("/TCK/t/TCK-0002");
+    expect(router.route).toEqual({ name: "detail", code: "TCK", id: "TCK-0002" });
+    window.dispatchEvent(new PopStateEvent("popstate")); // a reload re-reads the entry
+    router.go("/TCK/t/TCK-0003");
+    router.replace("/TCK/t/TCK-0004");
+    expect(states.slice(-4)).toEqual([{ from: origin }, { from: origin }, { from: origin }, { from: origin }]);
+    expect(originOf("TCK")).toEqual(origin);
+    vi.restoreAllMocks();
+  });
+
   it("the inboxes and the question page count as Questions; themes as Themes", () => {
     for (const [path, section] of [
       ["/q", "questions"],
@@ -241,13 +264,20 @@ describe("new ticket", () => {
     expect(consumeNewTicketRequest()).toEqual({ parent: "TCK-0001" });
   });
 
-  it("a refused navigation asks for nothing", () => {
+  it("with unsaved edits it opens on Leave only", () => {
     navigate("/TCK/t/TCK-0001");
-    router.setLeaveGuard(() => false);
+    router.setLeaveGuard(() => "leave?");
     newTicketIn("TCK");
-    router.setLeaveGuard(null);
     expect(here()).toBe("/TCK/t/TCK-0001");
     expect(consumeNewTicketRequest()).toBe(false);
+    router.answer(false);
+    expect(here()).toBe("/TCK/t/TCK-0001");
+    expect(consumeNewTicketRequest()).toBe(false);
+    newTicketIn("TCK", { parent: "TCK-0001" });
+    router.answer(true);
+    router.setLeaveGuard(null);
+    expect(here()).toMatch(/^\/TCK\/(board|list)/);
+    expect(consumeNewTicketRequest()).toEqual({ parent: "TCK-0001" });
   });
 });
 

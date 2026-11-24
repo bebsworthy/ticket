@@ -18,7 +18,8 @@
 //    comment anchored to the edited doc).
 //  - the relations picker add/remove, reflected in the panel AND in the
 //    other tab's board badge via SSE.
-//  - the dirty guards (tab switch + route leave, native confirm).
+//  - the dirty guards (tab switch + route leave: the app's dialog; every
+//    other way out is e2e/leave.spec.ts).
 //  - esc (detail) — back to the board, dirty-guarded, picker deferred
 //    (TCK-0048).
 //  - TCK-0099: the breadcrumb + active Board nav, the sticky doc toolbar
@@ -27,6 +28,7 @@
 
 import { expect, test } from "@playwright/test";
 import { useProject } from "./fixture.ts";
+import { answerLeave } from "./helpers.ts";
 
 /** The client canonicalizer's expectation (TCK-0005: CRLF/CR → LF, strip a
  * leading BOM, exactly one trailing LF, empty stays empty). */
@@ -231,7 +233,7 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     }
   });
 
-  test("dirty guards: tab switch and route leave confirm; dismiss keeps the editor", async ({ page }) => {
+  test("dirty guards: tab switch and route leave ask; Stay keeps the editor", async ({ page }) => {
     await page.goto(r(`${p.base}/EDT/t/EDT-0001`));
     // D4 (TCK-0035): read by default — open an explicit edit session.
     await page.getByTestId("editor-edit").click();
@@ -239,14 +241,15 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(source).toBeVisible();
     await source.fill("unsaved on purpose\n");
 
-    // Dismiss the tab-switch confirm → the desc tab stays.
-    page.once("dialog", (dialog) => dialog.dismiss());
+    // Stay → the desc tab stays.
+    const paneQuestion = "The desc pane has unsaved changes — leave it? (kept as a draft)";
     await page.getByTestId("tab-spec").click();
+    await answerLeave(page, "stay", paneQuestion);
     await expect(page.getByTestId("editor-source")).toHaveAttribute("data-tab", "desc");
 
-    // Accept → the switch happens (the desc draft is kept per tab).
-    page.once("dialog", (dialog) => dialog.accept());
+    // Leave → the switch happens (the desc draft is kept per tab).
     await page.getByTestId("tab-spec").click();
+    await answerLeave(page, "leave", paneQuestion);
     await expect(page.getByTestId("editor-source")).toHaveAttribute("data-tab", "spec");
 
     // The spec pane is clean; going back to desc restores the draft.
@@ -254,12 +257,13 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await page.getByTestId("tab-desc").click();
     await expect(source).toHaveValue("unsaved on purpose\n");
 
-    // Route leave guard: dismiss keeps the editor; accept navigates.
-    page.once("dialog", (dialog) => dialog.dismiss());
+    // Route leave guard: Stay keeps the editor; Leave navigates.
+    const question = "This ticket has unsaved edits — leave? (kept as a draft)";
     await page.getByTestId("nav-board").click();
+    await answerLeave(page, "stay", question);
     await expect(page.getByTestId("detail")).toBeVisible();
-    page.once("dialog", (dialog) => dialog.accept());
     await page.getByTestId("nav-board").click();
+    await answerLeave(page, "leave", question);
     await expect(page.getByTestId("board")).toBeVisible();
   });
 
@@ -270,11 +274,11 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await page.goto(r(`${p.base}/EDT/t/EDT-0001`));
     await expect(page.getByTestId("detail")).toBeVisible();
 
-    // Clean Escape → straight back to the board (no confirm).
+    // Clean Escape → straight back to the board (no question).
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("board")).toBeVisible();
 
-    // Dirty Escape: dismissed confirm keeps the editor…
+    // Dirty Escape: Stay keeps the editor…
     await page.goto(r(`${p.base}/EDT/t/EDT-0001`));
     await page.getByTestId("editor-edit").click();
     const source = page.getByTestId("editor-source");
@@ -284,12 +288,12 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     // so it is no longer an inert blur target) — Esc with focus outside
     // a typing target is what routes home.
     await source.blur();
-    page.once("dialog", (dialog) => dialog.dismiss());
     await page.keyboard.press("Escape");
+    await answerLeave(page, "stay");
     await expect(page.getByTestId("detail")).toBeVisible();
-    // …accepted confirm navigates (the draft stays as a crash guard).
-    page.once("dialog", (dialog) => dialog.accept());
+    // …Leave navigates (the draft stays as a crash guard).
     await page.keyboard.press("Escape");
+    await answerLeave(page, "leave");
     await expect(page.getByTestId("board")).toBeVisible();
   });
 

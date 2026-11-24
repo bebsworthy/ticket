@@ -664,17 +664,7 @@ describe("esc-to-board on the detail route (TCK-0048)", () => {
   // Escape routes home through the SAME leave guard the nav buttons use,
   // deferring to typing targets, the global overlays (palette/help), an
   // in-flight save, and the detail-local floating surfaces.
-  const confirmState = { count: 0, next: true };
-  const confirmImpl = (): boolean => {
-    confirmState.count += 1;
-    return confirmState.next;
-  };
-
-  beforeEach(() => {
-    confirmState.count = 0;
-    confirmState.next = true;
-    vi.stubGlobal("confirm", confirmImpl);
-  });
+  const TICKET_QUESTION = "This ticket has unsaved edits — leave? (kept as a draft)";
 
   afterEach(() => {
     palette.open = false;
@@ -705,28 +695,30 @@ describe("esc-to-board on the detail route (TCK-0048)", () => {
     pressEscape();
     expect(location.pathname).toBe("/EDT/board");
     expect(router.route).toEqual({ name: "board", code: "EDT" });
-    expect(confirmState.count).toBe(0); // clean: the leave guard never asks
+    expect(router.leaving).toBeNull(); // clean: the leave guard never asks
     navigate("/EDT/t/EDT-0001");
   });
 
-  it("a dirty Esc with the confirm dismissed stays on the detail", async () => {
+  it("a dirty Esc asks; Stay stays on the detail", async () => {
     const target = mountDetail(new ProjectFeed());
     await openEditor(target);
     typeInto('[data-testid="editor-source"]', "unsaved on purpose\n");
-    confirmState.next = false;
     pressEscape();
-    expect(confirmState.count).toBe(1);
+    expect(router.leaving?.question).toBe(TICKET_QUESTION);
+    router.answer(false);
+    expect(router.leaving).toBeNull();
     expect(location.pathname).toBe("/EDT/t/EDT-0001");
     expect(router.route).toEqual({ name: "detail", code: "EDT", id: ID });
     navigate("/EDT/t/EDT-0001");
   });
 
-  it("a dirty Esc with the confirm accepted navigates; the draft survives in localStorage", async () => {
+  it("a dirty Esc answered Leave navigates; the draft survives in localStorage", async () => {
     const target = mountDetail(new ProjectFeed());
     await openEditor(target);
     typeInto('[data-testid="editor-source"]', "precious draft\n");
     pressEscape();
-    expect(confirmState.count).toBe(1);
+    expect(location.pathname).toBe("/EDT/t/EDT-0001"); // not yet
+    router.answer(true);
     expect(location.pathname).toBe("/EDT/board");
     expect(router.route).toEqual({ name: "board", code: "EDT" });
     expect(localStorage.getItem(`ticket.spa.draft.${ID}.desc`)).toBe("precious draft\n");
@@ -745,23 +737,80 @@ describe("esc-to-board on the detail route (TCK-0048)", () => {
     help.open = true;
     pressEscape();
     expect(location.pathname).toBe("/EDT/t/EDT-0001");
-    expect(confirmState.count).toBe(0);
+    expect(router.leaving).toBeNull();
   });
 
   it("Esc in the source textarea blurs first; the second Esc navigates", async () => {
     const target = mountDetail(new ProjectFeed());
     await openEditor(target);
-    typeInto('[data-testid="editor-source"]', "typed\n"); // dirty — a nav WOULD confirm
+    typeInto('[data-testid="editor-source"]', "typed\n"); // dirty — a nav WOULD ask
     const area = document.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!;
     area.focus();
     area.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     flushSync();
     expect(document.activeElement).not.toBe(area); // blurred by the element handler
-    expect(location.pathname).toBe("/EDT/t/EDT-0001"); // no nav, no confirm
-    expect(confirmState.count).toBe(0);
-    pressEscape(); // focus is off the textarea now → routes home (confirm accepted)
+    expect(location.pathname).toBe("/EDT/t/EDT-0001"); // no nav, no question
+    expect(router.leaving).toBeNull();
+    pressEscape(); // focus is off the textarea now → routes home, asked
+    expect(router.leaving?.question).toBe(TICKET_QUESTION);
+    router.answer(true);
     expect(location.pathname).toBe("/EDT/board");
-    expect(confirmState.count).toBe(1);
+    navigate("/EDT/t/EDT-0001");
+  });
+});
+
+describe("leaving a dirty pane (TCK-hr1p)", () => {
+  function tabOn(target: HTMLElement, doc: string): boolean {
+    return target.querySelector(`[data-testid="tab-${doc}"]`)!.classList.contains("active");
+  }
+
+  async function dirtyDesc(): Promise<HTMLElement> {
+    const target = mountDetail(new ProjectFeed());
+    await waitFor(() => {
+      flushSync();
+      if (!target.querySelector('[data-testid="editor-edit"]')) throw new Error("no edit button yet");
+    });
+    target.querySelector<HTMLButtonElement>('[data-testid="editor-edit"]')!.click();
+    await waitFor(() => {
+      if (!target.querySelector('[data-testid="editor-source"]')) throw new Error("not loaded");
+    });
+    typeInto('[data-testid="editor-source"]', "unsaved\n");
+    return target;
+  }
+
+  it("another tab asks: Stay keeps the pane, Leave shows the tab", async () => {
+    vi.stubGlobal("confirm", () => {
+      throw new Error("native confirm");
+    });
+    const target = await dirtyDesc();
+    const spec = target.querySelector<HTMLButtonElement>('[data-testid="tab-spec"]')!;
+    spec.click();
+    flushSync();
+    expect(router.leaving?.question).toBe("The desc pane has unsaved changes — leave it? (kept as a draft)");
+    expect(tabOn(target, "desc")).toBe(true);
+    router.answer(false);
+    flushSync();
+    expect(tabOn(target, "desc")).toBe(true);
+    spec.click();
+    router.answer(true);
+    flushSync();
+    expect(tabOn(target, "spec")).toBe(true);
+    // The spec pane is clean: back without a question.
+    target.querySelector<HTMLButtonElement>('[data-testid="tab-desc"]')!.click();
+    flushSync();
+    expect(router.leaving).toBeNull();
+    expect(target.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!.value).toBe("unsaved\n");
+  });
+
+  it("the page gone, its question goes too", async () => {
+    const target = await dirtyDesc();
+    target.querySelector<HTMLButtonElement>('[data-testid="tab-spec"]')!.click();
+    expect(router.leaving).not.toBeNull();
+    teardown();
+    teardown = () => {};
+    expect(router.leaving).toBeNull();
+    router.go("/EDT/themes"); // nothing guards any more
+    expect(location.pathname).toBe("/EDT/themes");
     navigate("/EDT/t/EDT-0001");
   });
 });

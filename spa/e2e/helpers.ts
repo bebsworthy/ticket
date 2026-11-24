@@ -119,3 +119,13 @@ export async function pickTheme(page: Page, mode: "system" | "light" | "dark"): 
   await page.getByTestId(`theme-mode-${mode}`).click();
   await expect(page.getByTestId("theme-menu")).toHaveCount(0);
 }
+
+/** Answer the app's leave question (TCK-hr1p), which must be `question`
+ * when given. */
+export async function answerLeave(page: Page, answer: "stay" | "leave", question?: string): Promise<void> {
+  const dialog = page.getByTestId("leave-dialog");
+  await expect(dialog).toBeVisible();
+  if (question !== undefined) await expect(dialog.getByTestId("leave-question")).toHaveText(question);
+  await dialog.getByTestId(`leave-${answer}`).click();
+  await expect(dialog).toHaveCount(0);
+}

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { writeKindFiles } from "./assetFiles.ts";
 import { trackWrites, useProject, type Project } from "./fixture.ts";
-import { questionCard, selectInPreview } from "./helpers.ts";
+import { answerLeave, questionCard, selectInPreview } from "./helpers.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -230,10 +230,10 @@ test.describe("inserting (spawned server, hermetic temp project)", () => {
       await held;
       await route.continue();
     });
-    page.on("dialog", (dialog) => void dialog.accept()); // leaving a dirty pane
     await caretAt(area, "here");
     await dropFiles(area, "drop", [{ name: "slow.txt", type: "text/plain" }]);
     await page.getByTestId("tab-spec").click();
+    await answerLeave(page, "leave"); // the placeholder is unsaved
     await expect(area).toHaveValue("Spec text\n");
     release();
     await expect.poll(async () => (await assetsOf(p, "INS", "INS-0001")).map((row) => row.filename)).toContain("slow.txt");

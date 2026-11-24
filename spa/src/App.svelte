@@ -12,6 +12,7 @@
   import { GlobalFeed, ProjectFeed } from "./events/feed.svelte.ts";
   import CommandPalette from "./components/CommandPalette.svelte";
   import ShortcutHelp from "./components/ShortcutHelp.svelte";
+  import LeaveDialog from "./components/LeaveDialog.svelte";
   import TicketRefMenu from "./components/TicketRefMenu.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import { isTicketView } from "./lib/lastView.ts";
@@ -179,6 +180,7 @@
     <ShortcutHelp />
     <TicketRefMenu />
   {/if}
+  {#if router.leaving}<LeaveDialog question={router.leaving.question} />{/if}
 </div>
 
 <style>

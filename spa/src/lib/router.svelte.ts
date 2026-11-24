@@ -26,6 +26,7 @@
 // when it is shortcode-shaped (TCK-0100: the 404 renders inside the shell,
 // with that project's nav and a link back to it).
 
+import { flushSync } from "svelte";
 import { isTicketView, lastView, type TicketView } from "./lastView.ts";
 import { jumpIdFor } from "./paletteJump.ts";
 
@@ -48,6 +49,13 @@ export type Section = TicketView | "themes" | "questions";
 export interface Origin {
   section: Section;
   url: string;
+}
+
+/** A question before leaving (TCK-hr1p): LeaveDialog shows it, `run` is
+ * what the answer Leave does. */
+export interface LeaveRequest {
+  question: string;
+  run: () => void;
 }
 
 /** A shortcode-shaped first segment (letters + digits, letter first). */
@@ -176,15 +184,18 @@ function storedOrigin(): Origin | null {
 
 class Router {
   route = $state<Route>(current());
-  /** The current entry's origin (a ticket page's; null elsewhere). */
-  from = $state<Origin | null>(storedOrigin());
+  /** The current entry's origin (a ticket page's; null elsewhere). Raw: it
+   * goes back into `history.state`, which cannot clone a proxy (TCK-hr1p). */
+  from = $state.raw<Origin | null>(storedOrigin());
   private listeners = new Set<() => void>();
 
   // A dirty-editor leave guard (TCK-0025): consulted on programmatic
-  // navigation only (beforeunload covers reload/close). Returning false
-  // cancels the go(); popstate/back cannot be cancelled and stays
-  // unguarded — LOGGED as a v1 boundary.
-  private leaveGuard: (() => boolean) | null = null;
+  // navigation only (beforeunload covers reload/close). It gives the
+  // question to ask, or null when nothing would be lost; popstate/back
+  // cannot be cancelled and stays unguarded — LOGGED as a v1 boundary.
+  private leaveGuard: (() => string | null) | null = null;
+  /** The question being asked (TCK-hr1p), if any. */
+  leaving = $state.raw<LeaveRequest | null>(null);
 
   constructor() {
     window.addEventListener("popstate", () => {
@@ -223,22 +234,44 @@ class Router {
     return { section, url: `${location.pathname}${search ? `?${search}` : ""}` };
   }
 
-  /** Install/replace the leave guard (null clears — route teardown). */
-  setLeaveGuard(guard: (() => boolean) | null): void {
+  /** Install/replace the leave guard (null clears — route teardown: what
+   * it was asking is dropped). */
+  setLeaveGuard(guard: (() => string | null) | null): void {
     this.leaveGuard = guard;
+    if (guard === null) this.leaving = null;
   }
 
-  /** TCK-0111: would the leave guard let the current view go? (Board's
-   * peek consults it before swapping or closing an embedded detail.) */
-  canLeave(): boolean {
-    return this.leaveGuard === null || this.leaveGuard();
+  /** Do `run`, which takes the current view away (TCK-0111: a peek's swap
+   * or close too): now when the leave guard has no question, else on the
+   * answer Leave. Never do early what only follows a move that happens. */
+  leave(run: () => void): void {
+    const question = this.leaveGuard?.() ?? null;
+    if (question === null) run();
+    else this.ask(question, run);
   }
 
-  /** Programmatic navigation (pushState + notify). */
-  go(path: string): void {
+  /** Ask `question`; `run` on Leave. One question at a time: a second one
+   * takes the first one's place. */
+  ask(question: string, run: () => void): void {
+    this.leaving = { question, run };
+  }
+
+  /** The answer to the question being asked. The dialog goes first: the
+   * focus is the page's again before anything moves it. */
+  answer(leave: boolean): void {
+    const request = this.leaving;
+    this.leaving = null;
+    if (request === null || !leave) return;
+    flushSync();
+    request.run();
+  }
+
+  /** Programmatic navigation (pushState + notify). `then` runs once there:
+   * never when the leave guard's question is answered Stay. */
+  go(path: string, then?: () => void): void {
     const target = parseRoute(new URL(path, location.origin).pathname);
     const from = target.name === "detail" ? this.here(target.code) : null;
-    this.push(path, from && { from });
+    this.push(path, from && { from }, then);
   }
 
   /** TCK-r08t: the project picker, asked for. The history entry says so,
@@ -253,10 +286,12 @@ class Router {
     return (history.state as { picker?: unknown } | null)?.picker === true;
   }
 
-  private push(path: string, state: unknown): void {
-    if (this.leaveGuard !== null && !this.leaveGuard()) return;
-    history.pushState(state, "", path);
-    this.set(current());
+  private push(path: string, state: unknown, then?: () => void): void {
+    this.leave(() => {
+      history.pushState(state, "", path);
+      this.set(current());
+      then?.();
+    });
   }
 
   /** Replace without history (the root -> primary redirect). One ticket

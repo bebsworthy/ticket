@@ -87,18 +87,32 @@ describe("createPeek", () => {
     expect(location.search).toBe("");
   });
 
-  it("the leave guard vetoes a swap and a close; guard: false skips it", () => {
+  it("the leave guard asks before a swap and a close; guard: false skips it", () => {
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
     const peek = createPeek();
     peek.show("TCK-0001");
-    router.setLeaveGuard(() => false);
+    router.setLeaveGuard(() => "leave?");
     peek.show("TCK-0002");
     expect(peek.id).toBe("TCK-0001");
+    expect(router.leaving?.question).toBe("leave?");
+    router.answer(false);
+    expect([peek.id, location.search]).toEqual(["TCK-0001", "?q=q-a&peek=TCK-0001"]);
+    peek.show("TCK-0002");
+    router.answer(true); // the swap itself: replaced, not pushed
+    expect([peek.id, location.search]).toEqual(["TCK-0002", "?q=q-a&peek=TCK-0002"]);
     peek.close();
-    expect(peek.id).toBe("TCK-0001");
+    router.answer(false);
+    expect(peek.id).toBe("TCK-0002");
+    expect(back).not.toHaveBeenCalled();
+    peek.close();
+    router.answer(true);
+    expect(peek.id).toBeNull();
+    expect(back).toHaveBeenCalledTimes(1);
     const free = createPeek({ param: "decide", guard: false });
     free.show("q-a");
     free.show("q-b");
     expect(free.id).toBe("q-b");
+    expect(router.leaving).toBeNull();
   });
 
   it("popstate re-reads the param (Back closes, Forward reopens)", () => {

@@ -6,8 +6,9 @@
 // - Opening from closed PUSHES one history entry (Back closes it);
 //   swapping the shown id REPLACES it; closing steps BACK over this
 //   peek's own push (no dangling entry), else replaces.
-// - Every move asks `router.canLeave()` first (unless `guard: false`): a
-//   dirty embedded editor must never vanish under a swap or a close.
+// - Every move goes through `router.leave()` (unless `guard: false`): a
+//   dirty embedded editor must never vanish under a swap or a close. One
+//   that is asked about happens on the answer Leave, or not at all.
 // - `onPopState` re-reads the param (the router keeps a same-route view
 //   mounted) and re-asserts the host's live URL over the older entry.
 // - Every entry it writes keeps `history.state` (a ticket page's origin,
@@ -52,7 +53,7 @@ export interface PeekOptions {
   url?: (id: string | null) => string;
   /** Hand focus back to the opener on close. */
   restoreFocus?: boolean;
-  /** Ask `router.canLeave()` before a swap or a close (default true: the
+  /** Go through `router.leave()` for a swap or a close (default true: the
    * drawer holds an embedded editor). The ticket page's side column
    * holds none, so its moves never prompt over the page's own drafts. */
   guard?: boolean;
@@ -71,14 +72,14 @@ export interface Peek {
   sync(): void;
   /** The host's `popstate` handler. */
   onPopState(): void;
-  /** The host's Esc: true when it closed the peek. */
+  /** The host's Esc: true when it was the peek's (closed, or asked). */
   onEscape(event: KeyboardEvent): boolean;
 }
 
 export function createPeek(options: PeekOptions = {}): Peek {
   const param = options.param ?? "peek";
   const url = options.url ?? ((id: string | null) => withParam(param, id));
-  const canLeave = (): boolean => options.guard === false || router.canLeave();
+  const leave = (run: () => void): void => (options.guard === false ? run() : router.leave(run));
   let id = $state<string | null>(new URLSearchParams(location.search).get(param));
   // True while the current history entry is the one this peek pushed.
   let pushed = false;
@@ -95,7 +96,10 @@ export function createPeek(options: PeekOptions = {}): Peek {
   }
 
   function close(): void {
-    if (id === null || !canLeave()) return;
+    if (id !== null) leave(closeNow);
+  }
+
+  function closeNow(): void {
     id = null;
     if (returning) {
       // Opened and closed before the step back landed: nothing was pushed.
@@ -109,24 +113,28 @@ export function createPeek(options: PeekOptions = {}): Peek {
     refocus();
   }
 
+  function open(next: string, from?: HTMLElement | null): void {
+    id = next;
+    const active = document.activeElement;
+    opener = from ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+    if (returning) return;
+    history.pushState(history.state, "", url(next));
+    pushed = true;
+  }
+
+  function swap(next: string): void {
+    id = next;
+    if (!returning) history.replaceState(history.state, "", url(next));
+  }
+
   return {
     get id() {
       return id;
     },
     show(next: string, from?: HTMLElement | null): void {
       if (id === next) return;
-      if (id !== null && !canLeave()) return;
-      const opening = id === null;
-      id = next;
-      if (opening) {
-        const active = document.activeElement;
-        opener = from ?? (active instanceof HTMLElement && active !== document.body ? active : null);
-        if (returning) return;
-        history.pushState(history.state, "", url(next));
-        pushed = true;
-      } else if (!returning) {
-        history.replaceState(history.state, "", url(next));
-      }
+      if (id === null) open(next, from);
+      else leave(() => swap(next));
     },
     close,
     sync(): void {

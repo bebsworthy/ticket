@@ -367,6 +367,12 @@ discover a new gotcha, add it here under its area.
   entry sets it. A popover over the same data fetches for itself.
 - `history.back()` is asynchronous: a `pushState` before its `popstate` is
   undone by it. A step that can follow a close waits (`lib/peek.svelte.ts`).
+- What goes into `history.pushState`/`replaceState` is cloned, and a `$state`
+  proxy cannot be: the call throws. Keep it in `$state.raw` (`router.from`).
+  jsdom does not clone, so a unit test proves it with `structuredClone`.
+- A navigation may have to ask first (`router.leave`), so it has not happened
+  when the call returns: what must follow it goes in as `then`
+  (`router.go(path, then)`), never on the next line.
 - A deferred write (an undo window) lives at module level, keyed
   `projectKey` + id, hides by that key, and is sent with `keepalive` on
   `pagehide` and when its owner goes.
