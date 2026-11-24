@@ -348,6 +348,24 @@ test.describe("editor (spawned server, hermetic temp project)", () => {
     await expect(page.getByTestId("editor-read")).toBeVisible();
   });
 
+  // TCK-bkn1: a document reads on white in light mode, on the page's own
+  // color in dark mode, whichever host shows it.
+  test("a document is read on white in light mode, on the page in dark mode", async ({ page }) => {
+    const background = (el: Element): string => getComputedStyle(el).backgroundColor;
+    for (const url of [r(`${p.base}/EDT/t/EDT-0004`), r(`${p.base}/EDT/board?peek=EDT-0004`)]) {
+      await page.goto(url);
+      const doc = page.getByTestId("editor-read");
+      for (const tab of ["desc", "spec", "report"]) {
+        await page.getByTestId(`tab-${tab}`).click();
+        await page.emulateMedia({ colorScheme: "light" });
+        await expect.poll(() => doc.evaluate(background)).toBe("rgb(255, 255, 255)");
+        await page.emulateMedia({ colorScheme: "dark" });
+        await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+        await expect.poll(() => doc.evaluate(background)).toBe(await page.locator("body").evaluate(background));
+      }
+    }
+  });
+
   // TCK-0052: a bare `task new` ticket (empty desc) used to read as an
   // empty bordered box ("0 lines") with "0 open …" chips and a Questions
   // (0) tab. Now the pane invites — edit here or the CLI twin with the

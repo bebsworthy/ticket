@@ -2762,6 +2762,7 @@
     color: var(--tk-accent);
   }
   .docview {
+    background: var(--tk-doc);
     border: 1px solid var(--tk-border);
     border-radius: var(--tk-radius);
     padding: var(--tk-space-4);

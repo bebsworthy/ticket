@@ -11,6 +11,9 @@
   --tk-bg: #f7f7f5;
   --tk-surface: #ffffff;
   --tk-surface-raised: #ffffff; /* menus / popovers / palettes only */
+  /* A ticket's document being read (TCK-bkn1): paper in light mode, the
+     page itself in dark mode. */
+  --tk-doc: var(--tk-surface);
   --tk-text: #1f2328;
   --tk-text-muted: #59636e;
   --tk-border: #d8dee4;
@@ -452,6 +455,7 @@ body {
   --tk-bg: #12161c;
   --tk-surface: #1a2027;
   --tk-surface-raised: #202830;
+  --tk-doc: var(--tk-bg);
   --tk-text: #e6ebf1;
   --tk-text-muted: #97a1ac;
   --tk-border: #333c46;

@@ -5,6 +5,9 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-bkn1 — A ticket's documents are read on white in light mode.** The
+  description, spec and report had the page's grey behind their text. Dark
+  mode is unchanged.
 - **TCK-01fd — Streams: one word for the parallel work plan.** `ticket plan`
   is now `ticket stream` (same subcommands), the web tab, sidebar and palette
   say Streams, the API is `/api/projects/<CODE>/streams` and the live event is
