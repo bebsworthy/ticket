@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-3ejs — Agents write the report, and the next one reads it.** `brief`
+  shows the ticket's report and the Result and Decisions of its blockers and
+  children, and asks for a report before `move done`. Moving to done without
+  one prints a `hint:` (exit code and JSON unchanged). The skill says what goes
+  in a report and what goes in a question. Markdown format 32. **Upgrade:**
+  re-run `ticket skill install` for the new skill text.
 - **TCK-vrm8 — Open the web UI from a phone.** `allowed_hosts` in
   `~/.config/ticket/serve.toml` lists host names `ticket serve` also answers
   to, so a tunnel such as Tailscale can bring a phone to it (README, "From a

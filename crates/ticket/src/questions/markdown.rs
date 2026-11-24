@@ -90,7 +90,7 @@ pub(crate) fn fence_closes(fence: &Fence, line: &str) -> bool {
 
 /// An ATX heading of level 1 or 2: `(level, text)` with the closing `#`
 /// sequence stripped and the text trimmed.
-fn atx_heading(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn atx_heading(line: &str) -> Option<(usize, &str)> {
     let rest = small_indent(line)?;
     let level = rest.len() - rest.trim_start_matches('#').len();
     if !(1..=2).contains(&level) {

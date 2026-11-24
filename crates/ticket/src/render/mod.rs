@@ -281,7 +281,12 @@ use crate::store::{
 /// everything renders the exact earlier bytes; MD_FMT_VERSION moves to `31`
 /// with the re-pinned golden and the new show-report-comments.md and
 /// brief-report-comments.md.
-pub const MD_FMT_VERSION: u32 = 31;
+/// TCK-3ejs **adds the reports to `brief`**: `## Report` (the ticket's own),
+/// `## Reports from linked tickets`, and a `report:` line in the footer, which
+/// is in every brief; its help names the report (help-tree.txt).
+/// MD_FMT_VERSION moves to `32` with the re-pinned brief goldens and the new
+/// brief-reports.md.
+pub const MD_FMT_VERSION: u32 = 32;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -1342,6 +1347,10 @@ fn family_line(links: &LinkEntries) -> Option<String> {
 /// child's brief carries before cutting to `… (truncated)`.
 pub const BRIEF_PARENT_CAP: usize = 4000;
 
+/// TCK-3ejs: how many characters of linked tickets' reports a brief carries
+/// in all (each is cut at [`BRIEF_PARENT_CAP`] first).
+pub const BRIEF_REPORTS_CAP: usize = 12_000;
+
 /// The brief's parent context (TCK-0116): the parent ticket (live only)
 /// and its OTHER live children, `num` order.
 #[derive(Debug, Clone)]
@@ -1368,18 +1377,21 @@ pub struct BriefParent {
 /// ## Description
 /// …(raw markdown; `(no description)` inline when empty)
 /// ## Spec                    — only when the spec is non-empty
+/// ## Report                  — TCK-3ejs, only when there is a report
 /// ## Open questions          — one `question_block` per open question, verbatim
 /// ## Answered questions      — verbatim blocks (the `> **Answer**` quote rides inside)
 /// resolved questions: q-000004   — one collapsed id line, only when any exist
 /// ## Parent                  — TCK-0116, only for a child of a live parent:
 ///                              id · title · status, capped description/spec,
 ///                              sibling children with status
+/// ## Reports from linked tickets — TCK-3ejs, blockers then children that
+///                              have a report: its Result and Decisions, capped
 /// ## Links                   — `blocks:`/`blocked-by:`/`related:` inline lines
 ///                              (+ TCK-0116's `parent: … · children: …` line),
 ///                              empty kinds omitted, section omitted when all are
 /// ## Open comments           — one `comment_block` per open comment, verbatim
 /// ## Open comments on report — TCK-5mw7, the same for those on the report
-/// ## Reporting back          — the fixed four-line footer (wording frozen here)
+/// ## Reporting back          — the fixed footer (wording frozen here)
 /// ```
 ///
 /// The header is deliberately distinct from show's `# <ID> · <title>
@@ -1402,6 +1414,7 @@ pub fn task_brief(
     assets: &[Asset],
     mirror_dir: &str,
     parent: Option<&BriefParent>,
+    reports: &[crate::store::LinkedReport],
 ) -> String {
     let release = ticket
         .release
@@ -1433,6 +1446,12 @@ pub fn task_brief(
     if !ticket.spec.is_empty() {
         blocks.push(format!("## Spec\n\n{}", ticket.spec.trim_end_matches('\n')));
     }
+    if !ticket.report.is_empty() {
+        blocks.push(format!(
+            "## Report\n\n{}",
+            ticket.report.trim_end_matches('\n')
+        ));
+    }
     if !assets.is_empty() {
         blocks.push(brief_assets_section(ticket, assets, mirror_dir));
     }
@@ -1460,6 +1479,9 @@ pub fn task_brief(
     }
     if let Some(parent) = parent {
         blocks.push(brief_parent_section(parent));
+    }
+    if !reports.is_empty() {
+        blocks.push(brief_reports_section(reports));
     }
     if !link_lines.is_empty() {
         blocks.push(format!("## Links\n\n{}", link_lines.join("\n")));
@@ -1491,8 +1513,9 @@ pub fn task_brief(
          - start: `ticket task {} move doing`\n\
          - ask: `ticket task {} question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer{clarify}\n\
          - record: `ticket task {} spec append` for plan notes\n\
+         - report: `ticket task {} report set` (`report template` shows the form): result, decisions, left out, checked\n\
          - finish: `ticket task {} move done`",
-        ticket.id, ticket.id, ticket.id, ticket.id
+        ticket.id, ticket.id, ticket.id, ticket.id, ticket.id
     ));
     blocks.join("\n\n")
 }
@@ -1621,6 +1644,31 @@ fn brief_parent_section(parent: &BriefParent) -> String {
             .collect::<Vec<_>>()
             .join("\n");
         section.push_str(&format!("\n\n### Sibling children\n\n{lines}"));
+    }
+    section
+}
+
+/// The brief's `## Reports from linked tickets` section (TCK-3ejs): `### <ID>
+/// · <title> · <status>` and the text per ticket, each cut at
+/// [`BRIEF_PARENT_CAP`] chars. From the ticket that takes the sum of those
+/// past [`BRIEF_REPORTS_CAP`] on, only the command that prints the report.
+fn brief_reports_section(reports: &[crate::store::LinkedReport]) -> String {
+    let mut section = "## Reports from linked tickets".to_string();
+    let mut used = 0;
+    for linked in reports {
+        let id = &linked.id;
+        let text = linked.report.trim_end();
+        used += text.chars().count().min(BRIEF_PARENT_CAP);
+        if used > BRIEF_REPORTS_CAP {
+            section.push_str(&format!("\n\n- {id}: ticket task {id} report get"));
+        } else {
+            section.push_str(&format!(
+                "\n\n### {id} · {} · {}\n\n{}",
+                linked.title,
+                linked.status,
+                capped(text, BRIEF_PARENT_CAP)
+            ));
+        }
     }
     section
 }

@@ -117,8 +117,8 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
   add `"expect_revision":"<revision>"` (from the `--json` view you read) to
   refuse the write with exit 1 if the ticket changed since
 - `ticket task <ID> spec set` (or `desc set`, `… append`) with the markdown
-- `ticket task <ID> spec patch` (or `desc patch`) to change part of it: one
-  or more blocks in a quoted heredoc (`<<'EOF'` … `EOF`):
+- `ticket task <ID> spec patch` (or `desc patch`, `report patch`) to change
+  part of it: one or more blocks in a quoted heredoc (`<<'EOF'` … `EOF`):
 
   ```text
   <<<<<<< SEARCH
@@ -148,7 +148,8 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
   open; `done` · `canceled` are closed. New tickets start in `backlog`;
   `todo` means ready to implement, with a spec.
 - **Description** (`desc`) says what and why, for the human; **spec**
-  (`spec`) holds the technical plan and your working notes.
+  (`spec`) holds the technical plan and its notes; **report** (`report`)
+  says what happened (**Reporting the work** below).
 - **Themes** are a registry: `--theme <slug>` and `{"theme": …}` only accept
   a slug listed by `ticket theme list` (`ticket theme add <name>` creates
   one — ask before inventing themes).
@@ -162,8 +163,8 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
 - `--json` switches any command to the envelope
   `{"ok":true,"data":…}` / `{"ok":false,"error":{"code","message","details"}}`.
 - Field mutations print the updated ticket plus `changed: field: old -> new`
-  lines; content writes (`desc`/`spec`) and link changes print a one-line
-  summary — verify writes from the command output.
+  lines; content writes (`desc`/`spec`/`report`) and link changes print a
+  one-line summary — verify writes from the command output.
 - Advisory lines go to **stderr** — `note: …`, `hint: …`, and the
   parent-status `warning: …` lines — and never change the exit code; mirror
   drift / conflict lines on a write come with exit 2.
@@ -243,7 +244,8 @@ Exit codes:
    each, then `ticket task <ID> comment close <cid>`.
 6. Keep status honest: claim (or `move doing`) when you start, `move done` only when
    the acceptance criteria hold, `move canceled` for work that will not
-   happen. When a warning does not apply, or the reason is not obvious, say
+   happen. Write the report before `move done` (**Reporting the work**
+   below). When a warning does not apply, or the reason is not obvious, say
    why: `--reason "…"` (one line) on `move`, `update` or `claim`; repeating
    `move` with the current status adds it afterwards.
 7. **Catch up with `ticket changes`.** It lists what happened to the tickets
@@ -258,10 +260,10 @@ Exit codes:
    you want in one call — `ticket order todo set` with IDs one per line on
    stdin (listed ones go first, the rest keep their order) — or
    `ticket task <ID> move <status> --top` for a single ticket.
-9. Description and spec changes go through `desc`/`spec set|append|patch` —
-   `patch` for a small change, rather than sending the document again. Never
-   edit the mirror files by hand, and never use `task <ID> edit` (it needs a
-   human's terminal).
+9. Description, spec and report changes go through
+   `desc`/`spec`/`report set|append|patch` — `patch` for a small change,
+   rather than sending the document again. Never edit the mirror files by
+   hand, and never use `task <ID> edit` (it needs a human's terminal).
 10. Splitting a feature: file each implementation ticket under it with
     `ticket task new --parent <FEATURE-ID> <title>` (or
     `ticket task <ID> link add parent <FEATURE-ID>`; one parent per ticket).
@@ -345,9 +347,9 @@ out of `ticket next` and `ticket ready` until the human decides. Set
 an answer: an irreversible or costly choice (schema or public contract,
 deleting data, spending money), or a product call you have no basis to
 make. Then continue with other work, or end your turn; never poll.
-Otherwise leave it off, set `default`, proceed with the default, note
-in the spec that the answer may change it, and act on the answer when
-it comes: a question without `blocking` never holds its ticket back.
+Otherwise leave it off, set `default`, proceed with the default, record
+in the report that you took it, and act on the answer when it comes: a
+question without `blocking` never holds its ticket back.
 
 **When to set `multiple`.** Set `multiple: true` only when the options
 are not alternatives — the human may sensibly take several at once
@@ -377,6 +379,29 @@ in the context what changed.
 
 **Images**: reference local files (`![alt](./shot.png)`) and they
 upload as ticket assets; don't paste base64.
+
+## Reporting the work
+
+The report (`ticket task <ID> report`) says what happened: the result, the
+decisions you took, what you left out, what you checked.
+`report template` prints the form.
+
+- **Decide or ask.** Ask before building when the choice is costly to undo,
+  changes a contract, deletes data, spends money, or contradicts the spec or
+  an earlier answer. Otherwise decide, build and report it. Never ask
+  whether what you already built is OK.
+- **Decisions:** the most debatable first. Say what you chose over what, why,
+  what undoing it costs, and the source: `my call`, a question id, or
+  `told in chat`. Never write that the human approved something they did
+  not.
+- **While you work:** `report append` decisions as you take them, and
+  handover notes if you stop early. Before `move done`, tidy it into a
+  report with `report set`.
+- **Checked:** what you ran, and what you did not cover.
+- A small ticket needs one line. Facts that outlive the ticket belong in the
+  project's docs; link to them.
+- Reviewers comment on the report. Fix it or ask a question, then close the
+  comment.
 
 ## Agreed artifacts
 
@@ -451,8 +476,8 @@ reality. One plan per project.
 
 ## Mirror rule (for humans)
 
-`docs/tasks/<ID>-<slug>/{ticket.md,spec.md}` are a readable, git-friendly
-projection of the database. Humans may read them freely and even hand-edit
+`docs/tasks/<ID>-<slug>/{ticket.md,spec.md,report.md}` are a readable,
+git-friendly projection of the database. Humans may read them freely and even hand-edit
 them; the CLI is the write path. Hand-edits are detected, never destroyed:
 when only the file changed, the next mutating command (or `ticket sync`)
 auto-imports the edit into the database and reports `imported: <path>`.

@@ -417,6 +417,19 @@ fn todo_without_spec(id: &str, message: String) -> Advice {
     }
 }
 
+/// `out` with the hint on a ticket that just became `done` without a report
+/// (TCK-3ejs): stderr only, so the API and `--json` never carry it.
+fn with_report_hint(out: Output, old: &Ticket, new: &Ticket) -> Output {
+    let done = TicketStatus::Done.as_str();
+    if new.status != done || old.status == done || !new.report.is_empty() {
+        return out;
+    }
+    let id = &new.id;
+    out.with_hint(format!(
+        "{id} is done without a report: ticket task {id} report template"
+    ))
+}
+
 /// The parent-status rule after a status-bearing write of `id`: message 1
 /// for its own children when IT closed, then the child-side rule for its
 /// parent (`before` = the pre-write snapshot). Nothing when the status did
@@ -620,7 +633,7 @@ fn update_reasoned_with(
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
             .with_notes(import_notes(&[report]))
             .with_advice(advice);
-        parent::attach(out, hints)
+        parent::attach(with_report_hint(out, &old, &new), hints)
     })
 }
 
@@ -710,7 +723,7 @@ pub fn move_reasoned_with(
             .with_warnings(drift_warnings(std::slice::from_ref(&report)))
             .with_notes(import_notes(&[report]))
             .with_advice(advice);
-        parent::attach(out, hints)
+        parent::attach(with_report_hint(out, &old, &new), hints)
     })
 }
 

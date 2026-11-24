@@ -668,6 +668,39 @@ fn family_renders_are_pinned() {
     check_or_bless("brief-parent.md", &brief.markdown);
 }
 
+/// TCK-3ejs: a ticket's own report after its spec, and those of the tickets
+/// it is linked to after `## Parent`: blockers, then children.
+#[test]
+fn brief_with_reports_is_pinned() {
+    let fx = Fixture::new();
+    let mut resolved = fx.resolved();
+    let id = fx.ids.real("TCK-0006");
+    let parent = fx.ids.real("TCK-0005");
+    let (blocker, child) = (fx.ids.real("TCK-0001"), fx.ids.real("TCK-0004"));
+    let store = &mut resolved.store;
+    store.parent_set(&id, &parent).expect("parent");
+    store.parent_set(&child, &id).expect("child");
+    for (ticket, report) in [
+        (&id, "Handover: the list is next.\n"),
+        (&parent, "Not a linked ticket's report.\n"),
+        (
+            &blocker,
+            "## Result\nThe CLI runs.\n\n## Decisions\n### clap, not a hand-written parser\n\
+             It writes the help. Undo cost: low. Source: my call\n\n## Left out\nColors.\n",
+        ),
+        (&child, "One line is enough.\n"),
+    ] {
+        store
+            .set_ticket_content(ticket, ticket::store::ContentTarget::Report, report)
+            .expect("report");
+    }
+    // The writes stamped the wall clock (modified_at is not hashed).
+    let stamp = "UPDATE tickets SET modified_at = '2026-08-22T10:00:00Z'";
+    resolved.store.conn().execute(stamp, ()).expect("stamp");
+    let brief = ticket::brief::brief_with(&mut resolved, &id).expect("brief");
+    check_or_bless("brief-reports.md", &brief.markdown);
+}
+
 /// TCK-5kha: the brief's `## Assets` section — after `## Spec`, newest
 /// first by `created_at` (the later-stamped first add leads the second), `linked from spec` on the one the spec
 /// references, the caption on a continuation line.
@@ -1079,6 +1112,7 @@ fn report_comments_are_pinned() {
         &[],
         "docs/tasks/TCK-m2x7-Claimed_Work",
         None,
+        &[],
     );
     check_or_bless("brief-report-comments.md", &brief);
 }
@@ -1789,6 +1823,7 @@ fn brief_with_a_clarify_request_is_pinned() {
         &[],
         "docs/tasks/TCK-m2x7-Claimed_work",
         None,
+        &[],
     );
     let duty = "- clarify requested: edit the question (`question edit <qid>`, same format as add) — the edit clears the flag";
     assert!(rendered.contains(duty), "{rendered}");
@@ -1804,6 +1839,7 @@ fn brief_with_a_clarify_request_is_pinned() {
         &[],
         "docs/tasks/TCK-m2x7-Claimed_work",
         None,
+        &[],
     );
     assert!(!plain.contains("clarify"), "{plain}");
     check_or_bless("brief-clarify.md", &rendered);

@@ -28,8 +28,8 @@ discover a new gotcha, add it here under its area.
 - Errors flow through `TicketError` (`error.rs`). No `unwrap`/`expect`/panics
   on CLI paths (tests may).
 - Exit codes: 0 ok · 1 error · 2 needs attention. Advice (the
-  skill-not-installed `hint:` on `init`, parent-status notes, `note:` lines)
-  never changes an exit code.
+  skill-not-installed `hint:` on `init`, the `hint:` on done without a report,
+  parent-status notes, `note:` lines) never changes an exit code.
 - Timestamps come from `clock::now_utc()` (`%Y-%m-%dT%H:%M:%SZ`), never
   ad hoc. Hashing and newline canonicalization live once in `hashes.rs`.
 - All SQL lives in `src/store/`. Migrations are append-only; bump

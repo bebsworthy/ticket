@@ -12,6 +12,7 @@ use common::Sandbox;
 use ticket::comments::Anchor;
 use ticket::error::ErrorKind;
 use ticket::model::TicketStatus;
+use ticket::project::resolution::ResolvedProject;
 use ticket::store::{ContentTarget, LinkKind, NewQuestion};
 use ticket::task::new_with;
 
@@ -195,6 +196,189 @@ fn open_comments_render_and_closed_do_not() {
     );
     assert!(out.markdown.contains("is three right?"));
     assert!(!out.markdown.contains("four is fine"), "{}", out.markdown);
+}
+
+// --- reports (TCK-3ejs) ----------------------------------------------------------
+
+const REPORTS: &str = "## Reports from linked tickets";
+
+fn ticket_titled(resolved: &mut ResolvedProject, title: &str) -> String {
+    let out = new_with(resolved, title, TicketStatus::Todo, None, None).unwrap();
+    out.data["id"].as_str().unwrap().to_string()
+}
+
+fn report(resolved: &mut ResolvedProject, id: &str, text: &str) {
+    resolved
+        .store
+        .set_ticket_content(id, ContentTarget::Report, text)
+        .unwrap();
+}
+
+/// A ticket blocked by a new one whose report is `text`.
+fn blocked_by_reported(resolved: &mut ResolvedProject, id: &str, text: &str) -> String {
+    let blocker = ticket_titled(resolved, "Blocker");
+    report(resolved, &blocker, text);
+    resolved
+        .store
+        .link_add(id, LinkKind::BlockedBy, &blocker)
+        .unwrap();
+    blocker
+}
+
+fn brief(resolved: &mut ResolvedProject, id: &str) -> String {
+    ticket::brief::brief_with(resolved, id).unwrap().markdown
+}
+
+/// The `## Reports from linked tickets` section, up to `## Links`.
+fn reports_section(brief: &str) -> &str {
+    let start = brief.find(REPORTS).unwrap_or_else(|| panic!("{brief}"));
+    let len = brief[start..].find("\n\n## Links").expect("links follow");
+    &brief[start..start + len]
+}
+
+#[test]
+fn own_report_follows_the_spec_whole() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let t = ticket_titled(&mut resolved, "Reported");
+    assert!(!brief(&mut resolved, &t).contains("## Report\n"));
+    let long = format!("## Left out\n{}\n", "x".repeat(20_000));
+    report(&mut resolved, &t, &long);
+    resolved
+        .store
+        .set_ticket_content(&t, ContentTarget::Spec, "The plan.\n")
+        .unwrap();
+    let text = brief(&mut resolved, &t);
+    assert!(text.contains(&format!("## Spec\n\nThe plan.\n\n## Report\n\n{long}")));
+    assert!(!text.contains(REPORTS), "{text}");
+}
+
+/// Blockers in any status, then children, each once; not the deleted, the
+/// unreported, or tickets linked any other way.
+#[test]
+fn linked_reports_are_those_of_live_blockers_then_children() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let t = ticket_titled(&mut resolved, "Subject");
+    let mut blockers: Vec<String> = ["One.", "Two."]
+        .iter()
+        .map(|text| blocked_by_reported(&mut resolved, &t, text))
+        .collect();
+    // Ids are random, so the list is in id order, not in the order above.
+    blockers.sort();
+    for (blocker, status) in blockers
+        .iter()
+        .zip([TicketStatus::Done, TicketStatus::Canceled])
+    {
+        ticket::task::move_with(&mut resolved, blocker, status).unwrap();
+    }
+    blocked_by_reported(&mut resolved, &t, "");
+    let gone = blocked_by_reported(&mut resolved, &t, "DELETED");
+    let gone_child = ticket_titled(&mut resolved, "Gone child");
+    report(&mut resolved, &gone_child, "DELETED");
+    let child = ticket_titled(&mut resolved, "Child");
+    report(&mut resolved, &child, "Three.");
+    for child in [&child, &gone_child, &blockers[1]] {
+        resolved.store.parent_set(child, &t).unwrap();
+    }
+    for gone in [&gone, &gone_child] {
+        resolved.store.soft_delete_ticket(gone).unwrap();
+    }
+    let (parent, blocks, related) = (
+        ticket_titled(&mut resolved, "Parent"),
+        ticket_titled(&mut resolved, "Blocks"),
+        ticket_titled(&mut resolved, "Related"),
+    );
+    resolved.store.parent_set(&t, &parent).unwrap();
+    for (kind, other) in [(LinkKind::Blocks, &blocks), (LinkKind::Related, &related)] {
+        resolved.store.link_add(&t, kind, other).unwrap();
+    }
+    for other in [&parent, &blocks, &related] {
+        report(&mut resolved, other, "ELSEWHERE");
+    }
+    let text = brief(&mut resolved, &t);
+    assert!(
+        !text.contains("DELETED") && !text.contains("ELSEWHERE"),
+        "{text}"
+    );
+    let found: Vec<&str> = reports_section(&text)
+        .lines()
+        .filter(|line| line.starts_with("### "))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            format!("### {} · Blocker · done", blockers[0]),
+            format!("### {} · Blocker · canceled", blockers[1]),
+            format!("### {child} · Child · todo"),
+        ]
+    );
+    assert!(text.find("## Parent").unwrap() < text.find(REPORTS).unwrap());
+}
+
+#[test]
+fn a_linked_report_is_its_result_and_decisions_or_the_whole() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let cases = [
+        (
+            "intro\n\n## Result\nA.\n\n## Left out\nNo.\n\n## Decisions\n### X\nY.\n",
+            "## Result\nA.\n\n## Decisions\n### X\nY.",
+        ),
+        (
+            "Just a line.\n\n## Checked\nAll.\n",
+            "Just a line.\n\n## Checked\nAll.",
+        ),
+    ];
+    for (written, shown) in cases {
+        let t = ticket_titled(&mut resolved, "Subject");
+        let blocker = blocked_by_reported(&mut resolved, &t, written);
+        assert_eq!(
+            reports_section(&brief(&mut resolved, &t)),
+            format!("{REPORTS}\n\n### {blocker} · Blocker · todo\n\n{shown}")
+        );
+    }
+}
+
+/// 4,000 characters (not bytes) per ticket; from the ticket that takes the
+/// sum past 12,000 on, a line each.
+#[test]
+fn linked_reports_are_capped() {
+    let sb = Sandbox::new();
+    let mut resolved = sb.resolved();
+    let t = ticket_titled(&mut resolved, "Subject");
+    let children: Vec<String> = [4_001, 3_000, 4_000, 1_000, 1, 1]
+        .iter()
+        .map(|length| {
+            let child = ticket_titled(&mut resolved, "Child");
+            report(&mut resolved, &child, &"é".repeat(*length));
+            resolved.store.parent_set(&child, &t).unwrap();
+            child
+        })
+        .collect();
+    // One second can hold all six: fix the order.
+    for (second, child) in children.iter().enumerate() {
+        let sql = format!(
+            "UPDATE tickets SET created_at = '2026-11-24T10:00:0{second}Z' WHERE id = '{child}'"
+        );
+        resolved.store.conn().execute(&sql, ()).unwrap();
+    }
+    let mut expected = REPORTS.to_string();
+    for (child, (length, tail)) in children.iter().zip([
+        (4_000, "\n\n… (truncated)"),
+        (3_000, ""),
+        (4_000, ""),
+        (1_000, ""),
+    ]) {
+        expected.push_str(&format!(
+            "\n\n### {child} · Child · todo\n\n{}{tail}",
+            "é".repeat(length)
+        ));
+    }
+    for child in &children[4..] {
+        expected.push_str(&format!("\n\n- {child}: ticket task {child} report get"));
+    }
+    assert_eq!(reports_section(&brief(&mut resolved, &t)), expected);
 }
 
 // --- refusals -------------------------------------------------------------------

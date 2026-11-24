@@ -1050,6 +1050,24 @@ fn starting_with_an_open_blocker_warns_with_http_200() {
     assert!(moved.get("warnings").is_none(), "{moved}");
 }
 
+/// TCK-3ejs: the CLI's hint on `done` without a report is not in a response.
+#[test]
+fn done_without_a_report_says_nothing_over_http() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let created = create(port, "No report");
+    let path = format!(
+        "/api/projects/TCK/tasks/{}",
+        created["id"].as_str().unwrap()
+    );
+    let moved = ok(port, "PATCH", &path, Some(r#"{"status":"done"}"#));
+    assert_eq!(moved["ticket"]["status"], "done");
+    for channel in ["warnings", "notes", "hints"] {
+        assert!(moved.get(channel).is_none(), "{moved}");
+    }
+    assert!(!moved.to_string().contains("report template"), "{moved}");
+}
+
 /// TCK-s19b: a PATCH and a claim take a `reason`; the next PATCH of the same
 /// status adds one, guarded by the revision the page last read.
 #[test]

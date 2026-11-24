@@ -177,7 +177,7 @@ Commands:
   link       Links to other tickets (SPEC §4.4)
   asset      Media files attached to the ticket (SPEC §4.6)
   links      List all links of the ticket
-  brief      Print the paste-ready agent briefing: meta, description, spec, questions (open + answered), links, open comments, and the report-back footer as one markdown prompt (TCK-0064)
+  brief      Print the paste-ready agent briefing: meta, description, spec, report, questions (open + answered), links, reports of blockers and children, open comments, and the report-back footer as one markdown prompt (TCK-0064)
 
 Arguments:
   <ID>
@@ -1075,7 +1075,7 @@ Options:
   -h, --help            Print help
 
 ===== ticket task <ID> brief --help =====
-Print the paste-ready agent briefing: meta, description, spec, questions (open + answered), links, open comments, and the report-back footer as one markdown prompt (TCK-0064)
+Print the paste-ready agent briefing: meta, description, spec, report, questions (open + answered), links, reports of blockers and children, open comments, and the report-back footer as one markdown prompt (TCK-0064)
 
 Usage: ticket task <ID> brief [OPTIONS]
 

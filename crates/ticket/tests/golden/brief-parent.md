@@ -47,4 +47,5 @@ parent: TCK-pca9 (Markdown output contract and list)
 - start: `ticket task TCK-wjkg move doing`
 - ask: `ticket task TCK-wjkg question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
 - record: `ticket task TCK-wjkg spec append` for plan notes
+- report: `ticket task TCK-wjkg report set` (`report template` shows the form): result, decisions, left out, checked
 - finish: `ticket task TCK-wjkg move done`

@@ -215,6 +215,55 @@ fn the_template_is_a_ready_to_paste_report_set() {
     p.run(&["task", "KITE-zzzz", "report", "template"], 1);
 }
 
+/// TCK-3ejs: a status change into `done` without a report prints one stderr
+/// line, in both modes, and changes nothing else.
+#[test]
+fn done_without_a_report_prints_a_hint() {
+    let p = Project::new();
+    let hint = |id: &str| {
+        format!("hint: {id} is done without a report: ticket task {id} report template\n")
+    };
+    let stderr = |id: &str, tail: &[&str], stdin: &str| {
+        let args = [&["task", id], tail].concat();
+        p.pipe(&args, stdin, 0).stderr
+    };
+    let (moved, updated) = (p.ticket("Moved"), p.ticket("Updated"));
+    assert_eq!(stderr(&moved, &["move", "done"], ""), hint(&moved));
+    let patch = r#"{"status":"done"}"#;
+    assert_eq!(stderr(&updated, &["update"], patch), hint(&updated));
+    // Already done; a change that is not into done.
+    assert_eq!(stderr(&moved, &["move", "done"], ""), "");
+    assert_eq!(stderr(&updated, &["update"], patch), "");
+    assert_eq!(stderr(&updated, &["update"], r#"{"title":"Renamed"}"#), "");
+    assert_eq!(stderr(&moved, &["move", "canceled"], ""), "");
+    assert_eq!(stderr(&moved, &["move", "backlog"], ""), "");
+
+    // `--json`: the line is on stderr, and the payload is silent.
+    let args = [
+        "--json", "task", &moved, "move", "done", "--reason", "shipped",
+    ];
+    let out = p.run(&args, 0);
+    assert_eq!(out.stderr, hint(&moved));
+    let data = &out.json()["data"];
+    assert!(data.get("warnings").is_none() && data.get("notes").is_none());
+    assert!(!out.stdout.contains("report template"), "{}", out.stdout);
+
+    // With a report there is nothing to say; a spec is not one.
+    for (document, silent) in [("report", true), ("spec", false)] {
+        let id = p.ticket("Written");
+        p.pipe(&["task", &id, document, "set"], "It works.\n", 0);
+        let expected = if silent { String::new() } else { hint(&id) };
+        assert_eq!(stderr(&id, &["move", "done"], ""), expected, "{document}");
+    }
+    // After the advisory lines (the parent-status rule).
+    let parent = p.ticket("Parent");
+    let args = ["task", "new", "Child", "--parent", &parent];
+    let child = p.data(&args, 0)["id"].as_str().expect("id").to_string();
+    let err = stderr(&child, &["move", "done"], "");
+    assert!(err.starts_with("note: "), "{err}");
+    assert!(err.ends_with(&hint(&child)), "{err}");
+}
+
 #[test]
 fn a_deleted_ticket_keeps_its_report_readable_and_refuses_writes() {
     let p = Project::new();

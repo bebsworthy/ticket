@@ -70,7 +70,7 @@ has a spec and is ready to implement.
 ```sh
 ticket next --claim                  # first ready todo → yours, doing
 ticket ready --explain               # everything that can start, and why the rest can't
-ticket task PRJ-k3v9 brief           # paste-ready briefing: meta, desc, spec, questions, links
+ticket task PRJ-k3v9 brief           # paste-ready briefing: meta, documents, questions, links, linked reports
 ticket task PRJ-k3v9 question template   # prints the question format: a heredoc ready to fill in
 ticket task PRJ-k3v9 question add <<'EOF'
 # Cache per write, or debounce 500 ms?

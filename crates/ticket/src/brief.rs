@@ -1,6 +1,7 @@
 //! `ticket task <ID> brief` (TCK-0064): one paste-ready markdown briefing
-//! that compiles a ticket's meta, description, spec, questions (open +
-//! answered, resolved collapsed), live assets (TCK-5kha), links, and OPEN
+//! that compiles a ticket's meta, description, spec, report, questions (open +
+//! answered, resolved collapsed), live assets (TCK-5kha), links, the Result
+//! and Decisions of its blockers' and children's reports (TCK-3ejs), and OPEN
 //! comments into a single agent prompt, closed by the fixed report-back
 //! footer. ticket stays a tracker — this command only COMPILES existing
 //! fields; it invokes nothing, runs no import pass, and emits no events
@@ -21,6 +22,7 @@ use crate::error::TicketError;
 use crate::mirror;
 use crate::model::Comment;
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::questions::markdown::{atx_heading, fence_closes, fence_open};
 use crate::render;
 use crate::store::QuestionFilter;
 use crate::sync;
@@ -116,6 +118,13 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
         },
         None => None,
     };
+    // TCK-3ejs: what the tickets this one builds on (or is made of) did.
+    let mut reports = resolved.store.linked_reports(id)?;
+    for linked in &mut reports {
+        if let Some(sections) = result_and_decisions(&linked.report) {
+            linked.report = sections;
+        }
+    }
     let brief = render::task_brief(
         &ticket,
         &links,
@@ -126,9 +135,83 @@ pub fn brief_with(resolved: &mut ResolvedProject, id: &str) -> Result<Output, Ti
         &assets,
         &mirror_dir,
         parent.as_ref(),
+        &reports,
     );
     Ok(Output::raw(
         brief.clone(),
         json!({ "id": ticket.id, "revision": ticket.revision, "brief": brief }),
     ))
+}
+
+/// The `## Result` and `## Decisions` sections of a report, in its order:
+/// level-2 ATX headings outside code fences, ASCII case-insensitive, each up
+/// to the next heading of level 1 or 2. `None` when it has neither.
+fn result_and_decisions(report: &str) -> Option<String> {
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut inside = false;
+    let mut fence = None;
+    for (index, line) in report.lines().enumerate() {
+        if let Some(open) = &fence {
+            if fence_closes(open, line) {
+                fence = None;
+            }
+        } else if let Some((level, text)) = atx_heading(line) {
+            inside = level == 2
+                && ["result", "decisions"]
+                    .iter()
+                    .any(|name| text.eq_ignore_ascii_case(name));
+            if inside {
+                sections.push(Vec::new());
+            }
+        } else {
+            fence = fence_open(line, index);
+        }
+        if inside {
+            if let Some(section) = sections.last_mut() {
+                section.push(line);
+            }
+        }
+    }
+    let sections: Vec<String> = sections
+        .iter()
+        .map(|lines| lines.join("\n").trim_end().to_string())
+        .collect();
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::result_and_decisions;
+
+    #[test]
+    fn sections_are_level_two_headings_outside_fences() {
+        let cases: [(&str, Option<&str>); 9] = [
+            ("", None),
+            ("Plain words.\n", None),
+            ("## Left out\nNothing.\n\n### Result\nno\n", None),
+            ("# Result\nno\n## Results\nno\n##Result\nno\n", None),
+            ("```\n## Result\n```\n~~~~md\n~~~\n## Decisions\n~~~~\n", None),
+            // Any case, a closing sequence, up to three spaces of indent.
+            ("intro\n   ## rESULT ##\nA.\n# Other\nno\n", Some("   ## rESULT ##\nA.")),
+            // Every one of them, in the report's order; `###` is content.
+            (
+                "## Decisions\n### One\nx\n\n\n## Checked\nno\n## Result\nA.\n## Decisions\n### Two\n",
+                Some("## Decisions\n### One\nx\n\n## Result\nA.\n\n## Decisions\n### Two"),
+            ),
+            // A heading in a fence does not end a section either.
+            (
+                "## Result\n```sh\n# a comment\n## x\n```\nB.\n\n## Checked\nno\n",
+                Some("## Result\n```sh\n# a comment\n## x\n```\nB."),
+            ),
+            // An unclosed fence runs to the end.
+            ("## Result\n```\n## Checked\n", Some("## Result\n```\n## Checked")),
+        ];
+        for (report, expected) in cases {
+            assert_eq!(
+                result_and_decisions(report).as_deref(),
+                expected,
+                "{report:?}"
+            );
+        }
+    }
 }

@@ -142,6 +142,15 @@ impl LinkEntries {
     }
 }
 
+/// The report of a blocker or a child ([`Store::linked_reports`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedReport {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub report: String,
+}
+
 impl Store {
     /// Insert one link edge (TCK-0007 spec storage rules). `blocked-by` on
     /// `id` inserts `(other, id)`; `related` normalizes to `(min, max)`.
@@ -317,6 +326,33 @@ impl Store {
             parent,
             children,
         })
+    }
+
+    /// The reports of `id`'s live blockers (id order, closed ones included),
+    /// then of its live children (`(created_at, id)` order), for `brief`
+    /// (TCK-3ejs). Tickets without a report are left out; a blocker that is
+    /// also a child is a blocker.
+    pub fn linked_reports(&self, id: &str) -> Result<Vec<LinkedReport>, TicketError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.title, t.status, t.report \
+             FROM (SELECT linked, MIN(child) AS child FROM \
+              (SELECT blocker AS linked, 0 AS child FROM blocks WHERE blocked = ?1 \
+               UNION ALL SELECT child, 1 FROM parents WHERE parent = ?1) GROUP BY linked) l \
+             JOIN tickets t ON t.id = l.linked \
+             WHERE t.deleted_at IS NULL AND t.report <> '' \
+             ORDER BY l.child, CASE l.child WHEN 1 THEN t.created_at END, t.id",
+        )?;
+        let rows = stmt
+            .query_map([id], |row| {
+                Ok(LinkedReport {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    status: row.get(2)?,
+                    report: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// The transitive blocked-by chain (TCK-0028, `GET /api/tasks/:id/chain`):

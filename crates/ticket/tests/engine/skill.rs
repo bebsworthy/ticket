@@ -290,6 +290,18 @@ fn skill_md_teaches_agreed_artifacts() {
     assert!(SKILL_MD.contains("attach it to the ticket **in the same turn**"));
 }
 
+/// TCK-3ejs: the skill teaches the report, between asking the human and
+/// agreed artifacts, and asks for it before `move done`.
+#[test]
+fn skill_md_teaches_the_report() {
+    let at = |text: &str| SKILL_MD.find(text).unwrap_or_else(|| panic!("{text}"));
+    let section = at("\n## Reporting the work\n");
+    assert!(at("\n## Asking the human\n") < section);
+    assert!(section < at("\n## Agreed artifacts\n"));
+    assert!(at("Write the report before `move done`") < section);
+    assert!(!SKILL_MD.contains("note\nin the spec that the answer may change it"));
+}
+
 /// TCK-1fxx: an installed v1 block (the JSONL-era text) is replaced by the
 /// current block in place; the bytes around it survive exactly.
 #[test]

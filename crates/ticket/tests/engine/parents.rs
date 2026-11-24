@@ -960,7 +960,11 @@ fn cli_prints_messages_on_stderr_with_exit_0_and_json_warnings() {
         .as_str()
         .unwrap()
         .starts_with(&ids.real("warning: TCK-0001 closed with 1 open child: TCK-0002.")));
-    assert!(out.stderr.is_empty(), "json mode keeps stderr quiet");
+    // Json mode keeps the messages off stderr; a hint (TCK-3ejs) stays there.
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        ids.real("hint: TCK-0001 is done without a report: ticket task TCK-0001 report template\n")
+    );
     let out = run(&["list", "--parent", "TCK-0001"]);
     assert!(
         String::from_utf8_lossy(&out.stdout).contains(&ids.real("| TCK-0002 | doing | Slice |"))

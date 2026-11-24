@@ -24,4 +24,5 @@ Ship behind a flag?
 - ask: `ticket task TCK-m2x7 question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
 - clarify requested: edit the question (`question edit <qid>`, same format as add) — the edit clears the flag
 - record: `ticket task TCK-m2x7 spec append` for plan notes
+- report: `ticket task TCK-m2x7 report set` (`report template` shows the form): result, decisions, left out, checked
 - finish: `ticket task TCK-m2x7 move done`

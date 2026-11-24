@@ -67,4 +67,5 @@ say 40 chars here, not 30  · open · 2026-08-22 10:00
 - start: `ticket task TCK-pca9 move doing`
 - ask: `ticket task TCK-pca9 question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
 - record: `ticket task TCK-pca9 spec append` for plan notes
+- report: `ticket task TCK-pca9 report set` (`report template` shows the form): result, decisions, left out, checked
 - finish: `ticket task TCK-pca9 move done`

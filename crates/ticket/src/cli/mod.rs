@@ -755,8 +755,9 @@ pub enum TaskIdCommand {
     /// List all links of the ticket
     Links,
     /// Print the paste-ready agent briefing: meta, description, spec,
-    /// questions (open + answered), links, open comments, and the
-    /// report-back footer as one markdown prompt (TCK-0064)
+    /// report, questions (open + answered), links, reports of blockers and
+    /// children, open comments, and the report-back footer as one markdown
+    /// prompt (TCK-0064)
     Brief,
 }
 

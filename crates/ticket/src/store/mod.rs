@@ -68,7 +68,7 @@ pub use fts::{
 };
 pub(crate) use keys::validate_key;
 pub use leases::ExpiredLease;
-pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind};
+pub use links::{invalid_link_kind, LinkChange, LinkEntries, LinkEntry, LinkKind, LinkedReport};
 pub use lookup::IdHit;
 pub use mirror_lines::GeneratedLines;
 pub use mirror_state::{GenerationRecord, PriorGeneration};
