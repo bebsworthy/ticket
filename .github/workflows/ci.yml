@@ -124,7 +124,7 @@ jobs:
         run: cargo build --bin ticket
         working-directory: .
       - name: real-dist serve tests (the gate job skips them)
-        run: cargo test --test server spa::
+        run: "cargo test --test server spa::"
         working-directory: .
         env:
           TICKET_REQUIRE_SPA: "1"
