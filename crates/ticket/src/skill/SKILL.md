@@ -100,6 +100,7 @@ ticket stream claim
 ticket stream release
 ticket stream clear
 ticket search
+ticket query
 ticket similar
 ticket index status
 ticket index build
@@ -221,7 +222,10 @@ Exit codes:
    leave it to humans. Plain `ticket next` only
    names a ticket. `ticket ready` lists every ready ticket (`--explain`:
    and why the others are not); `ticket list` shows the whole queue
-   and `ticket search <query>` finds tickets by content. Read a ticket with
+   and `ticket search <query>` finds tickets by content. `ticket query` keeps
+   the tickets that match every `key:value` term (`--help` has the keys):
+   `ticket query 'under:PRJ-k3v9 is:open' --tree`,
+   `ticket query 'blocks:PRJ-k3v9 is:open'`. Read a ticket with
    `ticket task <ID>`; `ticket task <ID> brief` is the paste-ready briefing
    for handing it to a sub-agent. **If the ticket you picked up has no spec**
    (`next`, `ready` and `stream` say so), write the spec first: that is the

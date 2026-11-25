@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-yj16 — A query language.** `ticket query 'is:ready status:todo
+  modified:7d'` keeps the tickets that match every `key:value` term: fields,
+  states, what a ticket has, dates, and links (`under:`, `blocks:`,
+  `blocked-by:` follow them all the way; `--tree` nests the matches). A space is
+  AND, a comma OR, a leading `-` NOT; `ticket query --help` has the keys. The
+  find field of Board, List, Timeline and Streams takes the same; its `?` lists
+  the keys. API: `GET /api/projects/<CODE>/query` and `…/tasks?query=`.
+  **Upgrade:** re-run `ticket skill install` for the new skill text.
 - **TCK-e97g — Ticket templates.** A file in `<task_dir>/_templates/` is what a
   new ticket starts from: its description, its spec, and its status, theme and
   release unless you give them. `task new --template bug`, a Template select in

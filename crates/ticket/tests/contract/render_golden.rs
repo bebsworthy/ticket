@@ -1905,3 +1905,38 @@ fn report_template_golden() {
         rendered.strip_suffix('\n').unwrap_or(&rendered),
     );
 }
+
+// --- query ------------------------------------------------------------------------------
+
+/// TCK-yj16: the table of `ticket list` with every status, a tree, and the
+/// two answers without a ticket.
+#[test]
+fn query_output_is_pinned() {
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
+    let store = &resolved.store;
+    for (child, parent) in [
+        ("TCK-0003", "TCK-0002"),
+        ("TCK-0006", "TCK-0003"),
+        ("TCK-0004", "TCK-0001"),
+    ] {
+        let kind = ticket::store::LinkKind::Parent;
+        store
+            .link_add(&fx.ids.real(child), kind, &fx.ids.real(parent))
+            .expect("parent");
+    }
+    let run = |query: &str, tree: bool, limit: Option<usize>| {
+        ticket::query::query_with(&resolved, &fx.ids.real(query), tree, limit)
+    };
+    let md = |query: &str, tree, limit| run(query, tree, limit).expect(query).markdown;
+    check_or_bless("query.md", &md("release:1 -has:spec", false, None));
+    check_or_bless("query-cut.md", &md("is:open", false, Some(2)));
+    check_or_bless("query-tree.md", &md("under:TCK-0002,TCK-0001", true, None));
+    check_or_bless("query-tree-cut.md", &md("release:1", true, Some(3)));
+    check_or_bless(
+        "query-none.md",
+        &md("is:open theme:cli has:report", false, None),
+    );
+    let wrong = run("theme:cli has:specs", false, None).expect_err("wrong");
+    check_or_bless("query-error.txt", &wrong.message);
+}

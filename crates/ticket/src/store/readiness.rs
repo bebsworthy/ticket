@@ -264,6 +264,18 @@ impl Store {
         reasons(&self.conn, None)
     }
 
+    /// [`Store::not_ready`] at `now` without the details: the ticket, and
+    /// whether a blocker is among its reasons.
+    pub fn not_ready_kinds(&self, now: &str) -> Result<HashMap<String, bool>, TicketError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT ticket, MAX(kind = 'blocked') FROM ({NOT_READY_SQL}) GROUP BY ticket"
+        ))?;
+        let rows = stmt.query_map(named_params! {":now": now}, |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// [`Store::not_ready`] for one ticket (no reasons when it is ready,
     /// closed, deleted or unknown).
     pub fn not_ready_for(&self, id: &str) -> Result<NotReadyReasons, TicketError> {

@@ -7,6 +7,8 @@
 //     case-insensitive title-substring filter); anything shorter stays
 //     client-side as a substring match over the fetched titles (server
 //     round-trips for 1–2 chars would fight the typing cadence);
+//   - a query in the text (TCK-yj16) is the server's alone: the list gets it
+//     as `query`, the rows of the other views are checked by id;
 //   - the whole state is URL-synced (shareable board states): the
 //     canonical querystring form round-trips through parseBoardFilters.
 //
@@ -83,6 +85,7 @@ export function matchesFilters(
   if (filters.parent && (ticket.parent ?? null) !== filters.parent) return false;
   if (filters.release !== null && ticket.release !== filters.release) return false;
   if (filters.ready && ticket.ready !== true) return false;
+  if (filters.match) return ticket.id !== undefined && filters.match.ids.has(ticket.id);
   return filters.q.trim().length === 0 || textMatches(ticket, filters.q);
 }
 
@@ -141,10 +144,13 @@ export function boardListQuery(
   window: number = group === "open" ? LIST_ALL : LIST_WINDOW,
 ): TaskListQuery {
   return {
+    // First, so that the key of a list with a query begins with it
+    // (events/feed.svelte.ts).
+    query: filters.match?.text,
     status: [group],
     theme: filters.theme ? [filters.theme] : undefined,
     release: filters.release ?? undefined,
-    q: isServerSideText(filters.q) ? filters.q.trim() : undefined,
+    q: !filters.match && isServerSideText(filters.q) ? filters.q.trim() : undefined,
     parent: filters.parent ? filters.parent : undefined,
     ready: filters.ready ? 1 : undefined,
     // The default window rides the API's own default (no `limit` param —

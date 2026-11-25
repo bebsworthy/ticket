@@ -20,6 +20,8 @@ export interface TaskListQuery {
   theme?: string[];
   release?: number;
   q?: string;
+  /** TCK-yj16: only what this query keeps. */
+  query?: string;
   limit?: number;
   /** TCK-0116: direct children of this parent id. */
   parent?: string;

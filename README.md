@@ -59,6 +59,8 @@ ticket task PRJ-k3v9 move todo                     # specified: ready to impleme
 ticket task PRJ-k3v9                               # show: meta, description, links, counts
 ticket list                                        # open tickets in board order
 ticket search emitter                              # full-text search
+ticket query 'is:ready status:todo modified:7d'    # by key:value terms (--help: the keys)
+ticket query 'under:PRJ-k3v9' --tree               # everything below a ticket
 ```
 
 Ticket ids are short and random (letters only, like `PRJ-mapk`; older ones

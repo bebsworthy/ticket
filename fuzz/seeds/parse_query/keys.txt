@@ -1,0 +1,1 @@
+is:ready status:todo,doing modified:7d theme:web-ui,none

@@ -66,6 +66,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "parse_query"
+path = "fuzz_targets/parse_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "parse_streams"
 path = "fuzz_targets/parse_streams.rs"
 test = false

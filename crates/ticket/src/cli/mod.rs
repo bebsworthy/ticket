@@ -13,6 +13,10 @@
 //! - Do NOT set `args_conflicts_with_subcommands` (breaks
 //!   `ticket --json task …`); keep `wrap_help` disabled (byte-stable help).
 
+use std::ffi::OsStr;
+
+use clap::builder::{StringValueParser, TypedValueParser};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 /// Global flags threaded through dispatch (spec: `CliContext`).
@@ -340,6 +344,28 @@ pub enum Commands {
             value_name = "title|desc|spec|report|comments|questions|assets|all"
         )]
         scope: Option<String>,
+    },
+
+    /// The tickets that a query keeps, open and closed, in board order
+    /// (SPEC §6 "Query").
+    ///
+    /// Space is AND, a comma between values is OR, a leading `-` is NOT;
+    /// there are no operators and no brackets. A term without a key is a
+    /// word to find, as `ticket search` finds it. A value with a space, or
+    /// a word with a colon, stands in quotes: assignee:"Boyd E". Keys and
+    /// status names in any case.
+    #[command(after_help = crate::query::keys::help())]
+    Query {
+        /// The query, e.g. "is:ready status:todo modified:7d" (- reads stdin)
+        #[arg(allow_hyphen_values = true, value_parser = QueryText)]
+        query: String,
+        /// Nest the matches under their parents (under:X is the root of its
+        /// tickets)
+        #[arg(long)]
+        tree: bool,
+        /// Maximum tickets to show (default: 50; 0 = unlimited)
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
     },
 
     /// Rank tickets by embedding similarity to <ID> (TCK-0030, SPEC
@@ -1528,4 +1554,32 @@ pub fn init_tracing() {
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .try_init();
+}
+
+/// The text of `ticket query`: a term may start with `-`, but `--x` is a
+/// flag that does not exist, as elsewhere.
+#[derive(Debug, Clone)]
+struct QueryText;
+
+impl TypedValueParser for QueryText {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<String, clap::Error> {
+        let text = StringValueParser::new().parse_ref(cmd, arg, value)?;
+        if !text.starts_with("--") {
+            return Ok(text);
+        }
+        let mut err = clap::Error::new(ErrorKind::UnknownArgument).with_cmd(cmd);
+        let flag = text.split_whitespace().next().unwrap_or_default();
+        err.insert(
+            ContextKind::InvalidArg,
+            ContextValue::String(flag.to_string()),
+        );
+        Err(err)
+    }
 }

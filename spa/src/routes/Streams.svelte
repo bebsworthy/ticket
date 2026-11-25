@@ -71,7 +71,7 @@
 
   const shown = $derived(
     query.data
-      ? filterStreams(query.data, layout, views.shared)
+      ? filterStreams(query.data, layout, views.filters)
       : { steps: [], done: [], noStream: [], nothing: false },
   );
 
@@ -295,7 +295,7 @@
 
   {#if query.error}
     <p class="error" data-testid="streams-error">{(query.error as Error).message}</p>
-  {:else if !query.data}
+  {:else if !query.data || views.find.waiting}
     <p class="muted">Loading…</p>
   {:else if shown.nothing && query.data.streams.length > 0}
     <p class="muted nothing" data-testid="streams-nothing">

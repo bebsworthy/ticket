@@ -1543,6 +1543,58 @@ Options:
   -V, --version
           Print version
 
+===== ticket query --help =====
+The tickets that a query keeps, open and closed, in board order (SPEC §6 "Query").
+
+Space is AND, a comma between values is OR, a leading `-` is NOT; there are no operators and no brackets. A term without a key is a word to find, as `ticket search` finds it. A value with a space, or a word with a colon, stands in quotes: assignee:"Boyd E". Keys and status names in any case.
+
+Usage: ticket query [OPTIONS] <QUERY>
+
+Arguments:
+  <QUERY>
+          The query, e.g. "is:ready status:todo modified:7d" (- reads stdin)
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --tree
+          Nest the matches under their parents (under:X is the root of its tickets)
+
+      --limit <N>
+          Maximum tickets to show (default: 50; 0 = unlimited)
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Keys, the tickets each keeps, and its values:
+  status:     in that status (idea, backlog, todo, doing, done, canceled; open, closed)
+  theme:      with that theme (a theme; none)
+  release:    for that release (a number; none)
+  assignee:   held by that name (a name; none)
+  is:         in that state now (ready, blocked, open, closed, assigned)
+  has:        that have it (spec, report, questions (open), comments (open), assets, children, parent, blockers (open))
+  created:    created then (a time)
+  modified:   last changed then (a time)
+  closed:     closed then (a time)
+  moved:      whose status last changed then (a time)
+  under:      below the ticket, at any depth (an ID)
+  child-of:   directly below the ticket (an ID)
+  blocks:     that block the ticket, directly or through others (an ID)
+  blocked-by: that wait for the ticket, directly or through others (an ID)
+  related:    related to the ticket, directly (an ID)
+  id:         the ticket itself (an ID)
+
+A time: 7d = in the last 7 days (also h, w); >7d = longer ago; 2026-11-01 = that day (UTC); 2026-11-01..2026-11-15 = those days, either end open
+
 ===== ticket similar --help =====
 Rank tickets by embedding similarity to <ID> (TCK-0030, SPEC §6/Q-021): scores every other live ticket against the target's indexed chunks (max cosine over chunk pairs) and prints the top-k table with scores and shared-theme/release markers. Needs the optional `embeddings` feature and a built index (`ticket index build`). HIDDEN from help in default builds (Q-021: `similar` plumbing is invisible unless the feature is on); visible and working under `--features embeddings`
 

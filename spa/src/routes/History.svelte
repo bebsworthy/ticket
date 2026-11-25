@@ -260,7 +260,7 @@
 <svelte:window onpopstate={peek.onPopState} onkeydown={onKeydown} />
 
 <section class="history" class:narrow={layout.underRem(48)} data-testid="history">
-  {#if feed.data}
+  {#if feed.data && !views.find.waiting}
     <p class="summary" data-testid="history-summary">
       {summary.count}
       {summary.count === 1 ? "ticket" : "tickets"} · {summary.closed} closed
@@ -277,7 +277,7 @@
 
   {#if feed.error && !feed.data}
     <p class="error" data-testid="history-error">{(feed.error as Error).message}</p>
-  {:else if !feed.data}
+  {:else if !feed.data || views.find.waiting}
     <div class="loading" role="status" data-testid="history-loading">
       <p class="sr">Loading…</p>
       {#each [0, 1, 2, 3, 4] as bone (bone)}

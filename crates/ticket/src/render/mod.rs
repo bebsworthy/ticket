@@ -47,6 +47,7 @@
 
 use crate::comments::{is_drifted, ReanchorReport};
 use crate::model::{Asset, Comment, Ticket, TicketStatus};
+use crate::query::tree::Line;
 use crate::status_notes::{self, StatusNote};
 use crate::store::{
     ContentTarget, LinkEntries, ListedTicket, ProjectQuestion, QuestionView, TicketCounts,
@@ -312,7 +313,11 @@ use crate::store::{
 /// template files it wrote. No other output changes. MD_FMT_VERSION moves to
 /// `37` with the re-pinned help and the new template-list.md,
 /// template-show.md, template-none.md and template-install.md.
-pub const MD_FMT_VERSION: u32 = 37;
+/// TCK-yj16 **adds `ticket query`**: the command (root-help, help-tree.txt)
+/// and its table, tree, empty answer and error (query.md, query-cut.md,
+/// query-tree.md, query-tree-cut.md, query-none.md, query-error.txt). No
+/// other output changes. MD_FMT_VERSION moves to `38`.
+pub const MD_FMT_VERSION: u32 = 38;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -1136,6 +1141,43 @@ pub fn search_output(query: &str, total: usize, limit: usize, rows: &[SearchRow]
 /// Soft-deleted rows (visible under `--all`) render like any other row —
 /// the six columns are the contract; no extra marker.
 pub fn list_table(rows: &[ListedTicket], total: usize) -> String {
+    ticket_table(rows, total, "--limit/--status")
+}
+
+/// [`list_table`] for `ticket query`.
+pub fn query_table(rows: &[ListedTicket], total: usize) -> String {
+    ticket_table(rows, total, "--limit or another term")
+}
+
+/// A line of `ticket query --tree` is indented by at most this many levels.
+const TREE_INDENT_LEVELS: usize = 32;
+
+/// `ticket query --tree`: a list item per line, two spaces a level.
+pub fn query_tree(lines: &[Line], rows: &[ListedTicket], total: usize) -> String {
+    let mut items: Vec<String> = lines
+        .iter()
+        .zip(rows)
+        .map(|(line, row)| {
+            format!(
+                "{}- {} · {} [{}]",
+                "  ".repeat(line.depth.min(TREE_INDENT_LEVELS)),
+                row.ticket.id,
+                inline_title(&row.ticket.title),
+                row.ticket.status
+            )
+        })
+        .collect();
+    let shown = lines.iter().filter(|line| line.matched).count();
+    items.extend(cut_hint(shown, total, "--limit or another term"));
+    items.join("\n")
+}
+
+/// The line that says rows were cut, and what `narrows`.
+fn cut_hint(shown: usize, total: usize, narrows: &str) -> Option<String> {
+    (shown < total).then(|| format!("…({shown} of {total} — use {narrows} to narrow)"))
+}
+
+fn ticket_table(rows: &[ListedTicket], total: usize, narrows: &str) -> String {
     let mut table =
         String::from("| # | ID | Status | Title | Theme | Rel |\n|---|---|---|---|---|---|");
     for row in rows {
@@ -1152,12 +1194,9 @@ pub fn list_table(rows: &[ListedTicket], total: usize) -> String {
             row.links
         ));
     }
-    if rows.len() < total {
-        table.push_str(&format!(
-            "\n…({} of {} — use --limit/--status to narrow)",
-            rows.len(),
-            total
-        ));
+    if let Some(hint) = cut_hint(rows.len(), total, narrows) {
+        table.push('\n');
+        table.push_str(&hint);
     }
     table
 }

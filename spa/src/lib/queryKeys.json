@@ -1,0 +1,21 @@
+{
+  "keys": [
+    {"name": "status", "keeps": "in that status", "values": "idea, backlog, todo, doing, done, canceled; open, closed"},
+    {"name": "theme", "keeps": "with that theme", "values": "a theme; none"},
+    {"name": "release", "keeps": "for that release", "values": "a number; none"},
+    {"name": "assignee", "keeps": "held by that name", "values": "a name; none"},
+    {"name": "is", "keeps": "in that state now", "values": "ready, blocked, open, closed, assigned"},
+    {"name": "has", "keeps": "that have it", "values": "spec, report, questions (open), comments (open), assets, children, parent, blockers (open)"},
+    {"name": "created", "keeps": "created then", "values": "a time"},
+    {"name": "modified", "keeps": "last changed then", "values": "a time"},
+    {"name": "closed", "keeps": "closed then", "values": "a time"},
+    {"name": "moved", "keeps": "whose status last changed then", "values": "a time"},
+    {"name": "under", "keeps": "below the ticket, at any depth", "values": "an ID"},
+    {"name": "child-of", "keeps": "directly below the ticket", "values": "an ID"},
+    {"name": "blocks", "keeps": "that block the ticket, directly or through others", "values": "an ID"},
+    {"name": "blocked-by", "keeps": "that wait for the ticket, directly or through others", "values": "an ID"},
+    {"name": "related", "keeps": "related to the ticket, directly", "values": "an ID"},
+    {"name": "id", "keeps": "the ticket itself", "values": "an ID"}
+  ],
+  "time": "7d = in the last 7 days (also h, w); >7d = longer ago; 2026-11-01 = that day (UTC); 2026-11-01..2026-11-15 = those days, either end open"
+}

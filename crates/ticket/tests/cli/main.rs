@@ -37,6 +37,7 @@ mod no_spec;
 mod open_blockers;
 mod partial_ids;
 mod project;
+mod query;
 mod questions;
 mod reanchor;
 mod report;

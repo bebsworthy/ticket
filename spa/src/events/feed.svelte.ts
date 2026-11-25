@@ -43,7 +43,9 @@
 // (TCK-0138) -> /api/streams, which task and link events also refresh (stream
 // states and blockers derive from ticket status and links); task, comment,
 // question and changes -> /api/changes (TCK-sscm); the same, asset and
-// doc_comment -> /api/activity (TCK-9trw); doc_comment -> /api/docs (TCK-qg4r). Board
+// doc_comment -> /api/activity (TCK-9trw); doc_comment -> /api/docs (TCK-qg4r);
+// task, comment, question, theme, asset and link -> /api/query (TCK-yj16: each
+// is something a query asks about), and with it the lists a query narrows. Board
 // badges (TCK-0097: open-question counts + blocker counts ride the
 // `GET /api/tasks` ROWS — the per-card `/api/badges/<id>` show fetches
 // are gone) refresh with the lists: question events add a LIST-only edge
@@ -346,6 +348,8 @@ export class ProjectFeed extends EventFeed<SseEvent> {
   private readonly projects = new SharedRefetch("/api/projects");
   private readonly changes = new SharedRefetch("/api/changes");
   private readonly activity = new SharedRefetch("/api/activity");
+  private readonly query = new SharedRefetch("/api/query");
+  private readonly queryLists = new SharedRefetch("/api/tasks?query=");
   private readonly onEvent?: (event: SseEvent) => void;
   // Live-view observers (TCK-0025: the editor's external-change etiquette
   // needs the raw identity events for the open ticket, which invalidation
@@ -416,10 +420,12 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         this.projects.run();
         this.changes.run();
         this.activity.run();
+        this.query.run();
         break;
       case "comment":
       case "question":
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
+        if (event.type === "comment") this.queryLists.run();
         // Badges: open-question counts ride the board's list rows
         // (TCK-0097); comment events never touch them (comments are not
         // questions).
@@ -435,6 +441,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         }
         this.changes.run();
         this.activity.run();
+        this.query.run();
         break;
       case "changes":
         this.changes.run();
@@ -442,6 +449,8 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         break;
       case "theme":
         invalidate("/api/themes");
+        this.query.run();
+        this.queryLists.run();
         break;
       case "asset":
         // TCK-0088: the assets array rides the task show payload — the
@@ -449,6 +458,8 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         // rewritten asset images) without a dedicated query.
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
         this.activity.run();
+        this.query.run();
+        this.queryLists.run();
         break;
       case "link":
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
@@ -458,6 +469,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         invalidate("/api/history");
         // TCK-0138: the streams' blocked-by markers.
         invalidate("/api/streams");
+        this.query.run();
         break;
       case "stream":
         invalidate("/api/streams");

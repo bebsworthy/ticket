@@ -1979,6 +1979,8 @@ pub struct ListQuery {
     /// TCK-p3gf, API-only (no CLI flag; `ticket ready` lists a column):
     /// only tickets that can start now (§4.4 *Readiness*).
     pub ready: bool,
+    /// TCK-yj16, API-only: only the tickets of this query.
+    pub query: Option<String>,
 }
 
 /// `ticket list …` (env wrapper).
@@ -2019,6 +2021,10 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
         }
         None => None,
     };
+    let ids = match &query.query {
+        Some(text) => Some(crate::query::matching(resolved, text)?),
+        None => None,
+    };
     let limit = query.limit.unwrap_or(render::LIST_DEFAULT_LIMIT);
 
     // An explicit-but-empty status intersection (e.g. `--status todo
@@ -2042,6 +2048,7 @@ pub fn list_with(resolved: &ResolvedProject, query: &ListQuery) -> Result<Output
             release: query.release.map(i64::from),
             parent,
             ready: query.ready,
+            ids,
             deleted: if query.all {
                 DeletedFilter::Include
             } else {

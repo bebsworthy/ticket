@@ -27,7 +27,10 @@
   const projectCode = untrack(() => code);
   // The router announces every later change (ticketViews' onRoute); this
   // is the page's first view.
-  untrack(() => views.enter(projectCode, view));
+  untrack(() => {
+    views.enter(projectCode, view);
+    views.watch(projectCode);
+  });
 
   const themes = useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
   // TCK-sscm: what others did since the reader's last "Mark as seen".

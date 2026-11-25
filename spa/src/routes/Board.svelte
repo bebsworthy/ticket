@@ -158,6 +158,8 @@
   let held = $state.raw<HeldWindow | null>(null);
 
   $effect(() => {
+    // TCK-yj16: the query the page opened with says which tickets.
+    if (views.find.waiting) return;
     const closedLimit = closedWindow;
     const openParams = boardListQuery(filters, "open");
     const closedParams = boardListQuery(filters, "closed", closedLimit);
@@ -1011,15 +1013,7 @@
    * it, then toast. The lists refetch via the tasks-family sweep. */
   function onCreated(id: string, ticket: Ticket, data?: unknown, parent: string | null = null): void {
     composer = null;
-    // TCK-0098: the composer inherits the theme filter, so a create
-    // usually stays in view — clear only filters that would hide it.
-    if (hasActiveFilters && !matchesFilters({ ...ticket, parent }, { ...filters, ready: false })) {
-      views.clear();
-    } else if (filters.ready && (isClosedStatus(ticket.status) || (parent !== null && !rowById.has(parent)))) {
-      // TCK-p3gf: a new ticket is ready, unless closed or under a parent
-      // that is not (a child inherits its parent's blockers).
-      views.setShared("ready", false);
-    }
+    void reveal({ ...ticket, parent });
     invalidate("/api/tasks");
     // TCK-0116: a child created under a parent may fire the parent rule.
     showToast(
@@ -1027,6 +1021,21 @@
       [...adviceActions(todoWithoutSpec(data), openBlockers(data)), fixAction(hintsOf(data))],
       reasonTarget(data),
     );
+  }
+
+  async function reveal(ticket: Ticket & { parent: string | null }): Promise<void> {
+    // TCK-yj16: only the server knows whether a query keeps it.
+    if (filters.match) await invalidate("/api/query");
+    // TCK-0098: the composer inherits the theme filter, so a create
+    // usually stays in view — clear only filters that would hide it.
+    const { parent } = ticket;
+    if (hasActiveFilters && !matchesFilters(ticket, { ...filters, ready: false })) {
+      views.clear();
+    } else if (filters.ready && (isClosedStatus(ticket.status) || (parent !== null && !rowById.has(parent)))) {
+      // TCK-p3gf: a new ticket is ready, unless closed or under a parent
+      // that is not (a child inherits its parent's blockers).
+      views.setShared("ready", false);
+    }
   }
 
   // --- pointer DnD ---------------------------------------------------------------------
@@ -1729,7 +1738,7 @@
           No tickets match
           {#if filters.theme}theme “{filters.theme}”{/if}
           {#if filters.release}release {`R${filters.release}`}{/if}
-          {#if filters.q}“{filters.q}”{/if}
+          {#if filters.match || filters.q}“{filters.match?.text ?? filters.q}”{/if}
           {#if filters.parent}children of {filters.parent}{/if}
           {#if filters.ready}Ready{/if}
         </p>

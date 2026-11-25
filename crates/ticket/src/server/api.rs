@@ -244,6 +244,7 @@ fn project_router() -> axum::Router<AppState> {
         )
         .route("/streams/{name}/next", axum::routing::get(stream_next))
         .route("/search", axum::routing::get(search))
+        .route("/query", axum::routing::get(query))
         .route("/similar", axum::routing::get(similar_to_text))
         .route("/index", axum::routing::get(index_state).post(index_build))
         .route("/sync", axum::routing::get(sync_audit).post(sync_run))
@@ -699,14 +700,14 @@ async fn projects_list() -> Response {
 /// the window keeps the newest closes; every other scope stays `num` ASC
 /// like the CLI. TCK-p3gf: `ready=1` keeps what can start now (§4.4
 /// *Readiness*; never a closed ticket), and every row says what holds it
-/// (`not_ready`).
+/// (`not_ready`). TCK-yj16: `query=` keeps the tickets of a query.
 async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let parsed = match parse_query(request.uri()) {
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
     if let Err(err) = parsed.known(&[
-        "status", "theme", "release", "q", "limit", "parent", "ready",
+        "status", "theme", "release", "q", "query", "limit", "parent", "ready",
     ]) {
         return error_response(err);
     }
@@ -726,6 +727,10 @@ async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Resp
     };
     let needle = match parsed.one("q") {
         Ok(needle) => needle,
+        Err(err) => return error_response(err),
+    };
+    let filter = match parsed.one("query") {
+        Ok(filter) => filter,
         Err(err) => return error_response(err),
     };
     // TCK-0116: direct children of one parent (`ticket list --parent`).
@@ -756,6 +761,7 @@ async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Resp
         board_order: false,
         parent,
         ready,
+        query: filter,
     };
     let window = limit.unwrap_or(LIST_DEFAULT_LIMIT);
     respond_with(project, move |resolved| {
@@ -767,6 +773,46 @@ async fn tasks_list(ProjectPath(project): ProjectPath, request: Request) -> Resp
         Ok(out)
     })
     .await
+}
+
+/// `GET /api/projects/{code}/query?q=&limit=` — `ticket query` (TCK-yj16),
+/// with `ids=1` all the ids and no rows. A bad query is a 422 whose details
+/// have `position`, `expected` and `reason`.
+async fn query(ProjectPath(project): ProjectPath, request: Request) -> Response {
+    let (query, limit, ids) = match read_query_request(&request) {
+        Ok(read) => read,
+        Err(err) => return error_response(err),
+    };
+    respond_with(project, move |resolved| {
+        if ids {
+            crate::query::ids_with(resolved, &query)
+        } else {
+            let mut out = crate::query::query_with(resolved, &query, false, limit)?;
+            readiness::annotate_rows(resolved, &mut out.data)?;
+            Ok(out)
+        }
+    })
+    .await
+}
+
+fn read_query_request(request: &Request) -> Result<(String, Option<usize>, bool), TicketError> {
+    let parsed = parse_query(request.uri())?;
+    parsed.known(&["q", "limit", "ids"])?;
+    let limit = parsed
+        .one("limit")?
+        .map(|raw| query_uint(&raw, "limit"))
+        .transpose()?;
+    let ids = parsed
+        .one("ids")?
+        .map(|raw| query_bool(&raw, "ids"))
+        .transpose()?;
+    let query = parsed.one("q")?.ok_or_else(|| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            "missing required query parameter: q (the query)",
+        )
+    })?;
+    Ok((query, limit, ids.unwrap_or(false)))
 }
 
 /// `GET /api/projects/{code}/changes` — the "Since your last visit" panel

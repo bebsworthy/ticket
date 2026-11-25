@@ -23,6 +23,7 @@ mod lookup;
 mod mirror_lines;
 mod mirror_state;
 mod parents;
+mod query;
 pub mod rank;
 mod reader;
 mod schema;
@@ -75,6 +76,7 @@ pub use lookup::IdHit;
 pub use mirror_lines::GeneratedLines;
 pub use mirror_state::{GenerationRecord, PriorGeneration};
 pub use parents::{is_open_status, suggested_status, ChildEntry, ParentFamily, OPEN_LANE_ORDER};
+pub use query::QueryTicket;
 pub use questions::{
     EditedQuestion, InboxCounts, NewAssetFile, NewQuestion, ProjectQuestion, QuestionFilter,
     QuestionView,

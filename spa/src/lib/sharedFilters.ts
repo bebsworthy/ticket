@@ -2,6 +2,12 @@
 // parent and ready (TCK-p3gf), with one URL form. Each view adds its own parameters to it
 // (lib/boardFilters.ts, lib/history.ts).
 
+/** A query of the find field (TCK-yj16) and the tickets it keeps. */
+export interface QueryMatch {
+  text: string;
+  ids: ReadonlySet<string>;
+}
+
 export interface SharedFilters {
   /** Theme slug (exact match), null = all themes. */
   theme: string | null;
@@ -14,6 +20,9 @@ export interface SharedFilters {
   /** Only tickets that can start now (SPEC §4.4 *Readiness*, the server's
    * rule). */
   ready: boolean;
+  /** The query that filters, in place of `q` (lib/findText.svelte.ts).
+   * Derived from the text, never in the URL. */
+  match?: QueryMatch | null;
 }
 
 export function noSharedFilters(): SharedFilters {
@@ -53,7 +62,7 @@ export function sharedFilterCount(filters: SharedFilters): number {
   return (
     (filters.theme !== null ? 1 : 0) +
     (filters.release !== null ? 1 : 0) +
-    (filters.q.trim().length > 0 ? 1 : 0) +
+    (filters.match || filters.q.trim().length > 0 ? 1 : 0) +
     (filters.parent ? 1 : 0) +
     (filters.ready ? 1 : 0)
   );

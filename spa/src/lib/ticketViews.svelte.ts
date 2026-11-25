@@ -14,6 +14,7 @@
 
 import { boardFiltersSearch, parseGroup, type BoardFilters } from "./boardFilters.ts";
 import type { GroupMode } from "./boardModel.ts";
+import { FindText } from "./findText.svelte.ts";
 import {
   clearHistoryFilters,
   defaultTimelineOptions,
@@ -48,20 +49,40 @@ class TicketViews {
   releases = $state.raw<number[]>([]);
   parentTitle = $state<string | null>(null);
 
-  readonly board: BoardFilters = $derived({ ...this.shared, group: this.group });
-  readonly timeline: HistoryFilters = $derived({ ...this.shared, ...this.options });
+  /** What the find field's text filters by (TCK-yj16). */
+  readonly find = new FindText();
+
+  /** What filters the rows. A query stands in for the text it came from;
+   * `shared` keeps the text as typed, for the field and the URL. */
+  readonly filters: SharedFilters = $derived({
+    ...this.shared,
+    q: this.find.match ? "" : this.find.plain,
+    match: this.find.match,
+  });
+  readonly board: BoardFilters = $derived({ ...this.filters, group: this.group });
+  readonly timeline: HistoryFilters = $derived({ ...this.filters, ...this.options });
 
   /** How many filters narrow the shown view. */
   readonly count: number = $derived(
-    this.view === "timeline" ? historyFilterCount(this.timeline) : sharedFilterCount(this.shared),
+    this.view === "timeline"
+      ? historyFilterCount({ ...this.shared, ...this.options })
+      : sharedFilterCount(this.shared),
   );
+
+  /** The host of the views, from its init: the find field works. */
+  watch(code: string): void {
+    this.find.land(code, this.shared.q);
+    this.find.watch();
+  }
 
   /** Land on `view` of `code`: the URL wins. */
   enter(code: string, view: TicketView): void {
     if (code !== this.code) this.reset(code);
     const search = location.search;
+    const text = this.shared.q;
     this.view = view;
     this.shared = parseSharedFilters(search);
+    if (this.shared.q !== text) this.find.land(code, this.shared.q);
     if (isLaneView(view)) this.group = parseGroup(search);
     else if (view === "timeline") this.options = parseTimelineOptions(search);
     rememberView(code, view);
@@ -70,6 +91,7 @@ class TicketViews {
   reset(code: string | null): void {
     this.code = code;
     this.shared = noSharedFilters();
+    this.find.land(code, "");
     this.group = "none";
     this.options = defaultTimelineOptions();
     this.releases = [];
@@ -81,9 +103,9 @@ class TicketViews {
     const path = `/${code}/${view}`;
     if (code !== this.code) return path;
     const search = isLaneView(view)
-      ? boardFiltersSearch(this.board)
+      ? boardFiltersSearch({ ...this.shared, group: this.group })
       : view === "timeline"
-        ? historyFiltersSearch(this.timeline)
+        ? historyFiltersSearch({ ...this.shared, ...this.options })
         : sharedFiltersParams(this.shared).toString();
     return search ? `${path}?${search}` : path;
   }
@@ -108,6 +130,7 @@ class TicketViews {
 
   setShared<K extends keyof SharedFilters>(key: K, value: SharedFilters[K]): void {
     this.shared = { ...this.shared, [key]: value };
+    if (key === "q") this.find.typed(this.shared.q);
     this.sync();
   }
 
@@ -129,6 +152,7 @@ class TicketViews {
       this.options = { ...this.options, range, mode, statuses };
     }
     this.shared = noSharedFilters();
+    this.find.typed("");
     this.sync();
   }
 

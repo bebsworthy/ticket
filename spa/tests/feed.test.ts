@@ -299,6 +299,26 @@ describe("ProjectFeed: events and the invalidation map", () => {
     expect(await calls(["task", "comment", "asset"])).toBe(3);
   });
 
+  it("what a query can ask about -> the queries (TCK-yj16), never the questions with them", async () => {
+    const hello = frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0);
+    for (const type of ["task", "comment", "question", "theme", "asset", "link", "stream", "changes", "doc_comment"]) {
+      resetQueries();
+      const query = probe("TCK|/api/query?q=is%3Aready&ids=1");
+      const list = probe("TCK|/api/tasks?query=is%3Aready&status=open");
+      const plain = probe("TCK|/api/tasks?status=open");
+      const other = probe("TCK|/api/questions?status=open");
+      const feed = liveFeed([hello, frame(type, { type, ticket: "TCK-0001" }, 1)]);
+      feed.start("TCK");
+      await vi.advanceTimersByTimeAsync(20);
+      feed.stop();
+      const asks = ["task", "comment", "question", "theme", "asset", "link"].includes(type);
+      expect(query.calls(), type).toBe(asks ? 2 : 1);
+      expect(list.calls(), type).toBe(asks ? 2 : 1);
+      expect(plain.calls(), type).toBe(["task", "question", "link"].includes(type) ? 2 : 1);
+      expect(other.calls(), type).toBe(["task", "question"].includes(type) ? 2 : 1);
+    }
+  });
+
   it("comment -> only that ticket's family", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const other = probe("/api/tasks/TCK-0002");

@@ -793,6 +793,22 @@ fn search_and_similar_parse() {
 }
 
 #[test]
+fn query_parses() {
+    for args in [
+        &["query", "-has:spec is:open", "--tree", "--limit", "3"][..],
+        &["query", "--tree", "--limit=3", "-has:spec is:open"],
+    ] {
+        let Commands::Query { query, tree, limit } = parse(args).command else {
+            panic!("expected query");
+        };
+        assert_eq!(query, "-has:spec is:open");
+        assert_eq!((tree, limit), (true, Some(3)));
+    }
+    assert!(Cli::try_parse_from(["ticket", "query"]).is_err());
+    assert!(Cli::try_parse_from(["ticket", "query", "a", "b"]).is_err());
+}
+
+#[test]
 fn template_subcommands_parse() {
     let command = |verb: &[&str]| {
         let args = [&["template"], verb].concat();

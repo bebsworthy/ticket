@@ -55,6 +55,8 @@ const SHOW: Duration = Duration::from_millis(50);
 const LIST: Duration = Duration::from_millis(100);
 const SEARCH: Duration = Duration::from_millis(150);
 const SYNC: Duration = Duration::from_millis(2_000);
+/// TCK-yj16: `ticket query`.
+const QUERY: Duration = Duration::from_millis(150);
 /// TCK-9trw: a page of the activity, in the server.
 const ACTIVITY: Duration = Duration::from_millis(100);
 /// TCK-2gjd: placing 20 comments in a 1 MiB document.
@@ -512,6 +514,37 @@ fn perf_search_under_budget() {
     let (elapsed, code) = timed(&["search", "fixture performance"]);
     assert_eq!(code, 0);
     assert_budget("search", elapsed, SEARCH);
+}
+
+/// TCK-yj16: a query reads every live ticket's fields and the links its
+/// terms ask for. The spec's examples, every fact at once as a tree, and the
+/// same term a whole kibibyte long.
+#[test]
+#[ignore]
+fn perf_query_under_budget() {
+    let id = fixture().mid_id.clone();
+    let facts = "is:ready,blocked -has:report has:spec,children,parent,blockers modified:7d";
+    let repeated = |term: &str| format!("{term} ").repeat(1024 / (term.len() + 1));
+    for (what, query) in [
+        ("under", format!("under:{id}")),
+        ("blocks, open", format!("-blocks:{id} is:open")),
+        ("ready", "is:ready status:todo modified:7d".to_string()),
+        ("no spec", "-has:spec status:todo".to_string()),
+        ("words", "fixture performance".to_string()),
+        ("every fact", facts.to_string()),
+        (
+            "a kibibyte of is:",
+            repeated("is:open,ready,blocked,closed"),
+        ),
+        ("a kibibyte of has:", repeated("-has:questions,report")),
+        ("a kibibyte of links", repeated(&format!("-under:{id}"))),
+        ("32 words", "fixture ".repeat(32)),
+    ] {
+        let (elapsed, code) = timed(&["query", "--tree", "--limit", "50", "--", &query]);
+        assert_eq!(code, 0, "{what}");
+        let (budget, what) = (QUERY, format!("query: {what}"));
+        assert_budget(&what, elapsed, budget);
+    }
 }
 
 #[test]

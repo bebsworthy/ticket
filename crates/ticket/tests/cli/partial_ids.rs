@@ -3,7 +3,8 @@
 //! the live command tree: every command that takes a ticket id has a row in
 //! [`rows`], as a read or as a write. What a part looks like is `ids`' unit
 //! test; that the HTTP API takes none is `server`'s
-//! `api::errors::the_api_takes_whole_ids_only`.
+//! `api::errors::the_api_takes_whole_ids_only`. A query is its own reader of
+//! parts (`engine`'s `query::the_start_of_an_id_names_it`).
 
 use crate::common;
 

@@ -47,6 +47,7 @@ pub mod lookup;
 pub mod mirror;
 pub mod model;
 pub mod project;
+pub mod query;
 pub mod questions;
 pub mod read_id;
 pub mod render;

@@ -6,6 +6,8 @@
 //! through it, and the core gets a whole id. The cores themselves, which the
 //! server shares, resolve whole ids only (`Store::resolve_ticket_id`), so
 //! neither a write nor the HTTP API takes a part, and none is ever stored.
+//! The query language is its own reader of parts, also over the API
+//! (`query/eval.rs`).
 
 use serde_json::{json, Map, Value};
 

@@ -138,6 +138,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
                 board_order: sort == "board",
                 parent: parent.clone(),
                 ready: false,
+                query: None,
             },
             ctx,
         ),
@@ -186,6 +187,9 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
         },
         Commands::Search { query, scope } => {
             ticket::search::cmd_search(query, scope.as_deref(), ctx)
+        }
+        Commands::Query { query, tree, limit } => {
+            ticket::query::cmd_query(query, *tree, *limit, ctx)
         }
         Commands::Similar { id, limit } => similar_dispatch(id, *limit, ctx),
         Commands::Index { command } => index_dispatch(command, ctx),

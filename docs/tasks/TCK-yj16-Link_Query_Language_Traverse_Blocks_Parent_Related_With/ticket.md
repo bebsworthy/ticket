@@ -3,9 +3,9 @@ id: TCK-yj16
 
 title: 'Link query language — traverse blocks/parent/related with depth and path output'
 
-status: idea
-closed:
-status_changed: 2026-11-14T21:45:52Z
+status: done
+closed: 2026-11-25T23:44:27Z
+status_changed: 2026-11-25T23:44:27Z
 
 theme: search
 
@@ -19,7 +19,7 @@ related: [TCK-adk5, TCK-f0k4, TCK-p3gf, TCK-sc5p]
 
 parent:
 
-rank: 6422528
+rank:
 ---
 
 # Description

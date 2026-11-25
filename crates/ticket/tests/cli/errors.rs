@@ -1034,6 +1034,12 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "invalid",
             "search query too complex: 33 terms (cap 32)",
         ),
+        row(
+            "query",
+            &["query", "is:open has:spaces"],
+            "invalid",
+            "position 12: \"spaces\" is not a value of has:",
+        ),
         // themes (folded from theme_cli.rs `theme_add_error_matrix`)
         row("theme list", &["theme", "list", "--project", "NOPE"], "not-found", unknown_project),
         row(

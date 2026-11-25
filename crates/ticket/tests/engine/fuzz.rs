@@ -1454,6 +1454,74 @@ fn streams_round_trip() {
     }
 }
 
+// --- query::parse ---------------------------------------------------------------------
+
+const QUERY_TOKENS: &[&str] = &[
+    "status:",
+    "theme:",
+    "release:",
+    "assignee:",
+    "is:",
+    "has:",
+    "created:",
+    "MOVED:",
+    "under:",
+    "child-of:",
+    "blocks:",
+    "id:",
+    "http:",
+    "todo",
+    "open",
+    "none",
+    "NONE",
+    "ready",
+    "blockers",
+    "7d",
+    ">2w",
+    "12H",
+    "2026-11-01",
+    "2026-02-30",
+    "..",
+    "k59a",
+    "TCK-k59a",
+    "3",
+    "007",
+    "word",
+    " ",
+    "  ",
+    "\t",
+    "\u{a0}",
+    "\n",
+    "-",
+    "--",
+    ",",
+    ":",
+    "\"",
+    "\\",
+    "\\\"",
+    "\u{e9}",
+    "e\u{301}",
+    "\u{4e2d}",
+    "\u{1f600}",
+    "\0",
+];
+
+/// `parse_query`: token soup and its mutations; a query that is read prints
+/// as one that reads the same, an error stands on a character.
+#[test]
+fn queries_round_trip() {
+    let mut rng = Rng::new(0x0048_2026_1125_0001);
+    let mut read = 0_u64;
+    for _ in 0..iterations() {
+        let text: String = (0..rng.below(14)).map(|_| rng.pick(QUERY_TOKENS)).collect();
+        read += u64::from(ticket::query::parse::parse(&text).is_ok());
+        fuzz_target_property("parse_query", text.as_bytes());
+        let mutated = mutate_text(&mut rng, &text, QUERY_TOKENS);
+        fuzz_target_property("parse_query", mutated.as_bytes());
+    }
+    assert!(read > iterations() / 50, "only {read} were queries");
+}
+
 // --- comments::Anchor::parse -------------------------------------------------------
 
 const ANCHOR_TOKENS: &[&str] = &[
@@ -1669,6 +1737,32 @@ fn fuzz_target_property(target: &str, data: &[u8]) {
                     err.kind == ErrorKind::Invalid && err.message.starts_with("line "),
                     "{err:?}"
                 ),
+            }
+        }
+        "parse_query" => {
+            use ticket::query::parse::{parse, MAX_BYTES};
+            let text = String::from_utf8_lossy(data);
+            match parse(&text) {
+                Ok(query) => {
+                    let mut end = 0;
+                    for term in &query.terms {
+                        assert!(end <= term.span.start && text.get(term.span.clone()).is_some());
+                        end = term.span.end;
+                    }
+                    // Escapes may make it too long.
+                    let printed = query.to_string();
+                    if printed.len() <= MAX_BYTES {
+                        assert_eq!(parse(&printed), Ok(query), "{printed}");
+                    }
+                }
+                Err(err) => {
+                    let message = err.clone().in_query(&text).message;
+                    assert!(
+                        text.is_char_boundary(err.position)
+                            && message.starts_with(&format!("position {}: ", err.position)),
+                        "{err:?}"
+                    );
+                }
             }
         }
         other => panic!("fuzz/{{seeds,regressions}}/{other}: no such fuzz target"),

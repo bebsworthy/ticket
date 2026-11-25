@@ -69,6 +69,7 @@ jobs:
           - fold_status_history
           - merge_ticket_md
           - parse_patch
+          - parse_query
           - parse_streams
     steps:
       - uses: actions/checkout@v4

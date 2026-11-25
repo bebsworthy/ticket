@@ -103,8 +103,9 @@ touching the SPA; `scripts/e2e-loop.sh` when touching sync or the mirror.
 
 ## Fuzzing
 
-Four cargo-fuzz targets live in `fuzz/` (`parse_ticket_md`,
-`frontmatter_yaml`, `fold_status_history`, `merge_ticket_md`). The crate is
+Seven cargo-fuzz targets live in `fuzz/` (`parse_ticket_md`,
+`frontmatter_yaml`, `fold_status_history`, `merge_ticket_md`,
+`parse_patch`, `parse_query`, `parse_streams`). The crate is
 nightly-only and excluded from the workspace; `fuzz/Cargo.lock` is
 committed. CI (`.github/workflows/fuzz.yml`, pinned nightly) builds them on
 every PR or push that touches `fuzz/`, `crates/ticket/src/` or `Cargo.lock`,

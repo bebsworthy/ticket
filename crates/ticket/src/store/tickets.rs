@@ -282,6 +282,8 @@ pub struct TicketFilter {
     /// TCK-p3gf: only tickets that can start now (SPEC §4.4 *Readiness*,
     /// [`super::readiness`]) — never a closed or deleted one.
     pub ready: bool,
+    /// TCK-yj16: only these.
+    pub ids: Option<Vec<String>>,
     /// Deleted-ticket visibility (default: exclude).
     pub deleted: DeletedFilter,
     /// Maximum rows (applied in SQL).
@@ -315,7 +317,7 @@ pub enum TicketOrder {
 }
 
 impl TicketOrder {
-    fn sql(self) -> &'static str {
+    pub(super) fn sql(self) -> &'static str {
         match self {
             TicketOrder::Created => " ORDER BY created_at, id",
             TicketOrder::ClosedRecent => " ORDER BY closed_at DESC, created_at DESC, id DESC",
@@ -2353,6 +2355,13 @@ fn filter_clauses(filter: &TicketFilter) -> (Vec<String>, Vec<SqlValue>) {
     if filter.ready {
         values.push(SqlValue::Text(now_utc()));
         clauses.push(ready_clause(&format!("?{}", values.len())));
+    }
+    if let Some(ids) = &filter.ids {
+        values.push(SqlValue::Text(serde_json::json!(ids).to_string()));
+        clauses.push(format!(
+            "id IN (SELECT value FROM json_each(?{}))",
+            values.len()
+        ));
     }
     match filter.deleted {
         DeletedFilter::Exclude => clauses.push("deleted_at IS NULL".to_string()),

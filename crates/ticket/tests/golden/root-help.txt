@@ -15,6 +15,7 @@ Commands:
   doc       Comments people leave on the project's documents
   stream    Work streams: tickets for several implementers to work in parallel
   search    Full-text search across tickets (FTS5)
+  query     The tickets that a query keeps, open and closed, in board order (SPEC §6 "Query")
   theme     Manage the theme registry (SPEC §4.5)
   template  Ticket templates: what `task new --template` starts a ticket from
   sync      Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md, spec.md or report.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0

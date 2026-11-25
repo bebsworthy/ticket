@@ -13,10 +13,13 @@
   import { help } from "../lib/help.svelte.ts";
   import { palette } from "../lib/palette.svelte.ts";
   import { views } from "../lib/ticketViews.svelte.ts";
+  import QueryHelp from "./QueryHelp.svelte";
 
   let { themes, options, end }: { themes: ThemeRow[]; options?: Snippet; end?: Snippet } = $props();
 
   const filters = $derived(views.shared);
+  // TCK-yj16: what is wrong with the query in the field.
+  const problem = $derived(views.find.problem);
   // The active value is always an option: a select whose value has none
   // renders blank (a theme that left the registry; the board's releases
   // come from rows the theme filter already narrowed).
@@ -49,20 +52,26 @@
 <div class="filters" role="group" aria-label="Filters" data-testid="view-filters">
   <!-- TCK-0054: human placeholder; the kbd / hint yields as soon as there
        is text. The 3+ chars server-side rule lives in the tooltip. -->
-  <span class="findwrap">
+  <span class="findwrap" class:empty={filters.q.length === 0}>
     <input
       bind:this={find}
       data-testid="filter-text"
       type="search"
       aria-label="Find"
       placeholder="Filter titles or IDs…"
-      title="Title text, or a ticket number (91, #0091, TCK-009) — 3+ chars goes server-side on the board"
+      title="Title text, or a ticket number (91, #0091, TCK-009) — 3+ chars goes server-side on the board. Or a query: is:ready assignee:none"
       class:active={filters.q.length > 0}
+      aria-invalid={problem !== null}
+      aria-describedby={problem !== null ? "filter-problem" : undefined}
       value={filters.q}
       oninput={(event) => views.setShared("q", event.currentTarget.value)}
     />
     {#if filters.q.length === 0}<kbd class="findhint">/</kbd>{/if}
+    <QueryHelp />
   </span>
+  {#if problem !== null}
+    <p class="problem" id="filter-problem" role="status" data-testid="filter-problem" title={problem}>{problem}</p>
+  {/if}
   <select
     data-testid="filter-theme"
     aria-label="Theme"
@@ -169,8 +178,24 @@
     position: relative;
   }
   .findwrap input {
-    padding-right: 2.4rem; /* the kbd hint's lane — text never runs under it */
+    padding-right: 30px; /* the ?'s lane — text never runs under it */
     width: 13rem;
+  }
+  .findwrap.empty input {
+    padding-right: 56px; /* and the kbd hint's */
+  }
+  .findwrap input[aria-invalid="true"] {
+    border-color: var(--tk-danger);
+  }
+  /* Last in the row on a wide page: what shows moves down, nothing sideways. */
+  .problem {
+    color: var(--tk-danger);
+    flex: 1 1 100%;
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
+    min-width: 0;
+    order: 1;
+    overflow-wrap: anywhere;
   }
   /* ShortcutHelp's kbd recipe minus the sheet's min-width/centering. */
   .findhint {
@@ -183,7 +208,7 @@
     padding: 1px var(--tk-space-2);
     pointer-events: none;
     position: absolute;
-    right: var(--tk-space-2);
+    right: 30px;
     top: 50%;
     transform: translateY(-50%);
   }
@@ -226,6 +251,9 @@
     .findwrap input {
       box-sizing: border-box;
       width: 100%;
+    }
+    .problem {
+      order: 0;
     }
     .filters :global(select) {
       flex: 1 1 0;

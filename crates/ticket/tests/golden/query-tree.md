@@ -1,0 +1,5 @@
+- TCK-tmhm · Init and project registry [doing]
+  - TCK-pjeg · Ticket CRUD and lifecycle [doing]
+    - TCK-hytk · Markdown output contract and list [todo]
+- TCK-cmqh · Rust workspace and CLI scaffold [todo]
+  - TCK-zxry · Content commands for desc and spec [done]
