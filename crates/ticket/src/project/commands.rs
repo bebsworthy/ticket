@@ -27,31 +27,44 @@ use crate::project::registry::{summarize_entries, Registry, RegistryEntry};
 use crate::project::resolution::{resolve, ResolvedProject};
 use crate::project::{gitattributes, gitignore};
 use crate::store::Store;
+use crate::templates::{self, Installed};
 
 // --- init --------------------------------------------------------------------
 
-/// `ticket init <shortcode> [--path] [--task-dir] [--force-register]` —
-/// environment wrapper (home, CWD, default registry) around [`init_with`].
-/// On success it also runs the TCK-0012 skill hint (see
-/// [`with_skill_hint`]).
-pub fn cmd_init(
-    shortcode: &str,
-    path: Option<&str>,
-    task_dir: Option<&str>,
-    force_register: bool,
-) -> Result<Output, TicketError> {
+/// What `ticket init` is asked for.
+#[derive(Debug, Clone, Copy)]
+pub struct InitRequest<'a> {
+    pub shortcode: &'a str,
+    pub path: Option<&'a str>,
+    pub task_dir: Option<&'a str>,
+    pub force_register: bool,
+    /// Write the built-in ticket templates into a new project whose task
+    /// directory is empty (TCK-e97g); `--no-templates` leaves them out.
+    pub templates: bool,
+}
+
+impl<'a> InitRequest<'a> {
+    /// `ticket init <shortcode>` without flags.
+    pub fn new(shortcode: &'a str) -> Self {
+        Self {
+            shortcode,
+            path: None,
+            task_dir: None,
+            force_register: false,
+            templates: true,
+        }
+    }
+}
+
+/// `ticket init <shortcode> [--path] [--task-dir] [--force-register]
+/// [--no-templates]` — environment wrapper (home, CWD, default registry)
+/// around [`init_with`]. On success it also runs the TCK-0012 skill hint
+/// (see [`with_skill_hint`]).
+pub fn cmd_init(request: InitRequest) -> Result<Output, TicketError> {
     let (home, cwd) = env_paths()?;
     let mut registry = Registry::load_default()?;
-    init_with(
-        shortcode,
-        path,
-        task_dir,
-        force_register,
-        &home,
-        &cwd,
-        &mut registry,
-    )
-    .map(|out| with_skill_hint(out, path, &home, &cwd))
+    init_with(request, &home, &cwd, &mut registry)
+        .map(|out| with_skill_hint(out, request.path, &home, &cwd))
 }
 
 /// TCK-0012: after a successful init, when no instruction block exists at
@@ -93,7 +106,8 @@ fn env_paths() -> Result<(PathBuf, PathBuf), TicketError> {
 /// read  <path>/.ticket/config.toml if present
 ///   ├─ absent:  validate shortcode charset + task_dir inside path
 ///   │           create .ticket/, write config.toml, Store::open (creates schema),
-///   │           create task_dir (mkdir -p), register → ok
+///   │           create task_dir (mkdir -p), the built-in templates,
+///   │           register → ok
 ///   ├─ present & shortcode+task_dir match   → ensure registered → ok
 ///   └─ present & mismatch                   → Err(Conflict, existing vs request)
 /// registry shortcode bound to another path  → Err(Conflict)
@@ -115,14 +129,18 @@ fn env_paths() -> Result<(PathBuf, PathBuf), TicketError> {
 /// (and only that outcome keeps the "delete .ticket/" advice, which would
 /// destroy the winner's valid init if followed after a lost race).
 pub fn init_with(
-    shortcode: &str,
-    path: Option<&str>,
-    task_dir: Option<&str>,
-    force_register: bool,
+    request: InitRequest,
     home: &Path,
     cwd: &Path,
     registry: &mut Registry,
 ) -> Result<Output, TicketError> {
+    let InitRequest {
+        shortcode,
+        path,
+        task_dir,
+        force_register,
+        templates,
+    } = request;
     validate_shortcode(shortcode)?;
     let root = resolve_project_path(path, home, cwd)?;
 
@@ -146,11 +164,16 @@ pub fn init_with(
                 }
             }
 
-            // Create: schema first (Store::open), then the task dir, then
-            // the config, then the registry entry — a failure at any step
-            // leaves a state a plain re-run recovers from.
+            // Create: schema first (Store::open), then the task dir and its
+            // templates, then the config, then the registry entry — a
+            // failure at any step leaves a state a plain re-run recovers
+            // from.
             let store = Store::open(&root)?;
             let schema = store.schema_version()?;
+            // TCK-e97g: a task directory that holds something is a backlog
+            // this database has not seen; its templates are what its
+            // project committed, none included.
+            let templates = templates && holds_nothing(&abs_task_dir);
             std::fs::create_dir_all(&abs_task_dir).map_err(|err| {
                 TicketError::new(
                     ErrorKind::Io,
@@ -160,6 +183,11 @@ pub fn init_with(
                     ),
                 )
             })?;
+            let templates = if templates {
+                templates::install(&abs_task_dir)?
+            } else {
+                Vec::new()
+            };
             let config = ProjectConfig::new(shortcode, task_dir_rel, &root);
             if let Err(err) = write_config_new(&root, &config) {
                 if err.kind != ErrorKind::Conflict {
@@ -210,11 +238,17 @@ pub fn init_with(
                 gitignore: GitattributesData::from(&setup.gitignore),
                 task_dir_gitignore: GitattributesData::from(&setup.task_dir_gitignore),
                 merge_driver: setup.merge_driver.status(),
+                templates,
             };
+            let template_lines: String = data
+                .templates
+                .iter()
+                .map(|installed| format!("\n{}", installed.line()))
+                .collect();
             let out = Output::new(
                 format!(
                     "initialized project {} at {}\nconfig: {}\ndatabase: {} (schema \
-                     {schema})\ntask_dir: {}\nregistered: {}\n{}",
+                     {schema})\ntask_dir: {}\nregistered: {}\n{}{template_lines}",
                     data.shortcode,
                     data.path.display(),
                     data.config.display(),
@@ -233,6 +267,11 @@ pub fn init_with(
             init_on_existing_config(shortcode, task_dir, force_register, &root, config, registry)
         }
     }
+}
+
+/// No directory there, or an empty one.
+fn holds_nothing(dir: &Path) -> bool {
+    std::fs::read_dir(dir).map_or(true, |mut entries| entries.next().is_none())
 }
 
 /// The "config present" half of the init decision table (SPEC §8 rules
@@ -342,6 +381,7 @@ fn init_on_existing_config(
         gitignore: GitattributesData::from(&setup.gitignore),
         task_dir_gitignore: GitattributesData::from(&setup.task_dir_gitignore),
         merge_driver: setup.merge_driver.status(),
+        templates: Vec::new(),
     };
     let registry_line = if registered {
         format!("registered: {}", data.registry.display())
@@ -542,6 +582,9 @@ struct InitData {
     task_dir_gitignore: GitattributesData,
     /// TCK-0135: `registered`|`updated`|`present`|`skipped` (additive).
     merge_driver: &'static str,
+    /// TCK-e97g: the built-in ticket templates (additive; empty when none
+    /// were to be written).
+    templates: Vec<Installed>,
 }
 
 /// `{"path": …, "status": "updated"|"present"}` — the shape of every

@@ -234,6 +234,25 @@ export interface Readiness {
   not_ready?: NotReadyReason[];
 }
 
+/** TCK-e97g: whether nothing is written in the spec yet (SPEC §4.1), on
+ * every `GET /api/tasks` row. Optional as `Readiness`. */
+export interface SpecState {
+  spec_blank?: boolean;
+}
+
+/** One `GET /api/templates` row: what a new ticket can start from. */
+export interface Template {
+  name: string;
+  title: string;
+  status: string | null;
+  theme: string | null;
+  release: number | null;
+  description: string;
+  spec: string | null;
+  /** Why it cannot be used. */
+  problem?: string;
+}
+
 /** TCK-0116: the parent-ticket fields every `GET /api/tasks` row carries
  * (optional: a row merged from a bare PATCH Ticket lacks them). */
 export interface ParentCounts {
@@ -247,7 +266,7 @@ export interface ParentCounts {
 }
 
 /** One `GET /api/tasks` row. */
-export type TicketRow = Ticket & BadgeCounts & ParentCounts & Readiness;
+export type TicketRow = Ticket & BadgeCounts & ParentCounts & Readiness & SpecState;
 
 /** `GET /api/tasks` data. */
 export interface TaskListData {

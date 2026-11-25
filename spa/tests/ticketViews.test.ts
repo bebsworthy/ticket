@@ -277,11 +277,11 @@ describe("new ticket", () => {
     navigate("/TCK/list?theme=web-ui");
     newTicketIn("TCK");
     expect(here()).toBe("/TCK/list?theme=web-ui");
-    expect(consumeNewTicketRequest()).toEqual({ parent: null });
+    expect(consumeNewTicketRequest()).toEqual({ parent: null, template: null });
     router.go(views.href("streams", "TCK"));
     newTicketIn("TCK", { parent: "TCK-0001" });
     expect(here()).toBe("/TCK/list?theme=web-ui");
-    expect(consumeNewTicketRequest()).toEqual({ parent: "TCK-0001" });
+    expect(consumeNewTicketRequest()).toEqual({ parent: "TCK-0001", template: null });
   });
 
   it("with unsaved edits it opens on Leave only", () => {
@@ -297,7 +297,7 @@ describe("new ticket", () => {
     router.answer(true);
     router.setLeaveGuard(null);
     expect(here()).toMatch(/^\/TCK\/(board|list)/);
-    expect(consumeNewTicketRequest()).toEqual({ parent: "TCK-0001" });
+    expect(consumeNewTicketRequest()).toEqual({ parent: "TCK-0001", template: null });
   });
 });
 

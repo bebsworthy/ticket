@@ -1077,6 +1077,21 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "theme \"nope\" not found",
         ),
         row("theme delete", &["theme", "delete", "nope"], "not-found", "theme \"nope\" not found"),
+        // templates (TCK-e97g)
+        row("template list", &["template", "list", "--project", "NOPE"], "not-found", unknown_project),
+        row(
+            "template show",
+            &["template", "show", "../bug"],
+            "not-found",
+            "no template \"../bug\" — there are: bug, feature, spike",
+        ),
+        row("template install", &["template", "install", "--project", "NOPE"], "not-found", unknown_project),
+        row(
+            "task new",
+            &["task", "new", "X", "--template", "nope"],
+            "not-found",
+            "no template \"nope\" — there are: bug, feature, spike",
+        ),
         // projects / sync / init
         row("project show", &["project", "show", "--project", "NOPE"], "not-found", unknown_project),
         row(
@@ -1244,6 +1259,7 @@ fn a_failing_first_command_writes_nothing() {
         &["theme", "delete", "nope"],
         &["task", "KITE-zzzz", "move", "done"],
         &["task", "new", "X", "--parent", "KITE-zzzz"],
+        &["task", "new", "X", "--template", "nope"],
         &["doc", "comment", "close", "c-999"],
         &["sync", "--keep-file", "nope.md"],
         &["sync", "--reindex", "--keep-db", "nope.md"],

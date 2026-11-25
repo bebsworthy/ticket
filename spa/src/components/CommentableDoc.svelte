@@ -171,20 +171,19 @@
     if (!hostEl) return;
     const rows = overlayRows;
     const scheme = theme.applied;
-    const result = plain ? renderSource(content, document) : renderDocument(content, document, { assetUrls, page });
+    const result = plain ? renderSource(content, document) : renderDocument(content, document, { assetUrls, page, hideComments: true });
     // TCK-ag4w: the chips BEFORE the overlays, so a comment across an id
     // marks the pieces the chip left.
     void ticketRefs.key;
     const leaves = ticketRefs.wrap(result.leaves, hostEl);
-    // What a project document hides (an HTML comment) is nothing to select
-    // or to mark.
-    const shown = page ? leaves.filter((leaf) => !leaf.node.parentElement?.closest(".md-hidden")) : leaves;
+    // What a document hides (an HTML comment) is nothing to select or to mark.
+    const shown = leaves.filter((leaf) => !leaf.node.parentElement?.closest(".md-hidden"));
     const context = new RenderContext(result.doc, shown);
     hostEl.replaceChildren(result.root);
     warnings = result.warnings;
     // Overlays split text nodes, so selection mapping MUST use the
     // post-overlay context applyOverlays returns (re-registered pieces).
-    ctx = locked ? null : applyOverlays(context, document, rows, page ? result.root : undefined);
+    ctx = locked ? null : applyOverlays(context, document, rows, result.root);
     // Untracked: another revision of the same text is no new render.
     untrack(() => {
       ctxRevision = revision;

@@ -14,7 +14,9 @@ use std::sync::{Arc, Barrier};
 use tempfile::tempdir;
 
 use ticket::error::ErrorKind;
-use ticket::project::commands::{init_with, list_with, register_with, unregister_with};
+use ticket::project::commands::{
+    init_with, list_with, register_with, unregister_with, InitRequest,
+};
 use ticket::project::config::{
     expand_tilde, read_config, validate_shortcode, validate_task_dir_rel,
 };
@@ -71,10 +73,11 @@ fn init(
     task_dir: Option<&str>,
 ) -> ticket::envelope::Output {
     init_with(
-        shortcode,
-        path,
-        task_dir,
-        false,
+        InitRequest {
+            path,
+            task_dir,
+            ..InitRequest::new(shortcode)
+        },
         &env.home,
         &env.cwd(),
         &mut env.registry,
@@ -89,10 +92,11 @@ fn init_err(
     task_dir: Option<&str>,
 ) -> ticket::error::TicketError {
     init_with(
-        shortcode,
-        path,
-        task_dir,
-        false,
+        InitRequest {
+            path,
+            task_dir,
+            ..InitRequest::new(shortcode)
+        },
         &env.home,
         &env.cwd(),
         &mut env.registry,
@@ -222,7 +226,7 @@ fn init_writes_the_gitattributes_block_and_a_rerun_is_byte_stable() {
         out.markdown.contains("gitattributes: ")
             && out
                 .markdown
-                .ends_with("(updated)\nmerge driver: skipped (not running as the ticket binary)"),
+                .contains("(updated)\nmerge driver: skipped (not running as the ticket binary)\n"),
         "{}",
         out.markdown
     );
@@ -270,10 +274,10 @@ fn init_keeps_foreign_gitattributes_lines_and_refreshes_a_stale_block() {
     let broken = "*.png binary\n# >>> ticket\nmine\n";
     fs::write(&path, broken).unwrap();
     let err = init_with(
-        "TCK",
-        Some(proj.to_str().unwrap()),
-        None,
-        false,
+        InitRequest {
+            path: Some(proj.to_str().unwrap()),
+            ..InitRequest::new("TCK")
+        },
         &env.home,
         &env.cwd(),
         &mut env.registry,
@@ -356,10 +360,10 @@ fn init_keeps_foreign_gitignore_lines_and_refreshes_a_stale_block() {
     let broken = "scratch/\n# >>> ticket\nmine\n";
     fs::write(&path, broken).unwrap();
     let err = init_with(
-        "TCK",
-        Some(proj.to_str().unwrap()),
-        None,
-        false,
+        InitRequest {
+            path: Some(proj.to_str().unwrap()),
+            ..InitRequest::new("TCK")
+        },
         &env.home,
         &env.cwd(),
         &mut env.registry,
@@ -1073,10 +1077,10 @@ fn concurrent_same_dir_init_both_succeed_with_one_config_and_entry() {
                 let mut registry = Registry::at(&reg_path).unwrap();
                 barrier.wait();
                 init_with(
-                    "TCK",
-                    Some(proj.to_str().unwrap()),
-                    None,
-                    false,
+                    InitRequest {
+                        path: Some(proj.to_str().unwrap()),
+                        ..InitRequest::new("TCK")
+                    },
                     &home,
                     &cwd,
                     &mut registry,

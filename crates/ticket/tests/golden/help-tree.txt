@@ -12,6 +12,7 @@ Options:
       --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
       --task-dir <DIR>  Task directory relative to the project root (default: docs/tasks)
       --force-register  Re-register in the global registry even if already initialized
+      --no-templates    Leave out the ticket templates (bug, feature, spike)
   -h, --help            Print help
   -V, --version         Print version
 
@@ -142,15 +143,16 @@ Arguments:
   <TITLE>  Ticket title (one line)
 
 Options:
-      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
-      --status <S>      Initial status (default: backlog)
-      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
-      --theme <T>       Theme slug
-      --release <N>     Target application release
-      --parent <ID>     Parent ticket ID (the new ticket becomes its child)
-      --key <K>         Idempotency key: if a ticket was created with it, print that one instead
-  -h, --help            Print help
-  -V, --version         Print version
+      --json             Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --status <S>       Initial status (default: backlog)
+      --project <CODE>   Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+      --theme <T>        Theme slug
+      --release <N>      Target application release
+      --parent <ID>      Parent ticket ID (the new ticket becomes its child)
+      --key <K>          Idempotency key: if a ticket was created with it, print that one instead
+      --template <NAME>  Start from this template (`ticket template list`): its description and spec, and its status, theme and release unless given here
+  -h, --help             Print help
+  -V, --version          Print version
 
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
@@ -1699,6 +1701,69 @@ Options:
 
   -V, --version
           Print version
+
+===== ticket template --help =====
+Ticket templates: what `task new --template` starts a ticket from
+
+A template is a file, `<task dir>/_templates/<name>.md`, committed with the project: its body is the new ticket's description, and optional frontmatter (title, status, theme, release) sets fields. `<name>.spec.md` beside it is the new ticket's spec: headings, HTML comments and empty list items only, so that a spec nobody has written counts as none. Add, change and remove them in an editor.
+
+Usage: ticket template [OPTIONS] <COMMAND>
+
+Commands:
+  list     List the templates (markdown table; a broken one says why)
+  show     Show one template: what it sets, its description and its spec
+  install  Write the built-in templates (bug, feature, spike) whose files do not exist; a file that is there is never changed
+
+Options:
+      --json
+          Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+
+      --project <CODE>
+          Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD)
+          
+          [env: TICKET_PROJECT]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+===== ticket template list --help =====
+List the templates (markdown table; a broken one says why)
+
+Usage: ticket template list [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket template show --help =====
+Show one template: what it sets, its description and its spec
+
+Usage: ticket template show [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Template name
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
+
+===== ticket template install --help =====
+Write the built-in templates (bug, feature, spike) whose files do not exist; a file that is there is never changed
+
+Usage: ticket template install [OPTIONS]
+
+Options:
+      --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown
+      --project <CODE>  Project shortcode (env: TICKET_PROJECT; default: nearest .ticket/ walking up from CWD) [env: TICKET_PROJECT]
+  -h, --help            Print help
+  -V, --version         Print version
 
 ===== ticket sync --help =====
 Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md, spec.md or report.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0

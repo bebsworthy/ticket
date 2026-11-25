@@ -118,7 +118,8 @@ fn ticket_dir_snapshot(task_dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     }
     let mut out = BTreeMap::new();
     for entry in std::fs::read_dir(task_dir).unwrap().flatten() {
-        if entry.path().is_dir() {
+        // `_templates/` is the project's, not a ticket's.
+        if entry.path().is_dir() && entry.file_name() != "_templates" {
             walk(task_dir, &entry.path(), &mut out);
         }
     }
@@ -188,7 +189,7 @@ fn task_new_on_a_fresh_db_refuses_until_sync_and_renames_nothing() {
         std::fs::read_dir(&task_dir)
             .unwrap()
             .flatten()
-            .filter(|entry| entry.path().is_dir())
+            .filter(|entry| entry.path().is_dir() && entry.file_name() != "_templates")
             .count(),
         3
     );

@@ -93,7 +93,7 @@
   // G1 (TCK-0033): the shell's "+ New" routes here with a pending request
   // — consume it once on mount so the composer opens even though this
   // component instance is fresh.
-  import { consumeNewTicketRequest } from "../lib/newTicket.svelte.ts";
+  import { consumeNewTicketRequest, type NewTicketPreset } from "../lib/newTicket.svelte.ts";
   // TCK-0055: the palette's board-scope commands arrive over this channel.
   import { boardCommands, drainBoardCommands } from "../lib/boardCommands.svelte.ts";
   // TCK-0058: the multi-selection state machine (pure lib, see there).
@@ -937,17 +937,18 @@
   // TCK-0098: the composer carries a status preset (a column's "+", or
   // the `c` key from a cursor in an open column); the theme preset is
   // always the active theme filter. null = closed.
-  // TCK-0116: plus a parent preset (`+ New child`).
-  let composer = $state<{ status: string; parent: string | null } | null>(null);
+  // TCK-0116: plus a parent preset (`+ New child`). TCK-e97g: and a
+  // template; a status preset wins over the template's.
+  let composer = $state<({ status: string | null } & NewTicketPreset) | null>(null);
   let composerOpen = $derived(composer !== null);
 
-  function openComposer(status = "backlog", parent: string | null = null): void {
-    composer = { status, parent };
+  function openComposer(status: string | null = null, preset: Partial<NewTicketPreset> = {}): void {
+    composer = { status, parent: null, template: null, ...preset };
   }
 
   $effect(() => {
     const request = consumeNewTicketRequest();
-    if (request) untrack(() => openComposer(undefined, request.parent));
+    if (request) untrack(() => openComposer(null, request));
   });
 
   // --- parent verbs (TCK-0116) ------------------------------------------------------------
@@ -995,7 +996,7 @@
           break;
         }
         case "new-child":
-          if (selectedId) openComposer(undefined, selectedId);
+          if (selectedId) openComposer(null, { parent: selectedId });
           break;
         case "open-parent": {
           const parent = selectedId ? rowById.get(selectedId)?.parent : null;
@@ -1535,7 +1536,7 @@
           onOpenParent={openRelated}
           onShowChildren={() => showChildren(ticket.id)}
           onSetParent={() => setParentFor(ticket)}
-          onNewChild={() => openComposer(undefined, ticket.id)}
+          onNewChild={() => openComposer(null, { parent: ticket.id })}
         />
       {/snippet}
 
@@ -1679,6 +1680,7 @@
           initialStatus={composer.status}
           initialTheme={filters.theme}
           initialParent={composer.parent ?? filters.parent ?? null}
+          initialTemplate={composer.template}
           onCreated={onCreated}
           onCancel={() => (composer = null)}
         />

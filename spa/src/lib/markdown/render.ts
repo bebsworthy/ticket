@@ -42,7 +42,7 @@ import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import { canonicalizeDocument, alignLeaf, alignLines, type RenderedLeaf } from "./anchor.ts";
 import { extractLeaves, type LeafDesc, type MdnsNode } from "./leaves.ts";
-import { readRawHtml, type RawHtml } from "./rawHtml.ts";
+import { readComments, readRawHtml, type RawHtml } from "./rawHtml.ts";
 import { ANCHOR_PREFIX, Slugs } from "./slugs.ts";
 
 export interface RenderResult {
@@ -198,6 +198,8 @@ export interface RenderDocumentOptions {
   assetUrls?: Map<string, string>;
   /** TCK-k59a: the source is a project document (see the header). */
   page?: PageHooks;
+  /** TCK-e97g: HTML comments are not shown, as in a project document. */
+  hideComments?: boolean;
 }
 
 /** Where a link of a project document leads. */
@@ -219,6 +221,7 @@ export interface PageHooks {
 
 export function renderDocument(rawMarkdown: string, dom: Document, options?: RenderDocumentOptions): RenderResult {
   const page = options?.page;
+  const hideComments = options?.hideComments ?? false;
   const { doc, tree } = parseCanonical(rawMarkdown, page !== undefined);
   const { leaves: leafDescs } = extractLeaves(doc, tree);
   const warnings: string[] = [];
@@ -260,6 +263,12 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
     if (name === "" || ids.has(name)) return;
     ids.add(name);
     el.id = ANCHOR_PREFIX + name;
+  };
+
+  /** What an html node stands for; null: its source is shown. */
+  const rawHtml = (value: string, anchorOpen = false): RawHtml | null => {
+    if (page) return readRawHtml(value, anchorOpen);
+    return hideComments ? readComments(value) : null;
   };
 
   // The scroll targets of a piece of raw HTML: empty elements before it.
@@ -349,7 +358,7 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
             parent.appendChild(code);
             takeLeaf(desc, code);
           } else if (node.type === "html") {
-            const html = page ? readRawHtml(node.value ?? "", anchorOpen) : null;
+            const html = rawHtml(node.value ?? "", anchorOpen);
             const span = document.createElement("span");
             span.className = html?.hidden ? "md-hidden" : "raw-inline";
             if (html) {
@@ -571,7 +580,7 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
           break;
         }
         case "html": {
-          const html = page ? readRawHtml(node.value ?? "") : null;
+          const html = rawHtml(node.value ?? "");
           if (html) renderAnchors(parent, html);
           const pre = document.createElement(html?.hidden ? "div" : "pre");
           pre.className = html?.hidden ? "md-hidden" : "raw-html";

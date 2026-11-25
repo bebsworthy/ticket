@@ -61,6 +61,7 @@ use crate::search::{SearchScope, SEARCH_DEFAULT_LIMIT};
 use crate::store::{invalid_link_kind, ContentTarget, LinkKind, NewTheme, ThemePatch};
 use crate::sync;
 use crate::task::{self, ContentOp, LinkAction, ListQuery};
+use crate::templates;
 use crate::{brief, comments, questions, theme};
 
 use super::{docs, readiness, AppState};
@@ -224,6 +225,7 @@ fn project_router() -> axum::Router<AppState> {
             "/docs/comments/{cid}",
             axum::routing::patch(docs::comment_patch).delete(docs::comment_delete),
         )
+        .route("/templates", axum::routing::get(templates_list))
         .route("/themes", axum::routing::get(themes_list).post(theme_add))
         .route(
             "/themes/{slug}",
@@ -981,7 +983,8 @@ fn row_matches_text(id: &str, was: Option<&str>, title: &str, needle: &str) -> b
         && (id.starts_with(needle) || was.as_deref().is_some_and(|was| was.starts_with(needle)))
 }
 
-/// `POST /api/projects/{code}/tasks {title,status?,theme?,release?}` — validated by the
+/// `POST /api/projects/{code}/tasks {title,status?,theme?,release?,parent?,key?,template?}` —
+/// validated by the
 /// CLI's own patch parser (`task::parse_patch`: strict whitelist, shared
 /// messages) plus the create-only rules: title required and non-empty,
 /// release a non-negative u32 (the clap surface's range).
@@ -1004,14 +1007,17 @@ async fn tasks_create(ProjectPath(project): ProjectPath, request: Request) -> Re
         Err(err) => return error_response(err),
     };
     respond_with(project, move |resolved| {
-        task::new_keyed(
+        task::create_with(
             resolved,
-            &init.title,
-            init.status,
-            init.theme.as_deref(),
-            init.release,
-            init.parent.as_deref(),
-            init.key.as_deref(),
+            &task::NewTask {
+                title: &init.title,
+                status: init.status,
+                theme: init.theme.as_ref().map(Option::as_deref),
+                release: init.release,
+                parent: init.parent.as_deref(),
+                key: init.key.as_deref(),
+                template: init.template.as_deref(),
+            },
         )
     })
     .await
@@ -1021,26 +1027,32 @@ async fn tasks_create(ProjectPath(project): ProjectPath, request: Request) -> Re
 #[derive(Debug)]
 struct NewTicketBody {
     title: String,
-    status: TicketStatus,
-    theme: Option<String>,
-    release: Option<u32>,
+    status: Option<TicketStatus>,
+    /// `Some(None)`: a `null` in the body, which wins over the template's.
+    theme: Option<Option<String>>,
+    /// As `theme`.
+    release: Option<Option<u32>>,
     /// TCK-0116: the new ticket's parent (`task new --parent`).
     parent: Option<String>,
     /// TCK-218a: the idempotency key (`task new --key`).
     key: Option<String>,
+    /// TCK-e97g: the template's name (`task new --template`).
+    template: Option<String>,
 }
 
 /// The create-only body keys, lifted out before the shared patch parser.
 struct CreateOnly {
     parent: Option<String>,
     key: Option<String>,
+    template: Option<String>,
 }
 
 /// Validate through the shared patch parser, then impose create rules.
-/// `parent` (TCK-0116) and `key` (TCK-218a) are create-only — the PATCH
-/// whitelist never gains them (parents change through the link endpoints,
-/// a key never changes) — so they are lifted out of the object before the
-/// shared parser sees the rest.
+/// `parent` (TCK-0116), `key` (TCK-218a) and `template` (TCK-e97g) are
+/// create-only — the PATCH whitelist never gains them (parents change
+/// through the link endpoints, a key never changes, a template is no field)
+/// — so they are lifted out of the object before the shared parser sees the
+/// rest.
 fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
     let (text, create_only) = take_create_only(text)?;
     let patch = task::parse_patch(&text)?;
@@ -1051,14 +1063,14 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
             TicketError::new(
                 ErrorKind::Invalid,
                 "title is required (a non-empty string) — POST /api/projects/{CODE}/tasks takes \
-             {title,status?,theme?,release?}",
+             {title,status?,theme?,release?,parent?,key?,template?}",
             )
         })?;
-    let release = patch.release.flatten();
-    let release = match release {
+    let release = match patch.release {
         None => None,
-        Some(value) if (0..=u32::MAX as i64).contains(&value) => Some(value as u32),
-        Some(value) => {
+        Some(None) => Some(None),
+        Some(Some(value)) if (0..=u32::MAX as i64).contains(&value) => Some(Some(value as u32)),
+        Some(Some(value)) => {
             return Err(TicketError::new(
                 ErrorKind::Invalid,
                 format!(
@@ -1070,17 +1082,18 @@ fn parse_new_ticket(text: &str) -> Result<NewTicketBody, TicketError> {
     };
     Ok(NewTicketBody {
         title,
-        status: patch.status.unwrap_or(task::NEW_STATUS),
-        theme: patch.theme.flatten(),
+        status: patch.status,
+        theme: patch.theme,
         release,
         parent: create_only.parent,
         key: create_only.key,
+        template: create_only.template,
     })
 }
 
-/// Split `parent` and `key` off a `POST /api/projects/{code}/tasks` body:
+/// Split `parent`, `key` and `template` off a `POST /api/projects/{code}/tasks` body:
 /// `null`/absent → none, a (for `parent` non-empty) string → the value,
-/// anything else Invalid; the core validates a key's text. Bodies that are
+/// anything else Invalid; the core validates a key and a template's name. Bodies that are
 /// not a JSON object pass through untouched (the shared parser owns that
 /// error).
 fn take_create_only(text: &str) -> Result<(String, CreateOnly), TicketError> {
@@ -1088,6 +1101,7 @@ fn take_create_only(text: &str) -> Result<(String, CreateOnly), TicketError> {
         let none = CreateOnly {
             parent: None,
             key: None,
+            template: None,
         };
         return Ok((text.to_string(), none));
     };
@@ -1111,7 +1125,22 @@ fn take_create_only(text: &str) -> Result<(String, CreateOnly), TicketError> {
             ))
         }
     };
-    Ok((Value::Object(map).to_string(), CreateOnly { parent, key }))
+    let template = match map.remove("template") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name),
+        Some(_) => {
+            return Err(TicketError::new(
+                ErrorKind::Invalid,
+                "template must be a string or null",
+            ))
+        }
+    };
+    let create_only = CreateOnly {
+        parent,
+        key,
+        template,
+    };
+    Ok((Value::Object(map).to_string(), create_only))
 }
 
 /// `GET /api/projects/{code}/tasks/{id}` — the full `task show` payload (meta, desc,
@@ -2711,6 +2740,12 @@ async fn asset_delete(
         asset_core::remove_with(resolved, &id, &aid)
     })
     .await
+}
+
+/// `GET /api/projects/{code}/templates` — the `template list` rows, what
+/// each one holds included (TCK-e97g).
+async fn templates_list(ProjectPath(project): ProjectPath) -> Response {
+    respond_with(project, |resolved| templates::list_with(resolved)).await
 }
 
 /// `GET /api/projects/{code}/themes` — the registry table rows for the manager (TCK-0028):

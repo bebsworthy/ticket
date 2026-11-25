@@ -46,9 +46,10 @@ use crate::server::events;
 use crate::status_notes::{self, StatusNote};
 use crate::store::{
     self, invalid_link_kind, invalid_status, BoardPosition, ClaimMode, ClaimRequest, ContentTarget,
-    DeletedFilter, LinkEntries, LinkEntry, LinkKind, ListedTicket, NewTicket, TicketFilter,
-    TicketOrder, TicketPatch,
+    DeletedFilter, LinkEntries, LinkEntry, LinkKind, ListedTicket, NewDocuments, NewTicket,
+    TicketFilter, TicketOrder, TicketPatch,
 };
+use crate::templates::{self, Template};
 
 /// The `update` whitelist (merge-patch surface; content fields are owned by
 /// the desc/spec commands, TCK-0006; `position` is the board-order surface,
@@ -130,20 +131,30 @@ pub(crate) fn import_notes(reports: &[mirror::RegenReport]) -> Vec<String> {
         .collect()
 }
 
-/// `task new <title> [--status] [--theme] [--release] [--parent] [--key]`
-/// (env wrapper).
-pub fn cmd_new(
-    title: &str,
-    status: Option<&str>,
-    theme: Option<&str>,
-    release: Option<u32>,
-    parent: Option<&str>,
-    key: Option<&str>,
-    ctx: &CliContext,
-) -> Result<Output, TicketError> {
-    let status = status.map_or(Ok(NEW_STATUS), parse_status_arg)?;
+/// What `task new` and `POST …/tasks` create a ticket from.
+#[derive(Debug, Clone, Default)]
+pub struct NewTask<'a> {
+    pub title: &'a str,
+    /// Without one: the template's, else [`NEW_STATUS`].
+    pub status: Option<TicketStatus>,
+    /// `Some(None)` is given too: no theme, whatever the template says.
+    pub theme: Option<Option<&'a str>>,
+    /// As `theme`.
+    pub release: Option<Option<u32>>,
+    pub parent: Option<&'a str>,
+    /// TCK-218a: a key that already names a ticket creates nothing and
+    /// returns that ticket ([`key_hit`]).
+    pub key: Option<&'a str>,
+    /// TCK-e97g: the name of the template to start from ([`templates`]). A
+    /// field given here wins over it.
+    pub template: Option<&'a str>,
+}
+
+/// `task new <title> [--status] [--theme] [--release] [--parent] [--key]
+/// [--template]` (env wrapper).
+pub fn cmd_new(new: &NewTask, ctx: &CliContext) -> Result<Output, TicketError> {
     let mut resolved = resolve(ctx)?;
-    new_keyed(&mut resolved, title, status, theme, release, parent, key)
+    create_with(&mut resolved, new)
 }
 
 /// Create a ticket and print `TCK-0043` alone on stdout line 1 (agents grep
@@ -171,21 +182,25 @@ pub fn new_with_parent(
     release: Option<u32>,
     parent: Option<&str>,
 ) -> Result<Output, TicketError> {
-    new_keyed(resolved, title, status, theme, release, parent, None)
+    create_with(
+        resolved,
+        &NewTask {
+            title,
+            status: Some(status),
+            theme: Some(theme),
+            release: Some(release),
+            parent,
+            ..NewTask::default()
+        },
+    )
 }
 
-/// [`new_with_parent`] plus TCK-218a's `--key` (idempotent create): a key
-/// that already names a ticket creates nothing and returns that ticket
-/// ([`key_hit`]).
-pub fn new_keyed(
-    resolved: &mut ResolvedProject,
-    title: &str,
-    status: TicketStatus,
-    theme: Option<&str>,
-    release: Option<u32>,
-    parent: Option<&str>,
-    key: Option<&str>,
-) -> Result<Output, TicketError> {
+/// [`new_with_parent`] plus the key and the template of `new`. The
+/// template's documents are in the creating transaction.
+pub fn create_with(resolved: &mut ResolvedProject, new: &NewTask) -> Result<Output, TicketError> {
+    let NewTask {
+        title, parent, key, ..
+    } = *new;
     if let Some(key) = key {
         store::validate_key(key)?;
     }
@@ -194,15 +209,22 @@ pub fn new_keyed(
     let _lock = mirror::lock::acquire(resolved)?;
     // TCK-0137: the creation entry records the creator.
     resolved.stamp_actor()?;
+    // TCK-218a: a known key answers before the template and the parent are
+    // looked at (the create transaction decides again, for a writer outside
+    // the lock).
+    let known = match key {
+        Some(key) => resolved.store.ticket_for_key(key)?,
+        None => None,
+    };
+    let template = match new.template {
+        Some(name) if known.is_none() => templates::find(resolved, name)?,
+        _ => Template::default(),
+    };
     // TCK-0134: the mutation pre-flight (git moved the mirror? new
     // directories pulled?) — `task new` skips the per-ticket import pass.
     let pre = mirror::checkout::preflight(resolved)?;
-    // TCK-218a: a known key answers before the parent is looked at (the
-    // create transaction decides again, for a writer outside the lock).
-    if let Some(key) = key {
-        if let Some(id) = resolved.store.ticket_for_key(key)? {
-            return key_hit(resolved, &id, key, title, pre);
-        }
+    if let (Some(id), Some(key)) = (known, key) {
+        return key_hit(resolved, &id, key, title, pre);
     }
     // TCK-0128: `--parent` accepts a legacy id (resolved through its alias).
     let parent = match parent {
@@ -223,9 +245,16 @@ pub fn new_keyed(
     };
     let input = NewTicket {
         title: title.to_string(),
-        status,
-        theme: theme.map(str::to_string),
-        release: release.map(i64::from),
+        status: new.status.or(template.status).unwrap_or(NEW_STATUS),
+        theme: match new.theme {
+            Some(theme) => theme.map(str::to_string),
+            None => template.theme,
+        },
+        release: new.release.unwrap_or(template.release).map(i64::from),
+    };
+    let documents = NewDocuments {
+        description: template.description,
+        spec: template.spec.unwrap_or_default(),
     };
     // TCK-0102/TCK-0128: a new ticket never adopts an existing directory —
     // a drawn id whose `<ID>-*` directory exists is rejected in-transaction
@@ -235,6 +264,7 @@ pub fn new_keyed(
         project.store.create_ticket_keyed(
             &project.shortcode,
             input,
+            documents,
             &|id| mirror::ensure_no_owned_dir(project, id),
             parent,
             key,
@@ -2179,7 +2209,7 @@ fn not_found(resolved: &ResolvedProject, id: &str) -> TicketError {
 }
 
 /// Parse a `--status` / `move` argument (fails fast, before resolution).
-fn parse_status_arg(status: &str) -> Result<TicketStatus, TicketError> {
+pub fn parse_status_arg(status: &str) -> Result<TicketStatus, TicketError> {
     TicketStatus::parse(status).ok_or_else(|| invalid_status(status))
 }
 

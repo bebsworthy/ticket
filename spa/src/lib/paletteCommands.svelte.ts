@@ -14,7 +14,7 @@
 // — so no extra fetches, and no dead commands: a theme that does not
 // exist never lists.
 
-import type { ProjectRow, TaskShowData, ThemeRow } from "../api/types.ts";
+import type { ProjectRow, TaskShowData, Template, ThemeRow } from "../api/types.ts";
 import { peekQuery, projectKey } from "../state/queries.svelte.ts";
 import { boardCommands, requestBoardCommand } from "./boardCommands.svelte.ts";
 import { requestParentPicker } from "./relationsCommands.svelte.ts";
@@ -25,6 +25,7 @@ import { help } from "./help.svelte.ts";
 import { router } from "./router.svelte.ts";
 import { isLaneView } from "./lastView.ts";
 import { newTicketIn, projectPath, views } from "./ticketViews.svelte.ts";
+import { usableTemplates } from "./templates.ts";
 import { setThemeMode, theme, toggleTheme } from "./theme.svelte.ts";
 
 export interface PaletteCommand {
@@ -38,6 +39,7 @@ export interface PaletteCommand {
 export interface PaletteCommandData {
   projects?: ProjectRow[];
   themes?: ThemeRow[];
+  templates?: Template[];
 }
 
 /** The rows visible at the CURRENT route for `projectCode` (null on the
@@ -52,6 +54,7 @@ export function buildPaletteCommands(
   // answered a non-array) must not crash the palette.
   const projects: ProjectRow[] = Array.isArray(data.projects) ? data.projects : [];
   const themes: ThemeRow[] = Array.isArray(data.themes) ? data.themes : [];
+  const templates = usableTemplates(data.templates);
   const detail = router.route.name === "detail" ? router.route : null;
 
   const inProject: PaletteCommand[] = projectCode === null ? [] : [
@@ -110,6 +113,13 @@ export function buildPaletteCommands(
       scope: "global",
       run: () => newTicketIn(projectCode),
     },
+    ...templates.map(({ name, title }): PaletteCommand => ({
+      id: `cmd-new-template-${name}`,
+      label: `New ${title}`,
+      hint: "opens on the board",
+      scope: "global",
+      run: () => newTicketIn(projectCode, { template: name }),
+    })),
     {
       id: "cmd-new-doc",
       label: "New document",

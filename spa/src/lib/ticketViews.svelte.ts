@@ -24,7 +24,7 @@ import {
   type TimelineOptions,
 } from "./history.ts";
 import { isLaneView, isTicketView, lastLane, lastView, rememberView, type TicketView } from "./lastView.ts";
-import { requestNewTicket } from "./newTicket.svelte.ts";
+import { requestNewTicket, type NewTicketPreset } from "./newTicket.svelte.ts";
 import { navSection, router, type Origin, type Section } from "./router.svelte.ts";
 import {
   noSharedFilters,
@@ -169,7 +169,7 @@ export function projectPath(code: string): string {
 }
 
 /** Open the composer: it lives on Board and List, so go there first. */
-export function newTicketIn(code: string, preset: { parent?: string | null } = {}): void {
+export function newTicketIn(code: string, preset: Partial<NewTicketPreset> = {}): void {
   if (isLaneView(router.route.name)) requestNewTicket(preset);
   // A refused navigation (unsaved edits) opens nothing.
   else router.go(views.lanes(code), () => requestNewTicket(preset));

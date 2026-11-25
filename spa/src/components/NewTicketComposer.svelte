@@ -15,29 +15,37 @@
   // TCK-0116: a Parent field (a ticket id, optional) — `+ New child`
   // opens the composer with it filled (and the board's `?parent=` filter
   // seeds it too). The server validates it before creating anything.
+  //
+  // TCK-e97g: a Template select, when the project has one. A template sets
+  // the status, theme and release that nobody chose here (a preset is
+  // chosen); the server fills in the rest, description and spec included.
   import { untrack } from "svelte";
   import { taskCreate } from "../api/tasks.ts";
   import { themesList } from "../api/registry.ts";
   import { useQuery, projectKey } from "../state/queries.svelte.ts";
   import { STATUS_ORDER } from "../lib/statusColor.ts";
   import { parseRelease } from "../lib/release.ts";
+  import { loadTemplates, usableTemplates } from "../lib/templates.ts";
   import type { ThemeRow, Ticket } from "../api/types.ts";
 
   let {
     code,
-    initialStatus = "backlog",
+    initialStatus = null,
     initialTheme = null,
     initialParent = null,
+    initialTemplate = null,
     onCreated,
     onCancel,
   }: {
     code: string;
     /** TCK-0098: the status preset (a column's "+"); read once on mount. */
-    initialStatus?: string;
+    initialStatus?: string | null;
     /** TCK-0098: the theme preset (the board's theme filter); read once. */
     initialTheme?: string | null;
     /** TCK-0116: the parent preset (`+ New child`); read once. */
     initialParent?: string | null;
+    /** TCK-e97g: the template preset (the palette); read once. */
+    initialTemplate?: string | null;
     /** The new id + row (Board toasts, and clears filters only when the
      * new ticket would not show under them); TCK-0116: plus the whole
      * response (its parent hints) and the parent it was created under. */
@@ -57,12 +65,20 @@
     };
   });
 
+  const loaded = loadTemplates(projectCode);
+  let templates = $derived(usableTemplates(loaded.data));
+
   let title = $state("");
   // Presets are seeds, not bindings: captured once (the composer remounts
-  // per open), then the selects own the values.
-  let status = $state(untrack(() => initialStatus));
-  let theme = $state(untrack(() => initialTheme ?? ""));
-  let release = $state("");
+  // per open), then the fields own the values. Null: not chosen.
+  let statusPick = $state(untrack(() => initialStatus));
+  let themePick = $state(untrack(() => initialTheme));
+  let releasePick = $state<string | null>(null);
+  let templateName = $state(untrack(() => initialTemplate ?? ""));
+  let template = $derived(templates.find((row) => row.name === templateName));
+  let status = $derived(statusPick ?? template?.status ?? "backlog");
+  let theme = $derived(themePick ?? template?.theme ?? "");
+  let release = $derived(releasePick ?? template?.release?.toString() ?? "");
   let parent = $state(untrack(() => initialParent ?? ""));
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -80,15 +96,27 @@
     // TCK-0054: the shared twin takes "3" or "R3"; junk stays undefined
     // and simply omits the field (the server default).
     const releaseNumber = parseRelease(release);
+    // A template is applied by the server: only what was chosen is sent, an
+    // emptied field as null.
+    const fields = templateName
+      ? {
+          template: templateName,
+          ...(statusPick !== null ? { status: statusPick } : {}),
+          ...(themePick !== null ? { theme: themePick || null } : {}),
+          ...(releasePick !== null ? { release: releaseNumber ?? null } : {}),
+        }
+      : {
+          status,
+          ...(theme ? { theme } : {}),
+          ...(releaseNumber !== undefined ? { release: releaseNumber } : {}),
+        };
     // TCK-0128: hash ids are case-sensitive in canonical form (code upper,
     // suffix lower) — send it as typed; the server canonicalizes.
     const parentId = parent.trim();
     try {
       const created = await taskCreate({
         title: name,
-        status,
-        ...(theme ? { theme } : {}),
-        ...(releaseNumber !== undefined ? { release: releaseNumber } : {}),
+        ...fields,
         ...(parentId ? { parent: parentId } : {}),
       });
       onCreated(created.id, created.ticket, created, parentId || null);
@@ -135,9 +163,20 @@
     <button type="button" class="tk-btn tk-btn-secondary" data-testid="composer-cancel" onclick={onCancel}>Cancel</button>
   </div>
   <div class="row meta">
+    {#if templates.length > 0}
+      <label class="tk-field-label">
+        Template
+        <select data-testid="composer-template" bind:value={templateName}>
+          <option value="">— none —</option>
+          {#each templates as row (row.name)}
+            <option value={row.name}>{row.title}</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
     <label class="tk-field-label">
       Status
-      <select data-testid="composer-status" bind:value={status}>
+      <select data-testid="composer-status" bind:value={() => status, (value) => (statusPick = value)}>
         {#each STATUS_ORDER as option (option)}
           <option value={option}>{option}</option>
         {/each}
@@ -145,7 +184,7 @@
     </label>
     <label class="tk-field-label">
       Theme
-      <select data-testid="composer-theme" bind:value={theme}>
+      <select data-testid="composer-theme" bind:value={() => theme, (value) => (themePick = value)}>
         <option value="">— none —</option>
         {#each themes.data ?? [] as row (row.slug)}
           <option value={row.slug}>{row.slug}</option>
@@ -160,7 +199,7 @@
         type="text"
         inputmode="numeric"
         placeholder="none"
-        bind:value={release}
+        bind:value={() => release, (value) => (releasePick = value)}
       />
     </label>
     <label class="tk-field-label">

@@ -3,7 +3,7 @@
 // the split follows resource families, not line count).
 
 import { request, withQuery } from "./envelope.ts";
-import type { HealthData, ProjectRow, SearchRow, SyncData, ThemeRow } from "./types.ts";
+import type { HealthData, ProjectRow, SearchRow, SyncData, Template, ThemeRow } from "./types.ts";
 
 // --- themes ------------------------------------------------------------------------
 
@@ -29,6 +29,12 @@ export function themeRename(
 
 export function themeDelete(slug: string): Promise<{ deleted: string }> {
   return request("DELETE", `/api/themes/${encodeURIComponent(slug)}`);
+}
+
+// --- templates (TCK-e97g) ------------------------------------------------------------
+
+export function templatesList(): Promise<Template[]> {
+  return request("GET", "/api/templates");
 }
 
 // --- search ------------------------------------------------------------------------

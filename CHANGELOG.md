@@ -5,6 +5,16 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-e97g — Ticket templates.** A file in `<task_dir>/_templates/` is what a
+  new ticket starts from: its description, its spec, and its status, theme and
+  release unless you give them. `task new --template bug`, a Template select in
+  the composer, `New <title>` in the palette. `ticket init` writes `bug`,
+  `feature` and `spike` (`--no-templates` leaves them out); an existing project
+  gets them with `ticket template install`, and edits them as it likes. A spec
+  of headings, HTML comments and empty list items now counts as none, also in
+  tickets made without a template. Ticket pages no longer show HTML comments.
+  **Upgrade:** re-run `ticket skill install` for the new skill text; with
+  embeddings, the next `index build` embeds every ticket again.
 - **TCK-9trw — The project's activity.** A page in the sidebar's Project group
   that says who did what, newest first and live: new tickets, moves with their
   reasons, questions and answers, comments, assets, comments on documents. It

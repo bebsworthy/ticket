@@ -88,12 +88,12 @@ pub use themes::{
     ValidTheme,
 };
 pub(crate) use themes::{validate_color, validate_explicit_slug, validate_theme_name};
-pub(crate) use tickets::deleted_mutation_error;
+pub(crate) use tickets::{deleted_mutation_error, validate_title};
 pub use tickets::{
     format_ticket_id, invalid_status, is_lost_claim, reason_without_status, stale_revision_error,
     AdoptTicket, BoardPosition, ClaimMode, ClaimRequest, ContentTarget, ContentWrite,
-    DeletedFilter, ListedTicket, NewTicket, PurgeReport, TicketCounts, TicketFilter, TicketLinks,
-    TicketOrder, TicketPatch,
+    DeletedFilter, ListedTicket, NewDocuments, NewTicket, PurgeReport, TicketCounts, TicketFilter,
+    TicketLinks, TicketOrder, TicketPatch,
 };
 
 /// How many times [`enable_wal`] retries the WAL switch while another

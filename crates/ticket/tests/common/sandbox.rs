@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
+use ticket::project::commands::{init_with, InitRequest};
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::task::new_with;
@@ -181,10 +181,11 @@ pub fn init_project(
     task_dir: Option<&str>,
 ) {
     init_with(
-        code,
-        Some(root.to_str().expect("utf8 project path")),
-        task_dir,
-        false,
+        InitRequest {
+            path: Some(root.to_str().expect("utf8 project path")),
+            task_dir,
+            ..InitRequest::new(code)
+        },
         &world.home(),
         &std::env::temp_dir(),
         registry,

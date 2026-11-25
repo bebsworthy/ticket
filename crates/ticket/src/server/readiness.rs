@@ -8,10 +8,13 @@ use serde_json::{json, Value};
 use crate::error::TicketError;
 use crate::model::TicketStatus;
 use crate::project::resolution::ResolvedProject;
+use crate::skeleton::is_skeleton;
 use crate::store::NotReadyReasons;
 
-/// Put `not_ready` on every row of a `GET …/tasks` answer: the reasons, none
-/// for a ready or closed ticket.
+/// Put `not_ready` and `spec_blank` on every row of a `GET …/tasks` answer:
+/// the reasons, none for a ready or closed ticket, and whether the ticket
+/// has no spec yet (TCK-e97g). The board moves cards before the server
+/// answers, so it needs the second of every row, whatever its status.
 pub(super) fn annotate_rows(
     resolved: &ResolvedProject,
     data: &mut Value,
@@ -19,6 +22,9 @@ pub(super) fn annotate_rows(
     let Some(rows) = data.get_mut("rows").and_then(Value::as_array_mut) else {
         return Ok(());
     };
+    for row in rows.iter_mut() {
+        row["spec_blank"] = json!(is_skeleton(row["spec"].as_str().unwrap_or_default()));
+    }
     // Closed tickets have no reasons: the board's closed list reads none.
     let open = |row: &Value| {
         row["status"]

@@ -3,9 +3,9 @@ id: TCK-e97g
 
 title: 'Ticket templates — description and spec skeletons per kind of work'
 
-status: idea
-closed:
-status_changed: 2026-11-14T21:45:52Z
+status: done
+closed: 2026-11-25T21:49:48Z
+status_changed: 2026-11-25T21:49:48Z
 
 theme: cli
 
@@ -19,7 +19,7 @@ related: [TCK-6se1]
 
 parent:
 
-rank: 6455296
+rank:
 ---
 
 # Description

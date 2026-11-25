@@ -220,6 +220,9 @@ discover a new gotcha, add it here under its area.
 - The first mutating `ticket sync` (or theme op) writes `_themes/` (one file
   per theme). Tests listing the task dir filter `_themes` out; two-clone
   harnesses run a `sync` before the seed commit.
+- `ticket init` writes `_templates/` into an empty task dir (TCK-e97g): tests
+  counting or listing the task dir filter it out too. And a spec of headings
+  alone is no spec: a fixture that needs one writes a sentence.
 - Link and tombstone imports diff against the last *generated* lines
   (`mirror_lines`). To simulate a database-side change the file has not
   caught up with, write through the store (`Store::link_add`); rewriting a

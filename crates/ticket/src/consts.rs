@@ -143,6 +143,10 @@ pub const PURGED_LOG: &str = "_purged.log";
 /// §4.8). No ticket directory: it is not of the shape `<ID>-<slug>`.
 pub const DOCS_DIR: &str = "_docs";
 
+/// The folder of the ticket templates inside the task dir (TCK-e97g, SPEC
+/// §4.9). No ticket directory either.
+pub const TEMPLATES_DIR: &str = "_templates";
+
 /// The generated question view's file name inside each ticket directory
 /// (TCK-h33c: local to each clone — git-ignored by the task-dir block
 /// `ticket init` maintains, `project::gitignore::ensure_task_dir`).

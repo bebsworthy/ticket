@@ -9,7 +9,7 @@ use tempfile::tempdir;
 
 use ticket::error::{ErrorKind, TicketError};
 use ticket::model::{Ticket, TicketStatus};
-use ticket::store::{DeletedFilter, NewTicket, Store, TicketFilter};
+use ticket::store::{DeletedFilter, NewDocuments, NewTicket, Store, TicketFilter};
 
 fn keyed(
     store: &Store,
@@ -24,7 +24,14 @@ fn keyed(
         theme: theme.map(str::to_string),
         release: None,
     };
-    store.create_ticket_keyed("TCK", input, &|_| Ok(()), parent, Some(key))
+    store.create_ticket_keyed(
+        "TCK",
+        input,
+        NewDocuments::default(),
+        &|_| Ok(()),
+        parent,
+        Some(key),
+    )
 }
 
 fn tickets(store: &Store) -> usize {

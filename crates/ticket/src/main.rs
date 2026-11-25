@@ -22,6 +22,7 @@ use ticket::cli::{
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
+use ticket::project::commands::InitRequest;
 use ticket::render::MD_FMT_VERSION;
 use ticket::skill::InstallOptions;
 use ticket::store::ContentTarget;
@@ -103,12 +104,14 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             path,
             task_dir,
             force_register,
-        } => ticket::project::commands::cmd_init(
+            no_templates,
+        } => ticket::project::commands::cmd_init(InitRequest {
             shortcode,
-            path.as_deref(),
-            task_dir.as_deref(),
-            *force_register,
-        ),
+            path: path.as_deref(),
+            task_dir: task_dir.as_deref(),
+            force_register: *force_register,
+            templates: !no_templates,
+        }),
         Commands::Serve { port, no_open } => ticket::server::cmd_serve(*port, *no_open, ctx),
         Commands::Project { command } => ticket::project::commands::cmd_project(command, ctx),
         Commands::Task { command } => run_task(command, ctx),
@@ -187,6 +190,7 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
         Commands::Similar { id, limit } => similar_dispatch(id, *limit, ctx),
         Commands::Index { command } => index_dispatch(command, ctx),
         Commands::Theme { command } => ticket::theme::cmd_theme(command, ctx),
+        Commands::Template { command } => ticket::templates::cmd_template(command, ctx),
         Commands::Sync {
             keep_file,
             keep_db,
@@ -233,13 +237,20 @@ fn run_task(command: &TaskCommand, ctx: &mut CliContext) -> Result<Output, Ticke
             release,
             parent,
             key,
+            template,
         } => ticket::task::cmd_new(
-            title,
-            status.as_deref(),
-            theme.as_deref(),
-            *release,
-            parent.as_deref(),
-            key.as_deref(),
+            &ticket::task::NewTask {
+                title,
+                status: status
+                    .as_deref()
+                    .map(ticket::task::parse_status_arg)
+                    .transpose()?,
+                theme: theme.as_deref().map(Some),
+                release: release.map(Some),
+                parent: parent.as_deref(),
+                key: key.as_deref(),
+                template: template.as_deref(),
+            },
             ctx,
         ),
         TaskCommand::Other(tokens) => {

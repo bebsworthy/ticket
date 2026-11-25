@@ -12,6 +12,10 @@
 //!   must never chunk alone: identical headings across tickets embed
 //!   identically and tie every template-sharer at cosine 1.0 (the
 //!   TCK-0074 saturation bug);
+//! - **HTML comments are taken out first**, and a paragraph of headings,
+//!   thematic breaks and empty list items alone is no paragraph: the
+//!   guidance and the frame of a ticket template (TCK-e97g) would tie every
+//!   ticket made from it, as a bare heading did;
 //! - sections without a leading heading split on **blank-line
 //!   paragraphs**; chunks are trimmed, empty ones drop;
 //! - a chunk over [`CHUNK_MAX_CHARS`] **chars** (not bytes — the cap
@@ -27,6 +31,7 @@
 //! — the spec's chunk-source enum).
 
 use crate::model::Ticket;
+use crate::skeleton::{is_frame_line, is_heading_line, without_comments};
 use crate::store::{SOURCE_DESC, SOURCE_SPEC, SOURCE_TITLE};
 
 /// The hard cap for one description/spec chunk, in chars (the spec's
@@ -35,12 +40,13 @@ use crate::store::{SOURCE_DESC, SOURCE_SPEC, SOURCE_TITLE};
 pub const CHUNK_MAX_CHARS: usize = 1500;
 
 /// Version of the chunking rules above. The TCK-0029 rules are
-/// implicitly `1`; `2` is the TCK-0074 heading-glue rules. It folds
+/// implicitly `1`; `2` is the TCK-0074 heading-glue rules; `3` leaves out
+/// HTML comments and frames (TCK-e97g). It folds
 /// into the pipeline identity
 /// ([`crate::embed::model::ModelSpec::pipeline_identity`]) stored per
 /// ticket, so bumping it — mandatory on ANY change to these rules —
 /// re-embeds every stored vector on the next `index build`.
-pub const CHUNK_RULES_VERSION: u32 = 2;
+pub const CHUNK_RULES_VERSION: u32 = 3;
 
 /// One chunk destined for a row: its source tag, per-source index, and
 /// text.
@@ -79,7 +85,7 @@ pub fn chunks_for_ticket(ticket: &Ticket) -> Vec<Chunk> {
 /// docs for the rules). Deterministic and pure.
 pub fn chunk_document(doc: &str) -> Vec<String> {
     let mut chunks = Vec::new();
-    for section in split_sections(doc) {
+    for section in split_sections(&without_comments(doc)) {
         let (heading, body) = split_leading_heading(&section);
         let paragraphs = split_paragraphs(body);
         match (heading, paragraphs.as_slice()) {
@@ -132,24 +138,6 @@ fn split_leading_heading(section: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// Is this line an ATX heading (`#{1..6}` then whitespace or EOL; up to
-/// three leading spaces, per CommonMark)? Setext headings (`===`/`---`
-/// underlines) are deliberately NOT section boundaries — they are rare
-/// in this corpus and ambiguous with rules/hrules.
-fn is_heading_line(line: &str) -> bool {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return false;
-    }
-    let trimmed = line.trim_start_matches(' ');
-    let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
-    (1..=6).contains(&hashes)
-        && trimmed
-            .chars()
-            .nth(hashes)
-            .is_none_or(|ch| ch == ' ' || ch == '\t')
-}
-
 /// Split a document into heading-delimited sections. Text before the
 /// first heading is its own (heading-less) section; the heading line
 /// stays with its section. Sections are trimmed; empty sections drop.
@@ -175,12 +163,13 @@ fn split_sections(doc: &str) -> Vec<String> {
 }
 
 /// Split one section on blank-line paragraphs (any run of 2+ newlines);
-/// paragraphs are trimmed, empty ones drop.
+/// paragraphs are trimmed, empty ones drop, and so do those that are only a
+/// frame ([`is_frame_line`]).
 fn split_paragraphs(section: &str) -> Vec<String> {
     section
         .split("\n\n")
         .map(str::trim)
-        .filter(|paragraph| !paragraph.is_empty())
+        .filter(|paragraph| !paragraph.lines().all(is_frame_line))
         .map(str::to_string)
         .collect()
 }
@@ -450,7 +439,21 @@ mod tests {
     fn chunk_rules_version_pin_bumps_are_deliberate() {
         // A bump re-embeds every stored vector (pipeline identity) — it
         // must never move accidentally.
-        assert_eq!(CHUNK_RULES_VERSION, 2);
+        assert_eq!(CHUNK_RULES_VERSION, 3);
+    }
+
+    /// TCK-e97g: a template's guidance and frame are in every ticket made
+    /// from it; only what was written is embedded.
+    #[test]
+    fn comments_and_empty_frames_are_not_embedded() {
+        let blank = "## Steps\n\n<!-- How to\n\nsee it. -->\n\n1.\n\n- [ ]\n\n---\n";
+        assert!(chunk_document(blank).is_empty());
+        let written =
+            "## Steps\n\n<!-- How to\n\nsee it. -->\n\n1. Open it\n\n## Done when\n\n- [ ]\n";
+        assert_eq!(chunk_document(written), vec!["## Steps\n\n1. Open it"]);
+        assert_eq!(chunk_document("A <!-- b --> c.\n"), vec!["A  c."]);
+        let fenced = "```html\n<!-- kept -->\n```\n";
+        assert_eq!(chunk_document(fenced), vec![fenced.trim_end()]);
     }
 
     #[test]

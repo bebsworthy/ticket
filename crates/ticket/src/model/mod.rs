@@ -12,11 +12,14 @@
 
 use serde::Serialize;
 
+use crate::skeleton::is_skeleton;
+
 /// The six ticket statuses (SPEC §4.1). Open/Closed group membership per
 /// SPEC §3: `idea|backlog|todo|doing` = Open, `done|canceled` = Closed.
 /// Lifecycle semantics (TCK-0004): transitions are free-form; entering a
 /// Closed status sets `closed_at`, any transition out clears it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TicketStatus {
     Idea,
     Backlog,
@@ -138,10 +141,11 @@ pub struct Ticket {
 }
 
 impl Ticket {
-    /// In `todo` with a blank spec (TCK-ma7j): flagged, never refused, and
-    /// not a readiness reason.
+    /// In `todo` with a spec nobody has written (TCK-ma7j): blank or a
+    /// skeleton (TCK-e97g). Flagged, never refused, and not a readiness
+    /// reason.
     pub fn todo_without_spec(&self) -> bool {
-        self.status == TicketStatus::Todo.as_str() && self.spec.trim().is_empty()
+        self.status == TicketStatus::Todo.as_str() && is_skeleton(&self.spec)
     }
 }
 

@@ -3,22 +3,23 @@ Deliberately simple task tracker for personal projects, optimized for LLM coding
 Usage: ticket [OPTIONS] <COMMAND>
 
 Commands:
-  init     Initialize a Ticket project: create `.ticket/` (config + database), create the task directory, register the project (SPEC §8)
-  serve    Serve the local web UI (127.0.0.1 only, no auth — SPEC §7)
-  project  Manage the global project registry (SPEC §5.3)
-  task     Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
-  list     List tickets (default scope: open statuses, not deleted)
-  order    Read or set the order of one board column (board order is the priority order)
-  next     Show the next ticket to work on: the first ready ticket of the todo column (board order; `ready` lists them all)
-  ready    List the tickets that can start now: the ready tickets of the todo column, in board order
-  changes  What changed since a point: a git commit, a date, or your last mark
-  doc      Comments people leave on the project's documents
-  stream   Work streams: tickets for several implementers to work in parallel
-  search   Full-text search across tickets (FTS5)
-  theme    Manage the theme registry (SPEC §4.5)
-  sync     Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md, spec.md or report.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0
-  skill    Install the Ticket skill for coding agents (SPEC §9)
-  version  Print version information (CLI semver, storage schema, markdown format)
+  init      Initialize a Ticket project: create `.ticket/` (config + database), create the task directory, register the project (SPEC §8)
+  serve     Serve the local web UI (127.0.0.1 only, no auth — SPEC §7)
+  project   Manage the global project registry (SPEC §5.3)
+  task      Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
+  list      List tickets (default scope: open statuses, not deleted)
+  order     Read or set the order of one board column (board order is the priority order)
+  next      Show the next ticket to work on: the first ready ticket of the todo column (board order; `ready` lists them all)
+  ready     List the tickets that can start now: the ready tickets of the todo column, in board order
+  changes   What changed since a point: a git commit, a date, or your last mark
+  doc       Comments people leave on the project's documents
+  stream    Work streams: tickets for several implementers to work in parallel
+  search    Full-text search across tickets (FTS5)
+  theme     Manage the theme registry (SPEC §4.5)
+  template  Ticket templates: what `task new --template` starts a ticket from
+  sync      Sync the markdown mirror (TCK-0011/0017/0018): hand-edited ticket.md, spec.md or report.md files whose database side has not moved are auto-imported, hand-authored directories with no ticket row are adopted, and what remains is reported — conflicts (both sides changed, unparsable files, questions.md edits, deleted files), missing files and extra directories, each conflict with its two resolution commands. On a TTY (no resolution flags) an interactive picker offers the diff per conflict. Exit 2 while conflicts/missing/extra remain; imports, adoptions and resolutions exit 0
+  skill     Install the Ticket skill for coding agents (SPEC §9)
+  version   Print version information (CLI semver, storage schema, markdown format)
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown

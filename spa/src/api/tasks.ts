@@ -37,10 +37,13 @@ export function tasksList(query: TaskListQuery = {}): Promise<TaskListData> {
 export function taskCreate(body: {
   title: string;
   status?: string;
-  theme?: string;
-  release?: number;
+  /** Null is none, whatever the template says. */
+  theme?: string | null;
+  release?: number | null;
   /** TCK-0116: the new ticket's parent (create-only). */
   parent?: string | null;
+  /** TCK-e97g: the template it starts from (create-only). */
+  template?: string;
 }): Promise<{ id: string; ticket: Ticket } & HintedData> {
   // The created payload is `{id, ticket}` (task::new_with) — TCK-0098
   // types it honestly (the composer hands the row to the board).

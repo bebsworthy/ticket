@@ -688,6 +688,21 @@ describe("CommentableDoc component", () => {
     destroy();
   });
 
+  it("an HTML comment is not shown; a comment on it keeps a marker (TCK-e97g)", () => {
+    const { target, destroy } = mountInto(CommentableDoc, {
+      id: "TST-0001",
+      target: "desc",
+      content: "## Why\n\n<!-- say why -->\n\nText.\n",
+      comments: rows(comment({ id: "c-1", from: "L3-C6", to: "L3-C8", src_text: "say" })),
+    });
+    expect(target.querySelector(".md-hidden")?.textContent).toBe("<!-- say why -->");
+    expect(target.querySelector(".raw-html")).toBeNull();
+    const markers = [...target.querySelectorAll('[data-testid="comment-marker"]')];
+    expect(markers).toHaveLength(1);
+    expect(markers[0]!.closest(".md-hidden")).toBeNull();
+    destroy();
+  });
+
   it("a drifted comment renders its marker and the (drifted) chip — never hidden", async () => {
     const { target, instance, destroy } = mountInto(CommentableDoc, {
       id: "TST-0001",

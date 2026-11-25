@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CommandPalette from "../src/components/CommandPalette.svelte";
 import { drainBoardCommands, boardCommands } from "../src/lib/boardCommands.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
+import { consumeNewTicketRequest } from "../src/lib/newTicket.svelte.ts";
 import { buildPaletteCommands } from "../src/lib/paletteCommands.svelte.ts";
 import { palette } from "../src/lib/palette.svelte.ts";
 import { setThemeMode, theme } from "../src/lib/theme.svelte.ts";
@@ -41,10 +42,23 @@ const DOCS = {
   ],
 };
 
+const template = (name: string, title: string, problem?: string) => ({
+  name,
+  title,
+  status: null,
+  theme: null,
+  release: null,
+  description: "",
+  spec: null,
+  ...(problem === undefined ? {} : { problem }),
+});
+let templates: ReturnType<typeof template>[] = [];
+
 function apiFetch(input: RequestInfo | URL): Promise<Response> {
   const path = apiUrl(input).pathname;
   if (path === "/api/projects") return Promise.resolve(ok(PROJECTS));
   if (path === "/api/themes") return Promise.resolve(ok(THEMES));
+  if (path === "/api/templates") return Promise.resolve(ok(templates));
   if (path === "/api/search") return Promise.resolve(ok([]));
   if (path === "/api/docs") return Promise.resolve(ok(DOCS));
   return Promise.resolve(ok({ unexpected: path }));
@@ -88,6 +102,7 @@ async function until(predicate: () => void): Promise<void> {
 }
 
 beforeEach(() => {
+  templates = [];
   resetQueries();
   localStorage.clear();
   boardCommands.pending = [];
@@ -282,6 +297,35 @@ describe("CommandPalette: the project's documents (TCK-k59a)", () => {
 it("“Go to activity” is a command (TCK-9trw)", () => {
   buildPaletteCommands("TCK", {}).find((command) => command.id === "cmd-activity")!.run();
   expect(location.pathname).toBe("/TCK/activity");
+});
+
+describe("ticket templates (TCK-e97g)", () => {
+  it("each usable one is a command that opens the composer with it", () => {
+    const rows = [template("spike", "Spike"), template("bug", "Bug report"), template("odd", "Odd", "broken")];
+    const commands = buildPaletteCommands("TCK", { templates: rows });
+    expect(commands.filter((c) => c.label.startsWith("New ")).map((c) => c.label)).toEqual([
+      "New ticket",
+      "New Bug report",
+      "New Spike",
+      "New document",
+    ]);
+    commands.find((c) => c.id === "cmd-new-template-bug")!.run();
+    expect(consumeNewTicketRequest()).toEqual({ parent: null, template: "bug" });
+    expect(buildPaletteCommands(null, { templates: rows }).some((c) => c.label.startsWith("New "))).toBe(false);
+  });
+
+  it("the palette asks for them each time it opens", async () => {
+    templates = [template("bug", "Bug report")];
+    const target = openPalette();
+    await until(() => expect(commandLabels(target)).toContain("New Bug report"));
+    templates = [template("bug", "Defect")];
+    palette.open = false;
+    flushSync();
+    palette.open = true;
+    flushSync();
+    await until(() => expect(commandLabels(target)).toContain("New Defect"));
+    expect(commandLabels(target)).not.toContain("New Bug report");
+  });
 });
 
 describe("CommandPalette over the registry (jsdom)", () => {

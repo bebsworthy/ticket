@@ -308,7 +308,7 @@ fn concurrent_updates_of_one_ticket_never_report_a_spurious_conflict() {
         &w,
         &[],
         &["task", "KITE-0001", "spec", "set"],
-        Some("# Spec\n"),
+        Some("# Spec\n\nDo it.\n"),
     );
     assert_eq!(out.status.code(), Some(0), "spec: {}", both(&out));
     let patches = [

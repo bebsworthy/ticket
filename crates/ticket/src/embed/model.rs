@@ -510,7 +510,7 @@ mod tests {
         // every stored vector).
         assert_eq!(
             pipeline,
-            "4244d6bfc0b168e04fbd8860eb5d54371214ed72327db2af0f055de439c1d519"
+            "a994e535d9894f255c1b4391cf30849a26d136d5e9b7beae8a816f4a1e9fe343"
         );
         // The model identity is an input: a different pin hashes differently.
         let mut other = spec.clone();

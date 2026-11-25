@@ -20,7 +20,7 @@ import {
 } from "../src/lib/advice.ts";
 import { hintTexts } from "../src/lib/parents.ts";
 import TicketViews from "../src/routes/TicketViews.svelte";
-import { resetQueries } from "../src/state/queries.svelte.ts";
+import { invalidate, resetQueries } from "../src/state/queries.svelte.ts";
 import { apiUrl, jsonResponse, mountInto, navigate, ok } from "./helpers.ts";
 
 const advice = (id: string) => ({ kind: "todo_without_spec", message: `${id} is in todo …`, data: { id } });
@@ -66,9 +66,10 @@ it("words, links and the badge rule", () => {
   expect(noSpecLine(["TCK-2"], true)).toBe("TCK-2 has no spec. Todo means ready to implement.");
   expect(noSpecLine(["TCK-2", "TCK-3"], true)).toBe("2 have no spec. Todo means ready to implement.");
   expect(specEditHref("MY-PROJ-7k2m")).toBe("/MY-PROJ/t/MY-PROJ-7k2m?tab=spec&edit=1");
-  expect(lacksSpec({ status: "todo", spec: " \n" })).toBe(true);
-  expect(lacksSpec({ status: "todo", spec: "# Spec" })).toBe(false);
-  expect(lacksSpec({ status: "backlog", spec: "" })).toBe(false);
+  expect(lacksSpec({ status: "todo", spec_blank: true })).toBe(true);
+  expect(lacksSpec({ status: "todo", spec_blank: false })).toBe(false);
+  expect(lacksSpec({ status: "backlog", spec_blank: true })).toBe(false);
+  expect(lacksSpec({ status: "todo" })).toBe(false);
 });
 
 it("the words and the action of open blockers", () => {
@@ -120,7 +121,10 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
   if (pathname === "/api/themes") return Promise.resolve(ok([]));
   if (pathname === "/api/tasks") {
     const closed = searchParams.getAll("status")[0] === "closed";
-    const rows = IDS.filter((id) => closed === ["done", "canceled"].includes(statusById[id]!)).map(row);
+    const rows = IDS.filter((id) => closed === ["done", "canceled"].includes(statusById[id]!)).map((id) => ({
+      ...row(id),
+      spec_blank: !specById[id],
+    }));
     return Promise.resolve(ok({ rows, total: rows.length, shown: rows.length, truncated: false, limit: 50 }));
   }
   const id = /^\/api\/tasks\/(TCK-\d+)$/.exec(pathname)?.[1];
@@ -230,7 +234,8 @@ describe("the board", () => {
   });
 
   it("a ticket with a spec moves in silence", async () => {
-    specById["TCK-0001"] = "# Spec";
+    specById["TCK-0001"] = "# Spec\n\nDo it.";
+    await invalidate("/api/tasks");
     await menuMove("TCK-0001", "todo");
     const toast = await toastWith("TCK-0001 → todo");
     expect(toast.textContent).not.toContain("spec");

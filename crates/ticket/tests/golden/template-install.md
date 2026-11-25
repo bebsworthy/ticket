@@ -1,0 +1,6 @@
+template: docs/tasks/_templates/bug.md (kept)
+template: docs/tasks/_templates/bug.spec.md (kept)
+template: docs/tasks/_templates/feature.md (kept)
+template: docs/tasks/_templates/feature.spec.md (written)
+template: docs/tasks/_templates/spike.md (kept)
+template: docs/tasks/_templates/spike.spec.md (kept)

@@ -1089,10 +1089,10 @@ fn project_level_operations_never_touch_the_task_dir() {
     // register/unregister + reads on a second project: task_dir stays empty.
     let other = sb.world().dir("other");
     ticket::project::commands::init_with(
-        "PRJ",
-        Some(other.to_str().unwrap()),
-        None,
-        false,
+        ticket::project::commands::InitRequest {
+            path: Some(other.to_str().unwrap()),
+            ..ticket::project::commands::InitRequest::new("PRJ")
+        },
         &sb.world().home(),
         &std::env::temp_dir(),
         &mut registry,
@@ -1107,8 +1107,8 @@ fn project_level_operations_never_touch_the_task_dir() {
         let entries: Vec<_> = std::fs::read_dir(&task_dir)
             .expect("read task dir")
             .flatten()
-            // TCK-h33c: init's own task-dir `.gitignore` block.
-            .filter(|entry| entry.file_name() != ".gitignore")
+            // Init's own: the task-dir `.gitignore` block, the templates.
+            .filter(|entry| entry.file_name() != ".gitignore" && entry.file_name() != "_templates")
             .collect();
         assert!(entries.is_empty(), "no mirror writes for project ops");
     }

@@ -68,6 +68,14 @@ pub struct NewTicket {
     pub release: Option<i64>,
 }
 
+/// What a new ticket starts with (TCK-e97g: a template's). Canonicalized on
+/// write, like any content.
+#[derive(Debug, Clone, Default)]
+pub struct NewDocuments {
+    pub description: String,
+    pub spec: String,
+}
+
 /// Input for [`Store::adopt_ticket`] (TCK-0017 mirror adoption): a ticket
 /// created FROM a hand-authored mirror directory, preserving the file's
 /// identity — the id comes from the directory/frontmatter (TCK-0128: the
@@ -483,8 +491,15 @@ impl Store {
         vacant: &dyn Fn(&str) -> Result<(), TicketError>,
         parent: Option<&str>,
     ) -> Result<Ticket, TicketError> {
-        self.create_ticket_keyed(shortcode, input, vacant, parent, None)
-            .map(|(ticket, _)| ticket)
+        self.create_ticket_keyed(
+            shortcode,
+            input,
+            NewDocuments::default(),
+            vacant,
+            parent,
+            None,
+        )
+        .map(|(ticket, _)| ticket)
     }
 
     /// [`Store::create_ticket_with_parent`] plus TCK-218a's `--key`: in the
@@ -495,6 +510,7 @@ impl Store {
         &self,
         shortcode: &str,
         input: NewTicket,
+        documents: NewDocuments,
         vacant: &dyn Fn(&str) -> Result<(), TicketError>,
         parent: Option<&str>,
         key: Option<&str>,
@@ -503,7 +519,6 @@ impl Store {
         if let Some(key) = key {
             super::keys::validate_key(key)?;
         }
-        let now = now_utc();
         let actor = self.actor();
         let conn = &self.conn;
         conn.execute("BEGIN IMMEDIATE", ())?;
@@ -513,9 +528,10 @@ impl Store {
                     return Ok((require_ticket(conn, &id)?, false));
                 }
             }
-            let ticket = create_ticket_tx(conn, shortcode, input, &now, actor, vacant, &|| {
-                self.draw_id_bits()
-            })?;
+            let ticket =
+                create_ticket_tx(conn, shortcode, input, documents, actor, vacant, &|| {
+                    self.draw_id_bits()
+                })?;
             if let Some(parent) = parent {
                 super::parents::parent_set_tx(conn, &ticket.id, parent)?;
             }
@@ -1528,11 +1544,12 @@ fn create_ticket_tx(
     conn: &Connection,
     shortcode: &str,
     input: NewTicket,
-    now: &str,
+    documents: NewDocuments,
     actor: Option<String>,
     vacant: &dyn Fn(&str) -> Result<(), TicketError>,
     draw: &dyn Fn() -> Result<u64, TicketError>,
 ) -> Result<Ticket, TicketError> {
+    let now = now_utc();
     if let Some(theme) = &input.theme {
         validate_theme(conn, theme)?;
     }
@@ -1543,10 +1560,8 @@ fn create_ticket_tx(
     // column's tail (TCK-0133: `tail + step`, no longer the `num`-derived
     // key — `num` is a local sequence since TCK-0128). Closed-status
     // creations stay rank-free (q-000019).
-    // Hashes via the single write-path helper (TCK-0005): a new ticket's
-    // documents are empty (which canonicalize to ""), so desc_hash ==
-    // spec_hash == the empty-string vector, and the revision comes from
-    // them plus the initial metadata.
+    // Hashes via the single write-path helper (TCK-0005), which also
+    // canonicalizes the documents (empty ones without a template).
     let mut draft = Ticket {
         id: id.clone(),
         was: None,
@@ -1578,8 +1593,8 @@ fn create_ticket_tx(
         assignee: None,
         claimed_at: None,
         lease: None,
-        description: String::new(),
-        spec: String::new(),
+        description: documents.description,
+        spec: documents.spec,
         report: String::new(),
         deleted_at: None,
     };
@@ -1610,8 +1625,8 @@ fn create_ticket_tx(
             draft.report_hash
         ],
     )?;
-    // TCK-0016: the new ticket's title enters the search index in this same
-    // transaction (documents are empty at creation; content writes reindex).
+    // TCK-0016: the new ticket enters the search index in this same
+    // transaction.
     super::fts::reindex_ticket_in_tx(conn, &id)?;
     require_ticket(conn, &id)
 }
@@ -2228,7 +2243,7 @@ pub fn is_lost_claim(err: &TicketError) -> bool {
 /// emit bytes no YAML reader parses — so the write path refuses it up
 /// front (the mirror importer maps the rejection to a conflict and
 /// preserves the file).
-fn validate_title(title: &str) -> Result<(), TicketError> {
+pub(crate) fn validate_title(title: &str) -> Result<(), TicketError> {
     if title.trim().is_empty() {
         return Err(TicketError::new(
             ErrorKind::Invalid,

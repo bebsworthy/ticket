@@ -109,6 +109,9 @@ pub enum Commands {
         /// Re-register in the global registry even if already initialized
         #[arg(long)]
         force_register: bool,
+        /// Leave out the ticket templates (bug, feature, spike)
+        #[arg(long)]
+        no_templates: bool,
     },
 
     /// Serve the local web UI (127.0.0.1 only, no auth — SPEC §7)
@@ -375,6 +378,19 @@ pub enum Commands {
         command: ThemeCommand,
     },
 
+    /// Ticket templates: what `task new --template` starts a ticket from
+    ///
+    /// A template is a file, `<task dir>/_templates/<name>.md`, committed
+    /// with the project: its body is the new ticket's description, and
+    /// optional frontmatter (title, status, theme, release) sets fields.
+    /// `<name>.spec.md` beside it is the new ticket's spec: headings, HTML
+    /// comments and empty list items only, so that a spec nobody has written
+    /// counts as none. Add, change and remove them in an editor.
+    Template {
+        #[command(subcommand)]
+        command: TemplateCommand,
+    },
+
     /// Sync the markdown mirror (TCK-0011/0017/0018): hand-edited
     /// ticket.md, spec.md or report.md files whose database side has not moved are
     /// auto-imported, hand-authored directories with no ticket row are
@@ -545,6 +561,21 @@ pub enum ThemeCommand {
     },
 }
 
+/// `ticket template …` subcommands (SPEC §6; TCK-e97g).
+#[derive(Debug, Subcommand)]
+pub enum TemplateCommand {
+    /// List the templates (markdown table; a broken one says why)
+    List,
+    /// Show one template: what it sets, its description and its spec
+    Show {
+        /// Template name
+        name: String,
+    },
+    /// Write the built-in templates (bug, feature, spike) whose files do not
+    /// exist; a file that is there is never changed
+    Install,
+}
+
 /// `ticket skill …` subcommands (SPEC §6; TCK-0012).
 #[derive(Debug, Subcommand)]
 pub enum SkillCommand {
@@ -593,6 +624,11 @@ pub enum TaskCommand {
         /// Idempotency key: if a ticket was created with it, print that one instead
         #[arg(long, value_name = "K")]
         key: Option<String>,
+        /// Start from this template (`ticket template list`): its
+        /// description and spec, and its status, theme and release unless
+        /// given here
+        #[arg(long, value_name = "NAME")]
+        template: Option<String>,
     },
 
     /// `ticket task <ID> …` — operate on an existing ticket

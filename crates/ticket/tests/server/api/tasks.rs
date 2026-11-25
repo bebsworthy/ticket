@@ -984,6 +984,102 @@ fn lease_routes_claim_renew_and_reclaim() {
     assert_eq!(code, 422, "an unknown key");
 }
 
+/// TCK-e97g: the templates route has what `template list` has; a POST with
+/// `template` creates from it, a field of the body wins, `null` too.
+#[test]
+fn templates_list_and_create() {
+    let server = api_server("TCK");
+    let port = server.port;
+    let dir = server.root.join("docs/tasks/_templates");
+    let chore = "---\ntitle: Chore\nstatus: todo\ntheme: core\nrelease: 2\n---\n\n## What\n";
+    std::fs::write(dir.join("chore.md"), chore).unwrap();
+    std::fs::write(dir.join("chore.spec.md"), "## Plan\n<!-- how -->\n").unwrap();
+    std::fs::write(dir.join("odd.md"), "---\nowner: me\n---\n").unwrap();
+    let listed = ok(port, "GET", "/api/projects/TCK/templates", None);
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["bug", "chore", "feature", "odd", "spike"]);
+    assert_eq!(
+        listed[1],
+        json!({
+            "name": "chore", "title": "Chore", "status": "todo", "theme": "core", "release": 2,
+            "description": "## What\n", "spec": "## Plan\n<!-- how -->\n",
+        })
+    );
+    assert!(listed[3]["problem"].as_str().unwrap().contains("owner"));
+    let cli = server
+        .world
+        .cli(&server.root)
+        .run(["--json", "template", "list"]);
+    assert_eq!(cli.json()["data"], listed);
+
+    let make = |body: Value| {
+        let body = body.to_string();
+        ok(port, "POST", "/api/projects/TCK/tasks", Some(&body))
+    };
+    let made = make(json!({"title": "One", "template": "chore"}));
+    assert_eq!(made["ticket"]["status"], "todo");
+    assert_eq!(made["ticket"]["theme"], "core");
+    assert_eq!(made["ticket"]["release"], 2);
+    assert_eq!(made["ticket"]["description"], "## What\n");
+    assert_eq!(made["ticket"]["spec"], "## Plan\n<!-- how -->\n");
+    assert_eq!(made["warnings"][0]["kind"], "todo_without_spec");
+    let other = make(json!({
+        "title": "Two", "template": "chore", "status": "backlog", "theme": null, "release": null,
+    }));
+    assert_eq!(other["ticket"]["status"], "backlog");
+    assert_eq!(other["ticket"]["theme"], Value::Null);
+    assert_eq!(other["ticket"]["release"], Value::Null);
+    let none = make(json!({"title": "Three", "template": null}));
+    assert_eq!(none["ticket"]["description"], "");
+    let full = make(json!({"title": "Four"}));
+    let spec = format!(
+        "/api/projects/TCK/tasks/{}/spec",
+        full["id"].as_str().unwrap()
+    );
+    ok(
+        port,
+        "PUT",
+        &spec,
+        Some(r###"{"content":"## Plan\nDo it.\n"}"###),
+    );
+
+    // Whether the spec is blank, on each row, whatever its status.
+    let rows = ok(port, "GET", "/api/projects/TCK/tasks", None);
+    let blank = |title: &str| {
+        let rows = rows["rows"].as_array().unwrap();
+        rows.iter().find(|row| row["title"] == title).unwrap()["spec_blank"].clone()
+    };
+    assert_eq!(
+        ["One", "Two", "Three", "Four"].map(blank),
+        [json!(true), json!(true), json!(true), json!(false)]
+    );
+    let done = format!("/api/projects/TCK/tasks/{}", full["id"].as_str().unwrap());
+    ok(port, "PATCH", &done, Some(r#"{"status":"done"}"#));
+    let closed = ok(port, "GET", "/api/projects/TCK/tasks?status=closed", None);
+    assert_eq!(closed["rows"][0]["spec_blank"], false);
+
+    for (body, want, kind) in [
+        (json!({"title": "X", "template": "odd"}), 422, "invalid"),
+        (json!({"title": "X", "template": "nope"}), 404, "not-found"),
+        (json!({"title": "X", "template": "../up"}), 404, "not-found"),
+        (json!({"title": "X", "template": 3}), 422, "invalid"),
+    ] {
+        let text = body.to_string();
+        let (code, answer) = status(port, "POST", "/api/projects/TCK/tasks", Some(&text));
+        assert_eq!((code, error_code(&answer)), (want, kind), "{body} {answer}");
+    }
+    let open = ok(port, "GET", "/api/projects/TCK/tasks", None)["total"].clone();
+    assert_eq!(open, 3, "nothing else created");
+    // A PATCH takes no template.
+    let (code, _) = status(port, "PATCH", &done, Some(r#"{"template":"bug"}"#));
+    assert_eq!(code, 422);
+}
+
 /// TCK-ma7j: a POST without a status creates in backlog; a POST or PATCH
 /// into todo without a spec answers 200 with the CLI's warning object.
 #[test]
@@ -1006,7 +1102,7 @@ fn todo_without_a_spec_warns_with_http_200() {
         port,
         "PUT",
         &format!("{path}/spec"),
-        Some(r##"{"content":"# Plan\n"}"##),
+        Some(r##"{"content":"# Plan\n\nDo it.\n"}"##),
     );
     let moved = ok(port, "PATCH", &path, Some(r#"{"status":"todo"}"#));
     assert!(moved.get("warnings").is_none(), "{moved}");

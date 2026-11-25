@@ -6,6 +6,7 @@
 // the status/theme presets seed the form and the created row reaches
 // onCreated.
 
+import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NewTicketComposer from "../src/components/NewTicketComposer.svelte";
 import { resetQueries } from "../src/state/queries.svelte.ts";
@@ -42,6 +43,8 @@ let releaseHeld: ((response: Response) => void) | null = null;
 // TCK-0098: the registry the theme select offers (empty unless a test
 // needs a preset to match an option).
 let themeRows: unknown[] = [];
+// TCK-e97g: the templates of the project.
+let templateRows: unknown[] = [];
 
 function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = apiUrl(input);
@@ -61,6 +64,7 @@ function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respons
     }
     return Promise.resolve(ok({ id: "TCK-0050", ticket: created("TCK-0050") }));
   }
+  if (path === "/api/templates") return Promise.resolve(ok(templateRows));
   if (path === "/api/themes") {
     return Promise.resolve(ok(themeRows));
   }
@@ -105,6 +109,7 @@ beforeEach(() => {
   createdIds.length = 0;
   createdRows.length = 0;
   themeRows = [];
+  templateRows = [];
   cancels.length = 0;
   postMode = "ok";
   releaseHeld = null;
@@ -212,5 +217,111 @@ describe("NewTicketComposer presets (TCK-0098)", () => {
     // The created payload is {id, ticket}: the board gets the ROW (it
     // decides from it whether the active filters would hide the card).
     expect(createdRows[0]?.id).toBe("TCK-0050");
+  });
+});
+
+describe("NewTicketComposer templates (TCK-e97g)", () => {
+  const template = (name: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    title: name.toUpperCase(),
+    status: null,
+    theme: null,
+    release: null,
+    description: "## What\n",
+    spec: null,
+    ...extra,
+  });
+  const CHORE = template("chore", { status: "todo", theme: "web-ui", release: 3 });
+
+  type Field = HTMLInputElement | HTMLSelectElement;
+  const field = (target: HTMLElement, name: string) =>
+    target.querySelector<Field>(`[data-testid="composer-${name}"]`)!;
+  const values = (target: HTMLElement) =>
+    ["status", "theme", "release"].map((name) => field(target, name).value);
+  function set(target: HTMLElement, name: string, value: string): void {
+    const el = field(target, name);
+    el.value = value;
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+    flushSync();
+  }
+  async function mountWith(rows: unknown[], extra: Record<string, unknown> = {}): Promise<HTMLElement> {
+    templateRows = rows;
+    themeRows = ["web-ui", "core"].map((slug) => ({ slug, name: slug, description: null, color: null, tickets: 0 }));
+    const target = mountComposer(extra);
+    await vi.waitFor(() => {
+      flushSync();
+      expect(field(target, "theme").querySelectorAll("option")).toHaveLength(3);
+      if (rows.length > 0) expect(field(target, "template")).not.toBeNull();
+    });
+    return target;
+  }
+  async function create(target: HTMLElement): Promise<unknown> {
+    pressKey(target, "from it", "Enter");
+    await vi.waitFor(() => expect(createdIds).toHaveLength(1));
+    return posts[0]?.body;
+  }
+
+  it("without a template there is no select; one that cannot be used is not offered", async () => {
+    const target = await mountWith([]);
+    expect(field(target, "template")).toBeNull();
+    cleanup?.();
+    resetQueries();
+    templateRows = [template("odd", { problem: "broken" })];
+    const other = mountComposer();
+    await vi.waitFor(() => expect(field(other, "theme").querySelectorAll("option").length).toBeGreaterThan(1));
+    flushSync();
+    expect(field(other, "template")).toBeNull();
+  });
+
+  it("a template shows its fields, and only its name is sent", async () => {
+    const target = await mountWith([CHORE, template("bug")]);
+    const options = [...field(target, "template").querySelectorAll("option")].map((el) => el.textContent);
+    expect(options).toEqual(["— none —", "BUG", "CHORE"]);
+    set(target, "template", "chore");
+    expect(values(target)).toEqual(["todo", "web-ui", "3"]);
+    expect(await create(target)).toEqual({ title: "from it", template: "chore" });
+  });
+
+  it("what was chosen before or after wins, also when emptied", async () => {
+    const target = await mountWith([CHORE]);
+    set(target, "theme", "core");
+    set(target, "template", "chore");
+    expect(values(target)).toEqual(["todo", "core", "3"]);
+    set(target, "release", "");
+    expect(values(target)).toEqual(["todo", "core", ""]);
+    expect(await create(target)).toEqual({ title: "from it", template: "chore", theme: "core", release: null });
+  });
+
+  it("no theme, chosen, is none", async () => {
+    const target = await mountWith([CHORE], { initialTemplate: "chore" });
+    await vi.waitFor(() => {
+      flushSync();
+      expect(values(target)).toEqual(["todo", "web-ui", "3"]);
+    });
+    expect(field(target, "template").value).toBe("chore");
+    set(target, "theme", "core");
+    set(target, "theme", "");
+    expect(await create(target)).toEqual({ title: "from it", template: "chore", theme: null });
+  });
+
+  it("a preset is chosen; back to no template the defaults return", async () => {
+    const target = await mountWith([CHORE], { initialStatus: "doing", initialTheme: "core" });
+    set(target, "template", "chore");
+    expect(values(target)).toEqual(["doing", "core", "3"]);
+    set(target, "template", "");
+    expect(values(target)).toEqual(["doing", "core", ""]);
+    expect(await create(target)).toEqual({ title: "from it", status: "doing", theme: "core" });
+  });
+
+  it("a later composer asks for the templates again", async () => {
+    await mountWith([CHORE]);
+    cleanup?.();
+    templateRows = [template("fresh")];
+    const target = mountComposer();
+    await vi.waitFor(() => {
+      flushSync();
+      const options = [...field(target, "template").querySelectorAll("option")].map((el) => el.textContent);
+      expect(options).toEqual(["— none —", "FRESH"]);
+    });
   });
 });

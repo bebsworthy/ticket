@@ -178,7 +178,7 @@ fn only_entering_todo_without_a_spec_warns() {
         assert!(data.get("warnings").is_none(), "{status}: {data}");
     }
     // A spec.
-    s.spec(&id, "# Plan\n");
+    s.spec(&id, "# Plan\n\nDo it.\n");
     let data = s.json(&["task", &id, "move", "todo"], "");
     assert!(data.get("warnings").is_none(), "{data}");
 }
@@ -207,7 +207,7 @@ fn the_queue_returns_it_flagged() {
     let s = Setup::new();
     let bare = s.ticket("todo");
     let full = s.ticket("todo");
-    s.spec(&full, "# Plan\n");
+    s.spec(&full, "# Plan\n\nDo it.\n");
     let backlog = s.ticket("backlog");
 
     let (out, err) = s.run(&["next"], "");
@@ -271,12 +271,39 @@ fn the_queue_returns_it_flagged() {
     assert_eq!(err, "", "the one with a spec");
 }
 
+/// TCK-e97g: a spec of headings, comments and empty items is none, for the
+/// advice and for every flag; one line of text is one.
+#[test]
+fn a_skeleton_is_no_spec() {
+    let s = Setup::new();
+    let id = s.ticket("backlog");
+    s.spec(&id, "## Plan\n\n<!-- The steps. -->\n\n- [ ]\n1.\n\n---\n");
+    let moved = s.json(&["task", &id, "move", "todo"], "");
+    assert_eq!(fired(&moved).len(), 1, "{moved}");
+    assert_eq!(fired(&s.json(&["next"], "")).len(), 1);
+    let row = |data: Value| data["ready"][0]["no_spec"].clone();
+    assert_eq!(row(s.json(&["ready"], "")), json!(true));
+    let (out, _) = s.run(&["stream"], "");
+    assert!(out.contains(&format!("- {id} · no spec")), "{out}");
+    // The text is there all the same.
+    let (out, _) = s.run(&["task", &id], "");
+    assert!(out.contains("8 lines"), "{out}");
+    let (out, _) = s.run(&["task", &id, "spec"], "");
+    assert!(out.contains("## Plan"), "{out}");
+
+    s.spec(&id, "## Plan\n\n<!-- The steps. -->\n\n- [ ] Do it.\n");
+    s.run(&["task", &id, "move", "backlog"], "");
+    let moved = s.json(&["task", &id, "move", "todo"], "");
+    assert!(fired(&moved).is_empty(), "{moved}");
+    assert_eq!(row(s.json(&["ready"], "")), json!(false));
+}
+
 #[test]
 fn todo_tickets_in_no_stream_are_flagged() {
     let s = Setup::new();
     let bare = s.ticket("todo");
     let full = s.ticket("todo");
-    s.spec(&full, "# Plan\n");
+    s.spec(&full, "# Plan\n\nDo it.\n");
     let (out, _) = s.run(&["stream"], "");
     assert!(
         out.ends_with(&format!("- {bare} · no spec · Probe\n- {full} · Probe\n")),

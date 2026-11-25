@@ -36,7 +36,7 @@
   import type { DocEntry, DocList } from "../api/projectDocs.ts";
   import { projectsList, search, themesList } from "../api/registry.ts";
   import { similarSearch, type MeaningData, type MeaningRow } from "../api/similarity.ts";
-  import type { ProjectRow, SearchRow, ThemeRow } from "../api/types.ts";
+  import type { ProjectRow, SearchRow, Template, ThemeRow } from "../api/types.ts";
   import { SERVER_Q_MIN } from "../lib/boardFilters.ts";
   import { docHref, nameOf } from "../lib/docLinks.ts";
   import { help } from "../lib/help.svelte.ts";
@@ -47,6 +47,7 @@
   import { MEANING_MAX, wantsMeaning } from "../lib/paletteMeaning.ts";
   import { matchDocs } from "../lib/projectDocs.ts";
   import { refreshDocList, useDocList } from "../lib/projectDocs.svelte.ts";
+  import { loadTemplates } from "../lib/templates.ts";
   import SimilarityNotice from "./SimilarityNotice.svelte";
   import SnippetText from "./SnippetText.svelte";
   import StatusBadge from "./StatusBadge.svelte";
@@ -76,6 +77,13 @@
   const projects = useQuery<ProjectRow[]>("/api/projects", projectsList);
   const themes =
     projectCode === null ? null : useQuery<ThemeRow[]>(projectKey(projectCode, "/api/themes"), themesList);
+
+  // TCK-e97g: asked for by each opening.
+  let templates = $state<QueryEntry<Template[]> | null>(null);
+  $effect(() => {
+    if (!palette.open || projectCode === null) return;
+    templates = untrack(() => loadTemplates(projectCode));
+  });
 
   $effect(() => {
     projects.mounted = true;
@@ -110,6 +118,7 @@
     buildPaletteCommands(projectCode, {
       projects: projects.data,
       themes: themes?.data,
+      templates: templates?.data,
     }),
   );
 

@@ -110,7 +110,9 @@ Invariants:
   (`store/readiness.rs`, SPEC §4.4) for `next`, `next --stream`, `stream`,
   `ready` and the web UI's Ready filter and marks; advisory, it never refuses a write (starting a blocked
   ticket warns: `open_blockers`). A todo ticket without
-  a spec is ready and flagged (`Ticket::todo_without_spec`).
+  a spec is ready and flagged (`Ticket::todo_without_spec`; a skeleton, `skeleton.rs`, is no spec).
+- **Templates** — the files of `<task_dir>/_templates/` a new ticket can start
+  from (SPEC §4.9), read when used; the ticket keeps no tie to one.
 - **Board order** — `card_rank`, a lexicographic key per open column
   (`store/rank.rs`). It is the priority order (`list`, `next`, `order`) and
   is deliberately not part of the revision.
@@ -186,6 +188,8 @@ Rust, `crates/ticket/src/`:
 | `doc_text.rs` | the bytes of an edited document: what the canonical text does not show (BOM, line endings, the end of the file) kept line by line; pure |
 | `streams.rs` | the work streams: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
+| `templates/` | ticket templates: reads `<task_dir>/_templates/` (no table, no mirror), their problems, `template …` commands, `install`; `builtin/` the three shipped ones |
+| `skeleton.rs` | is this text only comments, headings and empty list items? — and the HTML-comment scan the chunker shares; pure |
 | `project/` | `init`, `config.toml`, registry, resolution; `worktree.rs` (linked-worktree detection); `git_state.rs` (HEAD fingerprint read from `.git` files); `managed_block.rs` (the shared `# >>> ticket` block upsert); `gitattributes.rs` (the managed `.gitattributes` block); `gitignore.rs` (the managed `.ticket/.gitignore` and `<task_dir>/.gitignore` blocks); `git_driver.rs` (merge-driver registration) |
 | `mirror/mod.rs` | DB → files: render and atomic write, directory renames |
 | `mirror/import.rs` | files → DB: parse `ticket.md`/`spec.md`/`report.md`, decide import vs conflict |
@@ -359,6 +363,8 @@ sends no `gap`. Nothing but `POST …/index` reaches the downloader.
                                       questions.md — generated, local view       (ignore)
 <task_dir>/.gitignore                 managed block: ignore `questions.md`       (commit)
 <task_dir>/_themes/<slug>.toml        theme registry, one file per theme
+<task_dir>/_templates/<name>.md       ticket templates (+ <name>.spec.md) — the
+                                      authority; the mirror never touches them   (commit)
 <task_dir>/_purged.log                purge propagation log
 <task_dir>/_docs/comments.jsonl       comments on documents — the authority      (commit)
 <root>/.gitattributes                 managed `# >>> ticket` block

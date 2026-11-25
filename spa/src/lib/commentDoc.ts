@@ -320,7 +320,7 @@ function makeMarker(dom: Document, comment: CommentRow): HTMLElement {
  * the composition the spike never exercised (its demo applied one
  * highlight at a time onto a fresh render).
  *
- * TCK-qg4r: with `root` (a project document's) no comment is without a
+ * TCK-qg4r: with `root` (the rendered document's) no comment is without a
  * marker: one whose span shows no text (it is in an HTML comment now) has
  * it beside the block there, and where there is no block, at the end.
  */

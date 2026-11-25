@@ -316,4 +316,19 @@ describe("a ticket's text", () => {
     expect(root.querySelector("hr")).not.toBeNull();
     expect(root.querySelector("a")?.target).toBe("_blank");
   });
+
+  it("hides HTML comments where asked to, and only those (TCK-e97g)", () => {
+    const doc = "## Why\n\n<!-- say\nwhy -->\n\na <!-- b --> c\n\n<!-- d --> <b>e</b>\n\n<a id=\"x\"></a>\n\n`<!-- f -->`\n";
+    const { root, leaves } = renderDocument(doc, document, { hideComments: true });
+    expect([...root.querySelectorAll(".md-hidden")].map((el) => el.textContent)).toEqual(["<!-- say\nwhy -->", "<!-- b -->"]);
+    expect([...root.querySelectorAll(".raw-html, .raw-inline")].map((el) => el.textContent)).toEqual([
+      "<!-- d --> <b>e</b>",
+      '<a id="x">',
+      "</a>",
+    ]);
+    expect(root.querySelector("code")?.textContent).toBe("<!-- f -->");
+    expect(root.querySelector("[id]")).toBeNull();
+    // Every source character stays mapped.
+    for (const leaf of leaves) expect(doc.slice(leaf.srcStart, leaf.srcEnd)).toBe(leaf.node.data);
+  });
 });

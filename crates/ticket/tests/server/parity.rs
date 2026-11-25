@@ -810,6 +810,28 @@ fn cli_and_api_produce_identical_worlds() {
             Some(&format!(r#"{{"title":"{title}"}}"#)),
         );
     }
+    // From a template, one field given (TCK-e97g).
+    cli_expect(
+        &cli.world,
+        &cli.root,
+        [
+            "task",
+            "new",
+            "Parity bug",
+            "--template",
+            "bug",
+            "--release",
+            "4",
+        ],
+        None,
+        0,
+    );
+    expect_ok(
+        port,
+        "POST",
+        "/api/projects/TCK/tasks",
+        Some(r#"{"title":"Parity bug","template":"bug","release":4}"#),
+    );
     let column = expect_ok(port, "GET", "/api/projects/TCK/tasks/TCK-0004", None)["data"]["ticket"]
         ["status"]
         .as_str()
@@ -1268,6 +1290,15 @@ fn invalid_input_matrix_matches_between_cli_and_api() {
             "GET",
             "/api/projects/TCK/tasks/TCK-0099",
             None,
+            404,
+        ),
+        case(
+            "unknown template",
+            &["task", "new", "X", "--template", "nope", "--json"],
+            None,
+            "POST",
+            "/api/projects/TCK/tasks",
+            Some(r#"{"title":"X","template":"nope"}"#),
             404,
         ),
         case(

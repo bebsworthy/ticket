@@ -388,9 +388,9 @@ fn ticket_worktree_local_restores_the_per_worktree_database() {
     let dirs = std::fs::read_dir(wt.join("docs/tasks"))
         .unwrap()
         .flatten()
-        .filter(|entry| entry.path().is_dir())
+        .filter(|entry| entry.path().is_dir() && entry.file_name() != "_templates")
         .count();
-    assert_eq!(dirs, 1, "only the seed directory (plus init's .gitignore)");
+    assert_eq!(dirs, 1, "only the seed directory (plus what init writes)");
     w.run(&wt, &["sync"], &local, 0);
 
     // TCK-0102 protections still apply to the per-worktree DB: the new id

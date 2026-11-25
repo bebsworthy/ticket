@@ -6,7 +6,8 @@ use clap::Parser;
 use ticket::cli::{
     try_parse_task_target, AssetCommand, Cli, Commands, CommentCommand, DescCommand, DocCommand,
     DocCommentCommand, LinkCommand, OrderCommand, ProjectCommand, QuestionCommand, ReportCommand,
-    SkillCommand, SpecCommand, StreamCommand, TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
+    SkillCommand, SpecCommand, StreamCommand, TaskCommand, TaskIdCommand, TaskTarget,
+    TemplateCommand, ThemeCommand,
 };
 
 fn parse(args: &[&str]) -> Cli {
@@ -33,12 +34,14 @@ fn init_parses_with_all_flags() {
         "--task-dir",
         "docs/tasks",
         "--force-register",
+        "--no-templates",
     ]);
     let Commands::Init {
         shortcode,
         path,
         task_dir,
         force_register,
+        no_templates,
     } = &cli.command
     else {
         panic!("expected init");
@@ -47,6 +50,7 @@ fn init_parses_with_all_flags() {
     assert_eq!(path.as_deref(), Some("/tmp/proj"));
     assert_eq!(task_dir.as_deref(), Some("docs/tasks"));
     assert!(force_register);
+    assert!(no_templates);
 }
 
 #[test]
@@ -166,6 +170,8 @@ fn task_new_parses_with_all_flags() {
         "PRJ-0001",
         "--key",
         "run-7",
+        "--template",
+        "bug",
     ]);
     let Commands::Task {
         command:
@@ -176,6 +182,7 @@ fn task_new_parses_with_all_flags() {
                 release,
                 parent,
                 key,
+                template,
             },
     } = &cli.command
     else {
@@ -187,6 +194,7 @@ fn task_new_parses_with_all_flags() {
     assert_eq!(*release, Some(2));
     assert_eq!(parent.as_deref(), Some("PRJ-0001"));
     assert_eq!(key.as_deref(), Some("run-7"));
+    assert_eq!(template.as_deref(), Some("bug"));
 }
 
 #[test]
@@ -782,6 +790,23 @@ fn search_and_similar_parse() {
     };
     assert_eq!(id, "PRJ-0042");
     assert_eq!(*limit, Some(3), "--limit parses");
+}
+
+#[test]
+fn template_subcommands_parse() {
+    let command = |verb: &[&str]| {
+        let args = [&["template"], verb].concat();
+        match parse(&args).command {
+            Commands::Template { command } => command,
+            other => panic!("expected template, got {other:?}"),
+        }
+    };
+    assert!(matches!(command(&["list"]), TemplateCommand::List));
+    assert!(matches!(
+        command(&["show", "bug"]),
+        TemplateCommand::Show { name } if name == "bug"
+    ));
+    assert!(matches!(command(&["install"]), TemplateCommand::Install));
 }
 
 #[test]

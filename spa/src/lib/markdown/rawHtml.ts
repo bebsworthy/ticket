@@ -1,4 +1,5 @@
-// What the raw HTML of a project document stands for (TCK-k59a). No markup
+// What the raw HTML of a project document stands for (TCK-k59a), and the
+// HTML comments of a ticket's documents (TCK-e97g). No markup
 // from a file enters the DOM: the renderer only learns which scroll targets
 // a piece names, whether it is a line break, and whether a reader should see
 // its source. Comments, bare anchors and `<br>` show nothing; they stay
@@ -19,6 +20,14 @@ const COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const ANCHOR = /<a((?:\s+[a-zA-Z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/gi;
 const ATTRIBUTE = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 const BREAK = /<br\s*\/?>/gi;
+
+const COMMENTS_ONLY: RawHtml = { anchors: [], breaks: 0, hidden: true, opensAnchor: false };
+
+/** An html node of comments alone, as a ticket's documents hide it; null for
+ * any other. */
+export function readComments(value: string): RawHtml | null {
+  return value.replace(COMMENT, "").trim() === "" ? COMMENTS_ONLY : null;
+}
 
 /** Read one html node; `anchorOpen`: a hidden `<a>` waits for its `</a>`. */
 export function readRawHtml(value: string, anchorOpen = false): RawHtml {

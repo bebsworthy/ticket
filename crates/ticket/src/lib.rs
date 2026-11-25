@@ -52,12 +52,14 @@ pub mod read_id;
 pub mod render;
 pub mod search;
 pub mod server;
+pub mod skeleton;
 pub mod skill;
 pub mod status_notes;
 pub mod store;
 pub mod streams;
 pub mod sync;
 pub mod task;
+pub mod templates;
 pub mod theme;
 pub mod tty;
 

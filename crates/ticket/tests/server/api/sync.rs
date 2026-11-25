@@ -421,7 +421,7 @@ fn writes_over_an_unadopted_backlog_refuse_until_sync() {
     let planted = std::fs::read_dir(scratch.join("docs/tasks"))
         .unwrap()
         .flatten()
-        .find(|entry| entry.path().is_dir())
+        .find(|entry| entry.path().is_dir() && entry.file_name() != "_templates")
         .unwrap();
     let target = server.root.join("docs/tasks").join(planted.file_name());
     std::fs::create_dir_all(&target).unwrap();
@@ -448,7 +448,7 @@ fn writes_over_an_unadopted_backlog_refuse_until_sync() {
         std::fs::read_dir(server.root.join("docs/tasks"))
             .unwrap()
             .flatten()
-            .filter(|entry| entry.path().is_dir())
+            .filter(|entry| entry.path().is_dir() && entry.file_name() != "_templates")
             .count(),
         1
     );

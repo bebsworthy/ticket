@@ -107,6 +107,9 @@ ticket theme list
 ticket theme add
 ticket theme rename
 ticket theme delete
+ticket template list
+ticket template show
+ticket template install
 ticket sync
 ticket skill install
 ticket skill uninstall
@@ -151,6 +154,9 @@ Bulky payloads (JSON patches, markdown bodies, JSONL batches) arrive on
 - **Statuses** (always lowercase): `idea` · `backlog` · `todo` · `doing` are
   open; `done` · `canceled` are closed. New tickets start in `backlog`;
   `todo` means ready to implement, with a spec.
+- **Templates**: use `--template <name>` when the project has one that fits
+  (`ticket template list`). It fills the description and, with headings and
+  comments only, the spec; such a spec counts as none until you write in it.
 - **Description** (`desc`) says what and why, for the human; **spec**
   (`spec`) holds the technical plan and its notes; **report** (`report`)
   says what happened (**Reporting the work** below).

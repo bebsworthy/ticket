@@ -306,7 +306,13 @@ use crate::store::{
 /// TCK-rzaz **takes the start of a ticket id in commands that only read**:
 /// the help of `task`, `task <ID>`, `list --parent` and `similar` says so
 /// (help-tree.txt). No output on stdout changes. MD_FMT_VERSION moves to `36`.
-pub const MD_FMT_VERSION: u32 = 36;
+/// TCK-e97g **adds the ticket templates**: the `template` command
+/// (root-help, help-tree.txt; rendered in `crate::templates`),
+/// `task new --template` and `init --no-templates`, whose output names the
+/// template files it wrote. No other output changes. MD_FMT_VERSION moves to
+/// `37` with the re-pinned help and the new template-list.md,
+/// template-show.md, template-none.md and template-install.md.
+pub const MD_FMT_VERSION: u32 = 37;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

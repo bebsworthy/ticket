@@ -282,6 +282,12 @@ docs/tasks/$ID-Loop_Test/history.log
 docs/tasks/$ID-Loop_Test/questions.md
 docs/tasks/$ID-Loop_Test/spec.md
 docs/tasks/$ID-Loop_Test/ticket.md
+docs/tasks/_templates/bug.md
+docs/tasks/_templates/bug.spec.md
+docs/tasks/_templates/feature.md
+docs/tasks/_templates/feature.spec.md
+docs/tasks/_templates/spike.md
+docs/tasks/_templates/spike.spec.md
 docs/tasks/_themes/agent-integration.toml
 docs/tasks/_themes/cli.toml
 docs/tasks/_themes/comments-questions.toml

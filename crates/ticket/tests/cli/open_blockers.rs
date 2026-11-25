@@ -279,8 +279,8 @@ fn a_blocking_question_is_not_a_blocker() {
 fn next_claim_skips_it_in_silence() {
     let s = Setup::new();
     let (id, blocker) = s.pair();
-    s.run(&["task", &id, "spec", "set"], "# Plan\n");
-    s.run(&["task", &blocker, "spec", "set"], "# Plan\n");
+    s.run(&["task", &id, "spec", "set"], "# Plan\n\nDo it.\n");
+    s.run(&["task", &blocker, "spec", "set"], "# Plan\n\nDo it.\n");
     s.run(&["task", &id, "move", "todo"], "");
     s.run(&["task", &blocker, "move", "todo"], "");
     let data = s.json(&["next", "--claim"], "");

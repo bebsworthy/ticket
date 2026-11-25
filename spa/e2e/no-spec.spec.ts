@@ -29,7 +29,7 @@ const LINE = "No spec yet. Todo means ready to implement.";
 test.describe("todo without a spec (spawned server, hermetic project)", () => {
   const p = useProject("NSP", () => {
     cli(["task", "new", "Specified work", "--status", "todo"]); // NSP-0001
-    cli(["task", r("NSP-0001"), "spec", "set"], { input: "# Plan\n" });
+    cli(["task", r("NSP-0001"), "spec", "set"], { input: "# Plan\n\nDo it.\n" });
     cli(["task", "new", "Bare todo", "--status", "todo", "--theme", "web-ui"]); // NSP-0002
     cli(["task", "new", "Parked thought"]); // NSP-0003 (backlog)
     cli(["task", "new", "Half an idea with a title long enough to need two lines on a card", "--status", "idea"]); // NSP-0004
@@ -50,7 +50,7 @@ test.describe("todo without a spec (spawned server, hermetic project)", () => {
     await expect(badge(page, "NSP-0002")).toBeVisible();
     await expect(page.getByTestId("card-no-spec")).toHaveCount(1);
     await shot(page, "list");
-    cli(["task", r("NSP-0002"), "spec", "set"], { input: "# Now there is one\n" });
+    cli(["task", r("NSP-0002"), "spec", "set"], { input: "# Now there is one\n\nText.\n" });
     await expect(page.getByTestId("card-no-spec")).toHaveCount(0, { timeout: 5000 });
   });
 
@@ -78,7 +78,7 @@ test.describe("todo without a spec (spawned server, hermetic project)", () => {
     await said.getByTestId("toast-write-spec").click();
     await expect(page).toHaveURL(new RegExp(`/t/${r("NSP-0004")}`));
     await expect(page.getByTestId("editor-source")).toBeVisible();
-    await page.getByTestId("editor-source").fill("# The plan\n");
+    await page.getByTestId("editor-source").fill("# The plan\n\nText.\n");
     await page.keyboard.press("ControlOrMeta+s");
     await expect.poll(() => cli(["task", r("NSP-0004"), "spec"])).toContain("The plan");
     await page.goto(`${p.base}/NSP`);

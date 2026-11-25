@@ -71,9 +71,10 @@ export function noSpecLine(ids: string[], named = false): string {
   return `${who}. Todo means ready to implement.`;
 }
 
-/** A row's badge: in todo, spec blank (the Rust `todo_without_spec`). */
-export function lacksSpec(row: { status: string; spec?: string }): boolean {
-  return row.status === "todo" && row.spec !== undefined && row.spec.trim() === "";
+/** A row's badge: in todo, spec blank (the Rust `todo_without_spec`). Only
+ * the server knows what is blank (TCK-e97g: a skeleton is). */
+export function lacksSpec(row: { status: string; spec_blank?: boolean }): boolean {
+  return row.status === "todo" && row.spec_blank === true;
 }
 
 /** The ticket's spec, open in the editor. */

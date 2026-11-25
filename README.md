@@ -52,6 +52,7 @@ ticket init PRJ              # .ticket/ (config + database), docs/tasks/, regist
 ticket skill install         # agent skill + AGENTS.md/CLAUDE.md usage block
 
 ticket task new "Ship the emitter" --theme cli     # prints the new id, e.g. PRJ-k3v9
+ticket task new "Crash on empty input" --template bug   # starts from a skeleton
 ticket task PRJ-k3v9 desc set <<< 'Why this matters…'
 ticket task PRJ-k3v9 spec set < plan.md             # spec patch changes part of it
 ticket task PRJ-k3v9 move todo                     # specified: ready to implement
@@ -140,6 +141,7 @@ docs/tasks/PRJ-k3v9-Ship_the_emitter/
   questions.md       generated view of the questions — read-only, local (git-ignored)
   assets/            attached files
 docs/tasks/_themes/<slug>.toml   the theme registry, one file per theme
+docs/tasks/_templates/<name>.md  what new tickets start from — edit them freely
 ```
 
 Commit `docs/tasks/` and `.ticket/config.toml`; the database

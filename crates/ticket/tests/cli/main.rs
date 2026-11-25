@@ -50,5 +50,6 @@ mod skill;
 mod streams;
 mod sync;
 mod task;
+mod templates;
 mod theme;
 mod worktree;

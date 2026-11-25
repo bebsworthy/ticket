@@ -128,7 +128,7 @@ use tempfile::{tempdir, TempDir};
 
 use ticket::hashes::recompute_hashes;
 use ticket::model::TicketStatus;
-use ticket::project::commands::init_with;
+use ticket::project::commands::{init_with, InitRequest};
 use ticket::project::registry::Registry;
 use ticket::project::resolution::{resolve_with, ResolvedProject};
 use ticket::store::{ContentTarget, LinkKind, NewTicket};
@@ -160,10 +160,10 @@ impl Fixture {
         let project_path = project.path().to_path_buf();
         let mut registry = Registry::at(&registry_path).expect("registry create");
         init_with(
-            "TCK",
-            Some(project_path.to_str().expect("utf8 project path")),
-            None,
-            false,
+            InitRequest {
+                path: Some(project_path.to_str().expect("utf8 project path")),
+                ..InitRequest::new("TCK")
+            },
             home.path(),
             &std::env::temp_dir(),
             &mut registry,

@@ -178,6 +178,42 @@ fn asset_list_table_is_pinned() {
     check_or_bless("asset-list.md", &out.markdown);
 }
 
+/// TCK-e97g: `template list`, one template with a problem included, `show`,
+/// and `install` with a file kept.
+#[test]
+fn the_template_commands_are_pinned() {
+    let fx = Fixture::new();
+    let resolved = fx.resolved();
+    let dir = resolved.task_dir.join("_templates");
+    let list = || {
+        ticket::templates::list_with(&resolved)
+            .expect("list")
+            .markdown
+    };
+    std::fs::write(
+        dir.join("chore.md"),
+        "---\ntitle: Chore | upkeep\nstatus: todo\ntheme: core\nrelease: 2\n---\n\n## What\n\n\
+         <!-- One sentence. -->\n",
+    )
+    .expect("write");
+    std::fs::write(dir.join("odd.md"), "---\nowner: me\n---\n").expect("write");
+    std::fs::remove_file(dir.join("feature.spec.md")).expect("remove");
+    check_or_bless("template-list.md", &list());
+    let show = |name: &str| {
+        ticket::templates::show_with(&resolved, name)
+            .expect("show")
+            .markdown
+    };
+    check_or_bless("template-show.md", &show("chore"));
+    let install = ticket::templates::install_with(&resolved)
+        .expect("install")
+        .markdown;
+    let root = resolved.task_dir.display().to_string();
+    check_or_bless("template-install.md", &install.replace(&root, "docs/tasks"));
+    std::fs::remove_dir_all(&dir).expect("remove");
+    check_or_bless("template-none.md", &list());
+}
+
 /// The clock and the fixture cannot agree on a time, so `…Z` stamps are
 /// masked: 20 characters each, whatever the day.
 fn mask_stamps(markdown: &str) -> String {
@@ -1658,10 +1694,10 @@ fn project_questions_are_pinned() {
     let mut init = |code: &str| {
         let root = tempfile::tempdir().expect("project");
         ticket::project::commands::init_with(
-            code,
-            root.path().to_str(),
-            None,
-            false,
+            ticket::project::commands::InitRequest {
+                path: root.path().to_str(),
+                ..ticket::project::commands::InitRequest::new(code)
+            },
             home.path(),
             home.path(),
             &mut registry,
