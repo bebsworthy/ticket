@@ -247,10 +247,10 @@ export function alignLeaf(
   srcEnd: number,
   rendered: string,
   decoded: boolean,
-  /** The parser dropped spaces around its line breaks, and the prefix of a
-   * list item or a quote after them (TCK-k59a: project documents). */
-  wrapped = false,
 ): LeafAlign {
+  // Something of the source is not shown: around a line break that can be
+  // spaces, and the prefix of a list item or a quote.
+  const wrapped = doc.slice(srcStart, srcEnd) !== rendered;
   const rChars = codePoints(rendered);
   const renderCharToSrc = new Int32Array(rChars.length + 1);
   let verbatimFlag = true;
@@ -261,7 +261,7 @@ export function alignLeaf(
     if (wrapped) {
       const from = si;
       if (rc === 10) while (si < srcEnd && isBlank(doc, si)) si += 1;
-      else if (ri > 0 && rChars[ri - 1] === "\n") si = afterPrefix(doc, si, srcEnd, rChars.slice(ri, ri + 80));
+      else if ((ri > 0 ? rChars[ri - 1] : doc[si - 1]) === "\n") si = afterPrefix(doc, si, srcEnd, rChars.slice(ri, ri + 80));
       if (si !== from) verbatimFlag = false;
       if (si >= srcEnd) break;
     }
@@ -302,8 +302,8 @@ export function alignLeaf(
   return { renderCharToSrc, rChars, verbatim: verbatimFlag };
 }
 
-// alignLeaf for a code block inside a list or a quote (TCK-k59a): each
-// rendered line is the end of its source line, whose beginning (the
+// alignLeaf for a code block inside a list or a quote, or an indented one:
+// each rendered line is the end of its source line, whose beginning (the
 // container's prefix) was dropped. A line that is not (a tab the parser cut
 // in two) maps to the source line's start.
 export function alignLines(doc: string, srcStart: number, srcEnd: number, rendered: string): LeafAlign {

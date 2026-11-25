@@ -220,7 +220,7 @@ export interface PageHooks {
 export function renderDocument(rawMarkdown: string, dom: Document, options?: RenderDocumentOptions): RenderResult {
   const page = options?.page;
   const { doc, tree } = parseCanonical(rawMarkdown, page !== undefined);
-  const { leaves: leafDescs } = extractLeaves(doc, tree, { page: page !== undefined });
+  const { leaves: leafDescs } = extractLeaves(doc, tree);
   const warnings: string[] = [];
   const document = dom;
   const root = document.createElement("div");
@@ -240,7 +240,7 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
       // references); code/inlineCode/html leaves are verbatim source.
       align: desc.lines
         ? alignLines(doc, desc.srcStart, desc.srcEnd, desc.rendered)
-        : alignLeaf(doc, desc.srcStart, desc.srcEnd, desc.rendered, desc.kind === "text", page !== undefined && desc.kind !== "code"),
+        : alignLeaf(doc, desc.srcStart, desc.srcEnd, desc.rendered, desc.kind === "text"),
       block: blockStack[blockStack.length - 1] ?? root,
     };
     leaves.push(leaf);

@@ -7,13 +7,10 @@
 //   text       — verbatim span (escapes/entities inside are handled by the
 //                aligner in anchor.ts)
 //   inlineCode — the span between the backtick runs
-//   code       — the span between the fence lines
+//   code       — the span between the fence lines (front matter too), or
+//                the lines of a block that each lost their container's
+//                prefix or indent (`lines`, aligned by alignLines)
 //   html       — the raw span (rendered as-is)
-//
-// In a project document (`page`, TCK-k59a) front matter is a code leaf, and
-// two more kinds of source are found: code inside a list or a quote, whose
-// lines each lose their container's prefix (`lines`), and text the parser
-// gave no position.
 //
 // mdast position offsets (from remark/micromark) are UTF-16 code-unit
 // indices into the parsed string; we parse the canonicalized doc, so they
@@ -62,30 +59,8 @@ function offset(point: Point | null | undefined): number | null {
   return point && typeof point.offset === "number" ? point.offset : null;
 }
 
-// Compute the interior source span of a fenced/indented code node.
-function codeInterior(doc: string, node: MdnsNode): { srcStart: number; srcEnd: number } | null {
-  const start = offset(node.position?.start);
-  const end = offset(node.position?.end);
-  if (start === null || end === null) return null;
-  const slice = doc.slice(start, end);
-  const nl = slice.indexOf("\n");
-  const value = node.value ?? "";
-  if (nl !== -1) {
-    const interiorStart = start + nl + 1;
-    if (doc.slice(interiorStart, interiorStart + value.length) === value) {
-      return { srcStart: interiorStart, srcEnd: interiorStart + value.length };
-    }
-  }
-  // Fallback: first occurrence of the value inside the node span.
-  const at = doc.indexOf(value, start);
-  if (at !== -1 && at + value.length <= end) {
-    return { srcStart: at, srcEnd: at + value.length };
-  }
-  return null;
-}
-
-// The same for a project document, which must find every block: the span
-// verbatim where the value is (a fence, front matter), else the block's lines.
+// The interior source span of a code block: verbatim where the value is (a
+// fence, front matter), else the block's lines.
 function blockInterior(doc: string, node: MdnsNode): Pick<LeafDesc, "srcStart" | "srcEnd" | "lines"> | null {
   const start = offset(node.position?.start);
   const end = offset(node.position?.end);
@@ -124,14 +99,9 @@ function inlineCodeInterior(doc: string, node: MdnsNode): { srcStart: number; sr
 // anchor inside it. That is expected, not a rendering problem, so it is
 // counted in `unanchorable` rather than raised as a reader-facing warning
 // (TCK-d8az).
-export function extractLeaves(
-  doc: string,
-  tree: MdnsNode,
-  options: { page?: boolean } = {},
-): { leaves: LeafDesc[]; unanchorable: number } {
+export function extractLeaves(doc: string, tree: MdnsNode): { leaves: LeafDesc[]; unanchorable: number } {
   const leaves: LeafDesc[] = [];
   let unanchorable = 0;
-  const page = options.page === true;
   const walk = (node: MdnsNode | null | undefined): void => {
     if (!node || typeof node !== "object") return;
     if (node.type === "text") {
@@ -139,7 +109,7 @@ export function extractLeaves(
       const end = offset(node.position?.end);
       if (start !== null && end !== null && end >= start) {
         leaves.push({ kind: "text", srcStart: start, srcEnd: end, rendered: node.value ?? "" });
-      } else if (page) {
+      } else {
         leaves.push(unplaced(doc, node.value ?? "", leaves.at(-1)?.srcEnd ?? 0));
       }
       return;
@@ -148,20 +118,15 @@ export function extractLeaves(
       const span = inlineCodeInterior(doc, node);
       // The padding of "` a `" is not shown.
       const source = doc.slice(span.srcStart, span.srcEnd);
-      if (page && /^[ \n][^]*[ \n]$/.test(source) && source.trim() !== "") {
+      if (/^[ \n][^]*[ \n]$/.test(source) && source.trim() !== "") {
         span.srcStart += 1;
         span.srcEnd -= 1;
       }
       leaves.push({ kind: "inlineCode", ...span, rendered: node.value ?? "" });
       return;
     }
-    if (page && (node.type === "code" || node.type === "yaml")) {
+    if (node.type === "code" || node.type === "yaml") {
       const span = blockInterior(doc, node);
-      if (span) leaves.push({ kind: "code", ...span, rendered: node.value ?? "" });
-      return;
-    }
-    if (node.type === "code") {
-      const span = codeInterior(doc, node);
       if (span) leaves.push({ kind: "code", ...span, rendered: node.value ?? "" });
       return;
     }

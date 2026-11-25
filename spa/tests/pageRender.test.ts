@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { RenderContext } from "../src/lib/markdown/anchor.ts";
+import { RenderContext, type RenderedLeaf } from "../src/lib/markdown/anchor.ts";
 import { renderDocument, type LinkTarget, type PageHooks, type RenderResult } from "../src/lib/markdown/render.ts";
 import { findAnchor, slug, Slugs } from "../src/lib/markdown/slugs.ts";
 
@@ -21,6 +21,7 @@ const hooks: PageHooks = {
   resolveImage: (src) => (src === "missing.png" ? null : `/raw/${src}`),
 };
 const render = (source: string): RenderResult => renderDocument(source, document, { page: hooks });
+const renderTicket = (source: string): RenderResult => renderDocument(source, document);
 
 /** Every leaf's characters are the source's at the offsets they map to
  * (`decoded`: those the parser decoded are left out). */
@@ -47,10 +48,39 @@ function untracked(result: RenderResult): string {
   return text;
 }
 
-function sound(source: string): RenderResult {
-  const result = render(source);
+function rangeOf(leaf: RenderedLeaf, from: number, to: number): Range {
+  const range = document.createRange();
+  range.setStart(leaf.node, from);
+  range.setEnd(leaf.node, to);
+  return range;
+}
+
+/** The text a stored span marks. */
+function marked(context: RenderContext, from: string, to: string): string {
+  const { pieces } = context.anchorToPieces(from, to);
+  return pieces.map((piece) => piece.leaf.align.rChars.slice(piece.rStart, piece.rEnd).join("")).join("");
+}
+
+/** Every word, selected: its source text is the word's (one the parser
+ * decoded aside), and the stored span marks the word. */
+function roundTrip(result: RenderResult): string[] {
+  const context = new RenderContext(result.doc, result.leaves);
+  const wrong: string[] = [];
+  for (const leaf of result.leaves) {
+    for (const word of leaf.node.data.matchAll(/\S+/g)) {
+      const span = context.selectionToAnchor(rangeOf(leaf, word.index, word.index + word[0].length));
+      if (marked(context, span.from, span.to) !== word[0]) wrong.push(`${word[0]} marks another`);
+      if (span.src_text.trimEnd() !== word[0] && !/[&\\]/.test(span.src_text)) wrong.push(`${word[0]} is ${span.src_text}`);
+    }
+  }
+  return wrong;
+}
+
+function sound(source: string, renderer = render): RenderResult {
+  const result = renderer(source);
   expect(result.warnings).toEqual([]);
   expect(mapped(result)).toEqual([]);
+  expect(roundTrip(result)).toEqual([]);
   expect(untracked(result)).toBe("");
   return result;
 }
@@ -181,35 +211,6 @@ describe("what the source maps to", () => {
     expect(render("---\nname: x\n").root.querySelector(".md-front-matter")).toBeNull();
   });
 
-  it("code in lists and quotes, indented code, empty code", () => {
-    const { root } = sound(
-      "- item\n\n  ```js\n  const a = 1;\n    let b;\n  ```\n\n> ~~~\n> quoted\n>\n> more\n> ~~~\n\n    indented\n      deeper\n\n```\n```\n\nafter `code`\n",
-    );
-    expect([...root.querySelectorAll("pre")].map((el) => el.textContent)).toEqual([
-      "const a = 1;\n  let b;",
-      "quoted\n\nmore",
-      "indented\n  deeper",
-      "",
-    ]);
-  });
-
-  it("wrapped lines of lists and quotes, trailing spaces, entities and escapes", () => {
-    const source = "- first line \n  second &amp; *third\n  fourth*\n\n> quoted\n> again \\* star\n> &gt; more\n\nsee www.example.com and a@example.com\n";
-    const { doc, leaves } = sound(source);
-    const context = new RenderContext(doc, leaves);
-    const leaf = leaves.find((each) => each.node.data.startsWith("quoted"))!;
-    const range = document.createRange();
-    const at = leaf.node.data.indexOf("star");
-    range.setStart(leaf.node, at);
-    range.setEnd(leaf.node, at + 4);
-    expect(context.selectionToAnchor(range).src_text).toBe("star");
-  });
-
-  it("padded and wrapped code spans", () => {
-    const { root } = sound("a `` `b` `` and `  c  ` and ` `\n\n- wrapped `one\n  two` end\n- deeper `three\n   four`\n");
-    expect([...root.querySelectorAll("code")].map((el) => el.textContent)).toEqual(["`b`", " c ", " ", "one\ntwo", "three\n four"]);
-  });
-
   it("tables, tasks, html in a table", () => {
     const { root } = sound("| a | b |\n|---|---|\n| `x` | y<br>z |\n\n- [ ] open\n- [x] done\n");
     expect(root.querySelectorAll("td br")).toHaveLength(1);
@@ -228,6 +229,83 @@ describe("what the source maps to", () => {
       expect(untracked(result), file).toBe("");
       expect(mapped(result).slice(0, 3), file).toEqual([]);
     }
+  });
+});
+
+// The same for a ticket's text (TCK-js4j).
+describe.each([
+  ["a project document", render],
+  ["a ticket's text", renderTicket],
+])("what the source of %s maps to", (_, renderer) => {
+  const mappedSound = (source: string): RenderResult => sound(source, renderer);
+
+  it("code in lists and quotes, indented code, empty code", () => {
+    const { root } = mappedSound(
+      "- item\n\n  ```js\n  const a = 1;\n    let b;\n  ```\n\n> ~~~\n> quoted\n>\n> more\n> ~~~\n\n    indented\n      deeper\n\n```\n```\n\nafter `code`\n",
+    );
+    expect([...root.querySelectorAll("pre")].map((el) => el.textContent)).toEqual([
+      "const a = 1;\n  let b;",
+      "quoted\n\nmore",
+      "indented\n  deeper",
+      "",
+    ]);
+    expect(root.lastElementChild?.textContent).toBe("after code");
+  });
+
+  it("wrapped lines of lists and quotes, trailing spaces, entities and escapes", () => {
+    const { doc, leaves } = mappedSound(
+      "- first line \n  second &amp; *third\n  fourth*\n\n> quoted\n> again \\* star\n> &gt; more\n\nsee www.example.com and a@example.com\n",
+    );
+    const context = new RenderContext(doc, leaves);
+    const leaf = leaves.find((each) => each.node.data.startsWith("quoted"))!;
+    const at = leaf.node.data.indexOf("star");
+    expect(context.selectionToAnchor(rangeOf(leaf, at, at + 4)).src_text).toBe("star");
+  });
+
+  it("wider and nested prefixes, several scripts", () => {
+    const { doc, leaves } = mappedSound(
+      "10. 项目 😀 one\n    看板 😀 two\n    - deeper\n      three 👨‍👩‍👧 four\n    > - in a quote\n    >   five\nlazy six\n\n- a line\\\n  broken  \n  twice\n\n> > deep\n>> seven\n",
+    );
+    const context = new RenderContext(doc, leaves);
+    const leaf = leaves[0]!;
+    const at = leaf.node.data.indexOf("看板");
+    expect(context.selectionToAnchor(rangeOf(leaf, at, at + 5)).src_text).toBe("看板 😀");
+  });
+
+  it("padded and wrapped code spans", () => {
+    const { root } = mappedSound(
+      "a `` `b` `` and `  c  ` and ` `\n\n- wrapped `one\n  two` end\n- deeper `three\n   four`\n- `\n  five six `\n\n> `\n>seven `\n",
+    );
+    expect([...root.querySelectorAll("code")].map((el) => el.textContent)).toEqual([
+      "`b`",
+      " c ",
+      " ",
+      "one\ntwo",
+      "three\n four",
+      "five six",
+      "seven",
+    ]);
+  });
+
+  it("tables and tasks", () => {
+    mappedSound("| a | b \\| c |\n|---|---|\n| `x \\| y` z | &lt;d&gt; 汉字 |\n\n- [ ] open\n  still\n- [x] done\n");
+  });
+
+  it("text that is verbatim, quote signs and indentation included", () => {
+    mappedSound("<div>\n> > a\n    b\n  > c\n</div>\n\n```\n> > d\n\te\n```\n");
+  });
+
+  it("a span stored before the mapping was right marks what it says", () => {
+    const { doc, leaves } = mappedSound("- first line of a bullet\n  second line is here\n  third line too\n");
+    const context = new RenderContext(doc, leaves);
+    const data = leaves[0]!.node.data;
+    const at = data.indexOf("second line");
+    expect(context.selectionToAnchor(rangeOf(leaves[0]!, at, at + 11))).toEqual({
+      from: "L2-C3",
+      to: "L2-C14",
+      src_text: "second line",
+    });
+    expect(marked(context, "L2-C1", "L2-C12").trim()).toBe("second li");
   });
 });
 

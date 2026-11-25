@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-js4j — Comments on wrapped lines quote what was selected.** In a
+  description, spec or report, a selection in a wrapped list or quote line, in
+  padded inline code, or in code inside a list or a quote was stored as other
+  text. It now maps as in the project's documents. Comments already stored keep
+  their text, and their mark moves to it. A code block of several lines in a
+  list, in a quote or indented now shows its own lines: before, the text after
+  it stood in it, and the rest of the document was one piece off.
 - **TCK-xrwq — Create a document in the web UI.** "New document" on the Docs
   pages and in ⌘K: choose a folder and a name, write, save. The file is created
   by the first save, in the working tree, with the folders it needs; nothing is

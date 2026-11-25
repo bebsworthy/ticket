@@ -31,6 +31,8 @@
 //  (i) a comment on the report opens there.
 //  (j) TCK-thtz: a live event that changes nothing in the document on
 //      screen leaves it alone, the reader's selection included.
+//  (k) TCK-js4j: a selection in a wrapped bullet, quote or code block is
+//      stored as the text that was selected, and marks it.
 
 import { expect, test } from "@playwright/test";
 import { useProject } from "./fixture.ts";
@@ -671,5 +673,45 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     // The action is still there, and comments on what is selected.
     await page.getByTestId("comment-action").click();
     await expect(page.getByTestId("comment-composer-quote")).toContainText(sentence);
+  });
+
+  test("(k) TCK-js4j: wrapped lines of a bullet, a quote and code are quoted as selected", async ({ page }) => {
+    const id = JSON.parse(cli(["task", "new", "Wrapped host", "--status", "todo"], { json: true })).data.id as string;
+    cli(["task", id, "desc", "set"], {
+      input: [
+        "- first line of a bullet",
+        "  second line is here",
+        "  third line too",
+        "",
+        "> a quote that",
+        "> goes on 项目 😀 here",
+        "",
+        "1. steps",
+        "",
+        "   ```sh",
+        "   first command",
+        "   second command",
+        "   ```",
+        "",
+        "The end.",
+        "",
+      ].join("\n"),
+    });
+    await page.goto(`${p.base}/CMT/t/${id}`);
+    await expect(page.locator(".cdoc-host pre")).toHaveText("first command\nsecond command");
+    await expect(page.locator(".cdoc-host p").last()).toHaveText("The end.");
+    const selections = ["second line", "third line too", "项目 😀 here", "second command", "The end"];
+    for (const text of selections) {
+      await selectInPreview(page, text);
+      await page.getByTestId("comment-action").click();
+      await page.getByTestId("comment-composer-text").fill(`on ${text}`);
+      await page.getByTestId("comment-composer-save").click();
+      // Its sign is in the mark.
+      await expect(page.locator('[data-testid="comment-mark"]').filter({ hasText: text })).toHaveText(`${text}💬`);
+    }
+    const rows = JSON.parse(cli(["task", id, "comment", "list"], { json: true })).data.rows as CommentRow[];
+    expect(rows.map((row) => [row.text, row.src_text, row.drifted])).toEqual(
+      selections.map((text) => [`on ${text}`, text, false]),
+    );
   });
 });

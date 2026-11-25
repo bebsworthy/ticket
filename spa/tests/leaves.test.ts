@@ -3,7 +3,7 @@
 // case per leaf kind over a real remark parse (the same pipeline
 // render.ts runs), every span checked against the source
 // (`doc.slice(srcStart, srcEnd)`), plus the image warning and the
-// position-less / fallback branches over hand-built trees.
+// position-less branches over hand-built trees.
 
 import { describe, expect, it } from "vitest";
 import { unified } from "unified";
@@ -67,6 +67,36 @@ describe("extractLeaves over a remark parse", () => {
     expect(code!.rendered).toBe("fn main() {}\nlet x = 1;");
   });
 
+  it("code in a list, in a quote or indented: the block's lines", () => {
+    const doc = "- item\n\n  ```\n  a\n  b\n  ```\n\n> ~~~\n> a\n> b\n> ~~~\n\n    a\n    b\n\n```\na\n";
+    const { leaves } = leavesOf(doc);
+    const code = leaves.filter((leaf) => leaf.kind === "code");
+    expect(code.map((leaf) => [leaf.rendered, leaf.lines === true])).toEqual([
+      ["a\nb", true],
+      ["a\nb", true],
+      ["a\nb", true],
+      ["a", false],
+    ]);
+    expect(code.map((leaf) => doc.slice(leaf.srcStart, leaf.srcEnd))).toEqual([
+      "  a\n  b\n  ```",
+      "> a\n> b\n> ~~~",
+      "    a\n    b",
+      "a",
+    ]);
+  });
+
+  it("inlineCode: its padding is not in the span", () => {
+    const doc = "`` `b` `` and ` c` and ` ` and `  d  `";
+    const { leaves } = leavesOf(doc);
+    const code = leaves.filter((leaf) => leaf.kind === "inlineCode");
+    expect(spans(doc, code)).toEqual([
+      ["inlineCode", "`b`", "`b`"],
+      ["inlineCode", " c", " c"],
+      ["inlineCode", " ", " "],
+      ["inlineCode", " d ", " d "],
+    ]);
+  });
+
   it("html: block and inline html are raw-span leaves", () => {
     const doc = "<div>block</div>\n\ntext <b>bold</b> after\n";
     const { leaves } = leavesOf(doc);
@@ -99,36 +129,36 @@ describe("extractLeaves over a remark parse", () => {
 describe("extractLeaves over hand-built trees (the defensive branches)", () => {
   const at = (start: number, end: number) => ({ start: { offset: start }, end: { offset: end } });
 
-  it("text/html without offsets are skipped; an image without alt still counts as unanchorable", () => {
+  it("html without offsets is skipped; an image without alt still counts as unanchorable", () => {
     const tree: MdnsNode = {
       type: "root",
       children: [
-        { type: "paragraph", children: [{ type: "text", value: "x" }, { type: "html", value: "<i>", position: null }] },
+        { type: "paragraph", children: [{ type: "html", value: "<i>", position: null }] },
         { type: "image", alt: null },
       ],
     };
     expect(extractLeaves("x", tree)).toEqual({ leaves: [], unanchorable: 1 });
   });
 
-  it("code whose value does not follow the first newline falls back to the first occurrence", () => {
-    // An indented block: the node span starts AT the indent, so the
-    // first-newline rule misses and the in-span search finds the value.
-    const doc = "    indented\n";
-    const tree: MdnsNode = { type: "root", children: [{ type: "code", value: "indented", position: at(0, 12) }] };
-    const { leaves } = extractLeaves(doc, tree);
-    expect(spans(doc, leaves)).toEqual([["code", "indented", "indented"]]);
-  });
-
-  it("code with no position, or a value outside its span, yields no leaf", () => {
-    const doc = "```\nabc\n```";
+  it("text without offsets is where the source next has it, or nothing of the source", () => {
     const tree: MdnsNode = {
       type: "root",
       children: [
-        { type: "code", value: "abc" },
-        { type: "code", value: "zzz", position: at(0, doc.length) },
+        { type: "text", value: "x", position: at(0, 1) },
+        { type: "text", value: "x" },
+        { type: "text", value: "y" },
       ],
     };
-    expect(extractLeaves(doc, tree).leaves).toEqual([]);
+    expect(extractLeaves("x x", tree).leaves.map((leaf) => [leaf.srcStart, leaf.srcEnd])).toEqual([
+      [0, 1],
+      [2, 3],
+      [3, 3],
+    ]);
+  });
+
+  it("code with no position yields no leaf", () => {
+    const tree: MdnsNode = { type: "root", children: [{ type: "code", value: "abc" }] };
+    expect(extractLeaves("```\nabc\n```", tree).leaves).toEqual([]);
   });
 
   it("inlineCode without matching backtick runs keeps the whole span", () => {

@@ -3,9 +3,9 @@ id: TCK-js4j
 
 title: 'Comments on wrapped list or quote lines anchor to the wrong text (ticket documents)'
 
-status: backlog
-closed:
-status_changed: 2026-11-25T08:32:30Z
+status: done
+closed: 2026-11-25T09:14:40Z
+status_changed: 2026-11-25T09:14:40Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 2534058
+rank:
 ---
 
 # Description
