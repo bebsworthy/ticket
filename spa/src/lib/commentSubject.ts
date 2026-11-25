@@ -57,9 +57,9 @@ export function documentComments(code: string, path: string): CommentSubject {
   };
 }
 
-/** Did the server refuse a comment because its text is not the one the span
- * was selected in? */
-export function textChanged(error: unknown): boolean {
+/** Did the server refuse a write because the document is not the one it was
+ * made from? */
+export function textChanged(error: unknown): error is ApiError & { details: { hash: string } } {
   return (
     error instanceof ApiError && (error.details as { reason?: unknown } | null)?.reason === "document_changed"
   );

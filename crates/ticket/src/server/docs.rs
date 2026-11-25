@@ -1,10 +1,11 @@
 //! The project documents over HTTP (TCK-k59a, SPEC §7 "Documents"): three
-//! reads over [`crate::docs`], which owns the rule of what may be read, and
-//! the comments on the documents (TCK-qg4r, [`crate::doc_comments`]).
+//! reads and a write (TCK-pk5y) over [`crate::docs`], which owns the rule of
+//! what may be read and written, and the comments on the documents
+//! (TCK-qg4r, [`crate::doc_comments`]).
 //!
 //! A project's mutex is held only to copy what says where things are, and to
-//! write a comment, which reads no document: git and the file reads run
-//! without it, so a slow disk never blocks the board.
+//! write a comment, which reads no document: git, and the reads and writes
+//! of files run without it, so a slow disk never blocks the board.
 
 use std::path::PathBuf;
 
@@ -67,9 +68,10 @@ pub(super) async fn list(ProjectPath(project): ProjectPath, request: Request) ->
 }
 
 /// `GET /api/projects/{code}/docs/file?path=` — `{path, title, kind, mime,
-/// size, stamp, hash, content?, comments?, comments_error?}`; `content` (the
-/// canonical text, what positions are in) only for UTF-8 markdown up to
-/// 1 MiB, `comments` for all markdown, located in what is answered.
+/// size, stamp, hash, content?, edit_refused?, comments?, comments_error?}`;
+/// `content` (the canonical text, what positions are in) only for UTF-8
+/// markdown up to 1 MiB, `edit_refused` (why [`save`] would refuse) with it,
+/// `comments` for all markdown, located in what is answered.
 pub(super) async fn file(ProjectPath(project): ProjectPath, request: Request) -> Response {
     let path = parse_query(request.uri()).and_then(|query| {
         query.known(&["path"])?;
@@ -80,22 +82,61 @@ pub(super) async fn file(ProjectPath(project): ProjectPath, request: Request) ->
         Err(err) => return error_response(err),
     };
     let described = without_lock(project, move |root, task_dir, places| {
-        let file = docs::read(&root, &task_dir, &path)?;
-        let comments = docs::is_markdown(&file.path).then(|| {
-            let located = places.and_then(|places| places.on_file(&file))?;
-            Ok(located.iter().map(Located::json).collect::<Value>())
-        });
-        let mut data = describe(file);
-        if let Some(comments) = comments {
-            put_comments(&mut data, comments, json!([]));
-        }
-        Ok(data)
+        Ok(with_comments(docs::read(&root, &task_dir, &path)?, places))
     })
     .await;
     match described {
         Ok(data) => output_response(&Output::new("", data)),
         Err(err) => error_response(err),
     }
+}
+
+/// `PUT /api/projects/{code}/docs/file` — `{path, hash, content}`, where
+/// `hash` is that of the file `content` was made from. Answers [`file`]'s
+/// data, of what is there now.
+pub(super) async fn save(ProjectPath(project): ProjectPath, request: Request) -> Response {
+    let body = match read_body(request).await {
+        Ok(bytes) => strict_json::<Save>(&bytes, "the document body"),
+        Err(err) => Err(err),
+    };
+    let Save {
+        path,
+        hash,
+        content,
+    } = match body {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let saved = without_lock(project, move |root, task_dir, places| {
+        let file = docs::write(&root, &task_dir, &path, &hash, &content)?;
+        Ok(with_comments(file, places))
+    })
+    .await;
+    match saved {
+        Ok(data) => output_response(&Output::new("", data)),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Save {
+    path: String,
+    hash: String,
+    content: String,
+}
+
+/// [`describe`], with the comments on it.
+fn with_comments(file: DocFile, places: Result<Places, TicketError>) -> Value {
+    let comments = docs::is_markdown(&file.path).then(|| {
+        let located = places.and_then(|places| places.on_file(&file))?;
+        Ok(located.iter().map(Located::json).collect::<Value>())
+    });
+    let mut data = describe(file);
+    if let Some(comments) = comments {
+        put_comments(&mut data, comments, json!([]));
+    }
+    data
 }
 
 /// `comments`, or `none` and why they cannot be read.
@@ -164,6 +205,9 @@ fn describe(file: DocFile) -> Value {
     if markdown && file.bytes.len() <= DOC_TEXT_MAX_BYTES {
         if let Ok(content) = String::from_utf8(file.bytes) {
             data.insert("content".into(), json!(canonicalize_document(&content)));
+            if let Some(why) = file.edit_refused {
+                data.insert("edit_refused".into(), json!(why));
+            }
         }
     }
     Value::Object(data)

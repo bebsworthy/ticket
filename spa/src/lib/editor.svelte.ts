@@ -27,29 +27,39 @@ import type { ContentSetData, ContentTarget, Ticket } from "../api/types.ts";
 // --- the draft crash guard -----------------------------------------------------------
 
 /** localStorage key per ticket+tab (crash guard; cleared on save/revert). */
-export function draftKey(id: string, tab: ContentTarget): string {
+export function draftKey(id: string, tab: string): string {
   return `ticket.spa.draft.${id}.${tab}`;
 }
 
-export function loadDraft(id: string, tab: ContentTarget): string | null {
+/** Where the revision a draft was made from is, if its pane remembers it. */
+const draftBaseKey = (id: string, tab: string): string => `${draftKey(id, tab)}#base`;
+
+function stored(key: string): string | null {
   try {
-    return localStorage.getItem(draftKey(id, tab));
+    return localStorage.getItem(key);
   } catch {
     return null; // storage unavailable (private mode) — the editor still works
   }
 }
 
-export function persistDraft(id: string, tab: ContentTarget, text: string): void {
+export function loadDraft(id: string, tab: string): string | null {
+  return stored(draftKey(id, tab));
+}
+
+/** `base`: the revision the draft was made from. */
+export function persistDraft(id: string, tab: string, text: string, base: string | null = null): void {
   try {
     localStorage.setItem(draftKey(id, tab), text);
+    if (base !== null) localStorage.setItem(draftBaseKey(id, tab), base);
   } catch {
     // never lose keystrokes over storage
   }
 }
 
-export function clearDraft(id: string, tab: ContentTarget): void {
+export function clearDraft(id: string, tab: string): void {
   try {
     localStorage.removeItem(draftKey(id, tab));
+    localStorage.removeItem(draftBaseKey(id, tab));
   } catch {
     // ignore
   }
@@ -97,7 +107,7 @@ export function canonicalLineCount(doc: string): number {
  * non-canonical — CRLF, BOM, missing trailing LF); `base` is the last
  * known SERVER canonical content; `stale` is the external-change banner.
  */
-export class EditorPane {
+export class EditorPane<Tab extends string = ContentTarget> {
   draft = $state("");
   base = $state("");
   stale = $state(false);
@@ -110,16 +120,23 @@ export class EditorPane {
    * stale-write refusal's `current_revision`) — the overwrite target. */
   serverRevision = $state<string | null>(null);
 
-  private loaded = false;
+  /** The server's content has landed once. */
+  loaded = $state(false);
+  /** The revision `base` is of. */
+  private baseRevision: string | null = null;
 
+  /** `keepsBase` (a project document, TCK-pk5y): a stored draft knows which
+   * revision it was made from, so one that outlived a change is stale when
+   * it is restored. */
   constructor(
     readonly id: string,
-    readonly tab: ContentTarget,
+    readonly tab: Tab,
+    private readonly keepsBase = false,
   ) {
     // Crash guard first: a stored draft survives into the session (the
     // server content becomes its baseline when it lands).
-    const stored = loadDraft(id, tab);
-    if (stored !== null) this.draft = stored;
+    const draft = loadDraft(id, tab);
+    if (draft !== null) this.draft = draft;
   }
 
   /** The canonical form of the draft — what the preview renders. */
@@ -140,7 +157,11 @@ export class EditorPane {
   /** Keystrokes: update the draft + the crash guard. */
   setDraft(text: string): void {
     this.draft = text;
-    if (canonicalizeDocument(text) !== this.base) persistDraft(this.id, this.tab, text);
+    this.guard();
+  }
+
+  private guard(): void {
+    if (this.dirty) persistDraft(this.id, this.tab, this.draft, this.keepsBase ? this.loadedRevision : null);
     else clearDraft(this.id, this.tab);
   }
 
@@ -154,17 +175,22 @@ export class EditorPane {
     if (revision !== null) this.serverRevision = revision;
     if (!this.loaded) {
       this.base = content;
+      this.baseRevision = revision;
       if (this.draft === "") this.draft = content;
       this.loadedRevision = revision;
       this.loaded = true;
+      if (this.keepsBase && this.dirty) {
+        this.loadedRevision = stored(draftBaseKey(this.id, this.tab));
+        this.stale = this.loadedRevision !== revision;
+      }
       return;
     }
-    if (this.dirty) {
-      this.base = content; // the draft is untouched; the banner stays
-      return;
-    }
-    this.draft = content; // clean: silent refetch adopt
+    const wasDirty = this.dirty;
     this.base = content;
+    this.baseRevision = revision ?? this.baseRevision;
+    if (wasDirty && this.dirty) return; // the draft is untouched; the banner stays
+    if (wasDirty) clearDraft(this.id, this.tab); // the server came to hold it
+    else this.draft = content; // clean: silent refetch adopt
     this.loadedRevision = revision ?? this.loadedRevision;
     this.stale = false; // converged with the server — nothing to warn about
   }
@@ -190,6 +216,7 @@ export class EditorPane {
   rebase(from: string | null | undefined, to: string): void {
     if (from && this.loadedRevision === from) this.loadedRevision = to;
     if (from && this.serverRevision === from) this.serverRevision = to;
+    if (from && this.baseRevision === from) this.baseRevision = to;
   }
 
   /** SSE task/comment/question for the open ticket: banner only while dirty. */
@@ -197,22 +224,25 @@ export class EditorPane {
     if (this.dirty) this.stale = true;
   }
 
-  /** A successful PUT: the server now holds the draft's canonical bytes. */
-  markSaved(revision: string | null = null): void {
-    this.base = this.canonical;
+  /** A successful PUT: the server now holds `content`, by default the
+   * draft's canonical bytes. What was typed since it was sent stays unsaved. */
+  markSaved(revision: string | null = null, content: string = this.canonical): void {
+    this.base = content;
     this.stale = false;
     if (revision !== null) {
       this.loadedRevision = revision;
       this.serverRevision = revision;
+      this.baseRevision = revision;
     }
-    clearDraft(this.id, this.tab);
+    this.guard();
   }
 
   /** Revert / reload sources: discard the draft onto the last server bytes. */
   revert(): void {
     this.draft = this.base;
     this.stale = false;
-    this.loadedRevision = this.serverRevision ?? this.loadedRevision;
+    // Not a newer revision whose content is still on its way.
+    this.loadedRevision = this.baseRevision ?? this.serverRevision ?? this.loadedRevision;
     clearDraft(this.id, this.tab);
   }
 }

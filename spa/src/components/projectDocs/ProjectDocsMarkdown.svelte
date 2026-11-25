@@ -3,8 +3,9 @@
   // documents are read and commented in, with the project's links, and its
   // ticket ids as chips (without a menu: there is no ticket here to link
   // from). `plain`: its source. Without `content` (it is gone, or cannot be
-  // shown) its comments are a list.
-  import { docRawUrl, type DocComment } from "../../api/projectDocs.ts";
+  // shown) its comments are a list. `actions`: what else there is to do with it.
+  import type { Snippet } from "svelte";
+  import { type DocComment } from "../../api/projectDocs.ts";
   import {
     filterFlags,
     firstThread,
@@ -13,8 +14,8 @@
     type CommentFilter,
   } from "../../lib/commentDoc.ts";
   import { documentComments } from "../../lib/commentSubject.ts";
-  import { nameOf, resolveDocImage, resolveDocLink, type DocIndex } from "../../lib/docLinks.ts";
-  import type { PageHooks } from "../../lib/markdown/render.ts";
+  import { nameOf, type DocIndex } from "../../lib/docLinks.ts";
+  import { docPage } from "../../lib/docPage.ts";
   import CommentableDoc from "../CommentableDoc.svelte";
   import CommentFilterSelect from "../CommentFilterSelect.svelte";
   import CommentRows from "../CommentRows.svelte";
@@ -29,6 +30,7 @@
     readonly = false,
     plain = false,
     index,
+    actions,
     onrendered,
     onDraft,
     onToast,
@@ -44,6 +46,7 @@
     plain?: boolean;
     /** Steady: a new one renders the document again. */
     index: DocIndex;
+    actions?: Snippet;
     onrendered: (root: HTMLElement) => void;
     onDraft: (unsaved: boolean) => void;
     onToast: (text: string) => void;
@@ -51,13 +54,7 @@
 
   const subject = $derived(documentComments(code, path));
   const refs = $derived({ code });
-  const page: PageHooks = $derived({
-    resolveLink: (href) => resolveDocLink(path, href, index),
-    resolveImage: (src) => {
-      const file = resolveDocImage(path, src);
-      return file === null ? null : docRawUrl(code, file);
-    },
-  });
+  const page = $derived(docPage(code, path, index));
 
   let filter: CommentFilter = $state("open");
   const flags = $derived(filterFlags(filter));
@@ -71,15 +68,22 @@
   const open = $derived(openCommentCount(visible));
   const first = $derived(firstThread(visible));
 
+  const hasComments = $derived(comments.length > 0 || removed.length > 0);
+
   let doc: CommentableDoc | undefined = $state();
 </script>
 
-{#if comments.length > 0 || removed.length > 0}
-  <div class="comments" data-testid="docs-comments">
-    {#if content !== undefined && open > 0}
-      <ThreadsChip count={open} what="document" onopen={() => first && doc?.openThreadFor(first)} />
+{#if actions || hasComments}
+  <div class="bar">
+    {@render actions?.()}
+    {#if hasComments}
+      <div class="comments" data-testid="docs-comments">
+        {#if content !== undefined && open > 0}
+          <ThreadsChip count={open} what="document" onopen={() => first && doc?.openThreadFor(first)} />
+        {/if}
+        <CommentFilterSelect bind:value={filter} />
+      </div>
     {/if}
-    <CommentFilterSelect bind:value={filter} />
   </div>
 {/if}
 {#if content === undefined && visible.length > 0}
@@ -119,6 +123,11 @@
 </article>
 
 <style>
+  .bar {
+    max-width: 46rem;
+    padding: 12px 32px 0;
+  }
+  .bar,
   .comments {
     align-items: center;
     color: var(--tk-text-muted);
@@ -126,8 +135,9 @@
     flex-wrap: wrap;
     font-size: var(--tk-font-size-sm);
     gap: var(--tk-space-2) var(--tk-space-3);
-    max-width: 46rem;
-    padding: 12px 32px 0;
+  }
+  .comments {
+    flex: 1;
   }
   .rows {
     max-width: 46rem;
@@ -174,7 +184,7 @@
     padding: 4px 10px;
   }
   @media (max-width: 48rem) {
-    .comments,
+    .bar,
     .rows {
       padding-left: 16px;
       padding-right: 16px;

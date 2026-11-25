@@ -99,6 +99,26 @@ describe("EditorPane revisions", () => {
     expect(pane.draft).toBe("theirs\n");
     expect(pane.loadedRevision).toBe("r7");
   });
+
+  it("a revert after a refused save is based on the text it shows, not on one still to come", () => {
+    const pane = new EditorPane("TCK-rev4", "desc");
+    pane.onServerContent("one\n", "r1");
+    pane.setDraft("mine\n");
+    pane.onStaleSave("r9");
+    pane.revert();
+    expect([pane.draft, pane.saveRevision]).toEqual(["one\n", "r1"]);
+    pane.onServerContent("nine\n", "r9");
+    expect([pane.draft, pane.saveRevision]).toEqual(["nine\n", "r9"]);
+  });
+
+  it("a draft the server came to hold is no draft any more", () => {
+    const pane = new EditorPane("TCK-rev5", "desc");
+    pane.onServerContent("one\n", "r1");
+    pane.setDraft("same\n");
+    pane.onExternalEvent();
+    pane.onServerContent("same\n", "r2");
+    expect([pane.dirty, pane.stale, pane.saveRevision]).toEqual([false, false, "r2"]);
+  });
 });
 
 describe("isStaleWrite", () => {

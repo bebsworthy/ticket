@@ -1,5 +1,5 @@
 // The project's documents (TCK-k59a): its markdown as git sees it, and any
-// file a document links to. Read-only; the files on disk are the authority.
+// file a document links to. The files on disk are the authority.
 
 import { projectApiPath, request, withQuery } from "./envelope.ts";
 import type { AssetKind, CommentRow } from "./types.ts";
@@ -45,6 +45,8 @@ export interface DocFile {
   hash: string;
   /** Only of UTF-8 markdown up to 1 MiB: the canonical text. */
   content?: string;
+  /** With `content`: why a save would be refused (TCK-pk5y). */
+  edit_refused?: string;
   /** Only of markdown: where they are in what this answers. */
   comments?: DocComment[];
   comments_error?: string;
@@ -56,6 +58,12 @@ export function docsList(code: string): Promise<DocList> {
 
 export function docFile(code: string, path: string): Promise<DocFile> {
   return request("GET", withQuery("/api/docs/file", { path }), undefined, code);
+}
+
+/** Replace the text of `path`. `hash` is that of the file `content` was made
+ * from; gives what is there now. */
+export function docSave(code: string, body: { path: string; hash: string; content: string }): Promise<DocFile> {
+  return request("PUT", "/api/docs/file", body, code);
 }
 
 /** The comments on `path`, whether or not it can be read. */

@@ -218,18 +218,11 @@ impl Document {
         if self.hash == selected {
             return Ok(());
         }
-        Err(TicketError::new(
-            ErrorKind::Conflict,
-            format!(
-                "{} changed since the text was selected — select it again",
-                self.path
-            ),
-        )
-        .with_details(json!({
-            "reason": "document_changed",
-            "path": self.path,
-            "hash": self.hash,
-        })))
+        Err(docs::changed(
+            &self.path,
+            &self.hash,
+            "the text was selected — select it again",
+        ))
     }
 }
 

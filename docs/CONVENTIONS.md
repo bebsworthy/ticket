@@ -195,6 +195,10 @@ discover a new gotcha, add it here under its area.
   path in it is data anyone can edit: open it through `docs::read` only.
   Placing comments runs git: never under a project's mutex (copy
   `doc_comments::Places`, then read).
+- A project document is the human's file (TCK-pk5y): write it with
+  `docs::write` only, never with the canonical text (it has lost the file's
+  line endings, BOM and end; `doc_text::replace` puts them back) and never
+  over a hash the caller did not load.
 - A conflict record is one counted conflict: a pass reports a file once
   (`sync::conflict_count`). Take a conflict path apart with
   `sync::resolve::conflict_place`; an asset's file is one directory deeper.

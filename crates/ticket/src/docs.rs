@@ -1,8 +1,8 @@
-//! The project documents (TCK-k59a, SPEC §7 "Documents"): which files of
-//! the project may be read, and the list of its markdown.
+//! The project documents (TCK-k59a, TCK-pk5y, SPEC §7 "Documents"): which
+//! files of the project may be read, the list of its markdown, and the one
+//! function that writes one.
 //!
-//! The files on disk are the authority. Nothing of them is stored, and no
-//! function here writes.
+//! The files on disk are the authority. Nothing of them is stored.
 //!
 //! - [`list`] names the markdown git sees in the project: tracked files and
 //!   untracked ones that are not ignored. `[docs] exclude` of
@@ -10,9 +10,11 @@
 //!   access control.
 //! - [`read`] is the **one** answer to "may this path be read, and what is
 //!   in it" (the path rule below). Every read goes through it.
+//! - [`write`] replaces the text of a document, if it still is the one the
+//!   caller has. No git command that changes anything is run.
 //!
-//! Neither needs the store: both take a root and a task dir, and no caller
-//! may hold a project's mutex across them.
+//! None needs the store: they take a root and a task dir, and no caller may
+//! hold a project's mutex across them.
 //!
 //! ## The path rule
 //!
@@ -35,9 +37,10 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, Metadata};
-use std::io::Read;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
@@ -45,7 +48,9 @@ use serde_json::json;
 
 use crate::assets::human_size;
 use crate::consts::{ASSET_MAX_BYTES, TICKET_DIR_NAME};
+use crate::doc_text;
 use crate::error::{ErrorKind, TicketError};
+use crate::hashes::file_hash;
 use crate::mirror::git::run_plain_bytes;
 use crate::project::config::read_config;
 use crate::store::FileId;
@@ -54,7 +59,8 @@ use crate::store::FileId;
 pub const DOC_MAX_BYTES: usize = ASSET_MAX_BYTES;
 
 /// The largest markdown the web UI renders, and so the largest that takes
-/// comments; a larger one is a file to download or look at as source.
+/// comments or an edit; a larger one is a file to download or look at as
+/// source.
 pub const DOC_TEXT_MAX_BYTES: usize = 1024 * 1024;
 
 /// How much of a document [`title_of`] looks at.
@@ -96,6 +102,9 @@ pub struct DocFile {
     pub path: String,
     pub stamp: String,
     pub bytes: Vec<u8>,
+    /// Why [`write`] refuses it, as far as it shows without trying;
+    /// completes "cannot be edited here: …".
+    pub edit_refused: Option<&'static str>,
 }
 
 impl DocFile {
@@ -167,58 +176,122 @@ pub fn list(root: &Path, task_dir: &Path) -> Result<Documents, TicketError> {
     Ok(Documents::Listed(entries))
 }
 
+/// The refusal of a write made from a text that is no longer the file's.
+/// `what` completes "`path` changed since …".
+pub fn changed(path: &str, hash: &str, what: &str) -> TicketError {
+    TicketError::new(ErrorKind::Conflict, format!("{path} changed since {what}")).with_details(
+        json!({
+            "reason": "document_changed",
+            "path": path,
+            "hash": hash,
+        }),
+    )
+}
+
 /// Read the file at `path`, if the path rule (module docs) lets it be read.
 ///
 /// What is read is what was checked: the file is opened once, its size and
 /// stamp come from that handle, and after the open the path must still lead
 /// to that same file.
 pub fn read(root: &Path, task_dir: &Path, path: &str) -> Result<DocFile, TicketError> {
-    // 1 and 2, then git on the asked path (4), then the disk (3).
-    if !plain_relative(path) || reserved(root, task_dir, Path::new(path)) {
-        return Err(not_readable());
-    }
-    let lists = |spelling: &OsStr, name: &[u8]| {
-        listed_exactly(root, &[spelling]).is_ok_and(|found| found.contains(name))
+    Ok(open(root, task_dir, path)?.describe(path))
+}
+
+/// Put the canonical text `content` into the document at `path`, whose bytes
+/// have the hash `base` ([`file_hash`]).
+///
+/// - What may be read ([`read`]) and is markdown may be written: a regular
+///   file, not read-only, without a second hard link, UTF-8, and at most
+///   [`DOC_TEXT_MAX_BYTES`] before and after. A symlink is written through:
+///   its target passed the same rule.
+/// - The rest of the file's bytes stay ([`doc_text::replace`]); the same
+///   text writes nothing.
+/// - The file is replaced atomically, with its mode, by one that is complete
+///   on disk. Other attributes are not kept (owner, xattrs, ACLs).
+/// - Two writes from one `base` never both succeed: the file is looked at
+///   once more right before it is replaced, one write at a time. A program
+///   other than this one can still come in between.
+pub fn write(
+    root: &Path,
+    task_dir: &Path,
+    path: &str,
+    base: &str,
+    content: &str,
+) -> Result<DocFile, TicketError> {
+    let refused = |why: &str| {
+        TicketError::new(
+            ErrorKind::Invalid,
+            format!("{path} cannot be edited here: {why}"),
+        )
     };
-    if !lists(OsStr::new(path), path.as_bytes()) {
-        return Err(not_readable());
+    let failed = |what: &str, err: std::io::Error| {
+        TicketError::new(ErrorKind::Io, format!("cannot {what} {path}: {err}"))
+    };
+    let unchanged = |found: &Opened| match file_hash(&found.bytes) {
+        hash if hash == base => Ok(()),
+        hash => Err(changed(path, &hash, "it was opened — load it again")),
+    };
+
+    let found = open(root, task_dir, path)?;
+    if let Some(why) = found.edit_refused(path) {
+        return Err(refused(why));
     }
-    let place = locate(root, task_dir, path).ok_or_else(not_readable)?;
-    if let Some(also) = &place.also {
-        if !lists(&also.spelling, &also.name) {
+    unchanged(&found)?;
+    let old = std::str::from_utf8(&found.bytes).map_err(|_| refused(NOT_UTF8))?;
+    let new = doc_text::replace(old, content);
+    if new.len() > DOC_TEXT_MAX_BYTES {
+        return Err(refused("it would be over 1 MiB"));
+    }
+    if new == old {
+        return Ok(found.describe(path));
+    }
+    let file = &found.place.file;
+    // More than the mode can forbid it, and a rename would not ask.
+    OpenOptions::new()
+        .append(true)
+        .open(file)
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::PermissionDenied => refused(READ_ONLY),
+            _ => failed("write", err),
+        })?;
+
+    let folder = file.parent().unwrap_or(root);
+    // Neither a document nor, for longer than this takes, a file git lists.
+    let mut temp = tempfile::Builder::new()
+        .prefix(".ticket-doc-")
+        .suffix(".tmp")
+        .tempfile_in(folder)
+        .map_err(|err| failed("create a temp file for", err))?;
+    temp.write_all(new.as_bytes())
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|err| failed("write", err))?;
+    let (place, meta) = {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _one = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let place = locate(root, task_dir, path).ok_or_else(not_readable)?;
+        let now = take(root, task_dir, path, place)?;
+        if now.place.file != *file {
             return Err(not_readable());
         }
-    }
-    let unreadable = |err: std::io::Error| match err.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => not_readable(),
-        _ => TicketError::new(ErrorKind::Io, format!("cannot read {path}: {err}")),
+        unchanged(&now)?;
+        if let Some(why) = now.edit_refused(path) {
+            return Err(refused(why));
+        }
+        temp.as_file()
+            .set_permissions(now.meta.permissions())
+            .map_err(|err| failed("keep the mode of", err))?;
+        let saved = temp
+            .persist(file)
+            .map_err(|err| failed("replace", err.error))?;
+        let meta = saved.metadata().map_err(|err| failed("read", err))?;
+        (now.place, meta)
     };
-    let file = File::open(&place.file).map_err(unreadable)?;
-    let meta = file.metadata().map_err(unreadable)?;
-    // Swapped between the check and the open: not the file that was checked.
-    let now = locate(root, task_dir, path);
-    let same = now.is_some_and(|now| {
-        now.file == place.file && FileId::of(&now.file) == FileId::from_metadata(&meta)
-    });
-    if !meta.is_file() || !same {
-        return Err(not_readable());
-    }
-    if meta.len() > DOC_MAX_BYTES as u64 {
-        return Err(too_large(path));
-    }
-    let mut bytes = Vec::new();
-    (&file)
-        .take(DOC_MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() > DOC_MAX_BYTES {
-        return Err(too_large(path));
-    }
-    Ok(DocFile {
-        path: path.to_string(),
-        stamp: stamp(&meta),
-        bytes,
-    })
+    // Best effort: not every file system syncs a folder.
+    let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    let bytes = new.into_bytes();
+    Ok(Opened { place, meta, bytes }.describe(path))
 }
 
 /// The first `# ` heading in the first 8 KiB, outside front matter and code
@@ -370,6 +443,122 @@ fn before_symlink(root: &Path, rel: &Path) -> Option<Option<PathBuf>> {
         at = next;
     }
     Some(None)
+}
+
+/// A file the path rule let through, and what is in it.
+struct Opened {
+    place: Place,
+    /// Of the handle `bytes` were read from.
+    meta: Metadata,
+    bytes: Vec<u8>,
+}
+
+const READ_ONLY: &str = "it is read-only";
+const NOT_UTF8: &str = "it is not UTF-8 text";
+
+impl Opened {
+    fn describe(self, path: &str) -> DocFile {
+        DocFile {
+            path: path.to_string(),
+            stamp: stamp(&self.meta),
+            edit_refused: self.edit_refused(path),
+            bytes: self.bytes,
+        }
+    }
+
+    /// Why [`write`] refuses the file at `path`.
+    fn edit_refused(&self, path: &str) -> Option<&'static str> {
+        let real = self.place.file.to_string_lossy();
+        if !is_markdown(path) {
+            Some("it is not a markdown document")
+        } else if !is_markdown(&real) {
+            Some("it is a link to a file that is not markdown")
+        } else if hard_links(&self.meta) > 1 {
+            Some("it has a second name (a hard link), which a save would leave behind")
+        } else if self.meta.permissions().readonly() {
+            Some(READ_ONLY)
+        } else if self.bytes.len() > DOC_TEXT_MAX_BYTES {
+            Some("it is over 1 MiB")
+        } else if std::str::from_utf8(&self.bytes).is_err() {
+            Some(NOT_UTF8)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+fn hard_links(meta: &Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink()
+}
+
+#[cfg(not(unix))]
+fn hard_links(_: &Metadata) -> u64 {
+    1
+}
+
+/// Open the file at `path`, by the path rule.
+fn open(root: &Path, task_dir: &Path, path: &str) -> Result<Opened, TicketError> {
+    // 1 and 2, then git on the asked path (4), then the disk (3).
+    if !plain_relative(path) || reserved(root, task_dir, Path::new(path)) {
+        return Err(not_readable());
+    }
+    let lists = |spelling: &OsStr, name: &[u8]| {
+        listed_exactly(root, &[spelling]).is_ok_and(|found| found.contains(name))
+    };
+    if !lists(OsStr::new(path), path.as_bytes()) {
+        return Err(not_readable());
+    }
+    let place = locate(root, task_dir, path).ok_or_else(not_readable)?;
+    if let Some(also) = &place.also {
+        if !lists(&also.spelling, &also.name) {
+            return Err(not_readable());
+        }
+    }
+    take(root, task_dir, path, place)
+}
+
+/// How often [`take`] looks at a file that is replaced under it.
+const SWAPPED_TRIES: u32 = 10;
+
+/// Read what is at `place`, where `path` leads.
+fn take(root: &Path, task_dir: &Path, path: &str, place: Place) -> Result<Opened, TicketError> {
+    let unreadable = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => not_readable(),
+        _ => TicketError::new(ErrorKind::Io, format!("cannot read {path}: {err}")),
+    };
+    // The file that was checked, not one swapped in between the check and the
+    // open. Where a save put a new file in place of the old one, the path
+    // still leads to the same place: look again.
+    let mut tries = 0;
+    let (file, meta) = loop {
+        let file = File::open(&place.file).map_err(unreadable)?;
+        let meta = file.metadata().map_err(unreadable)?;
+        let now = locate(root, task_dir, path).filter(|now| now.file == place.file);
+        let Some(now) = now.filter(|_| meta.is_file()) else {
+            return Err(not_readable());
+        };
+        if FileId::of(&now.file) == FileId::from_metadata(&meta) {
+            break (file, meta);
+        }
+        tries += 1;
+        if tries == SWAPPED_TRIES {
+            return Err(not_readable());
+        }
+    };
+    if meta.len() > DOC_MAX_BYTES as u64 {
+        return Err(too_large(path));
+    }
+    let mut bytes = Vec::new();
+    (&file)
+        .take(DOC_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() > DOC_MAX_BYTES {
+        return Err(too_large(path));
+    }
+    Ok(Opened { place, meta, bytes })
 }
 
 fn too_large(path: &str) -> TicketError {

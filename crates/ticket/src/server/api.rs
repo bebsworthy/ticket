@@ -207,7 +207,7 @@ fn project_router() -> axum::Router<AppState> {
         .route("/tasks/{id}/similar", axum::routing::get(task_similar))
         .route("/refs", axum::routing::get(ticket_refs))
         .route("/docs", axum::routing::get(docs::list))
-        .route("/docs/file", axum::routing::get(docs::file))
+        .route("/docs/file", axum::routing::get(docs::file).put(docs::save))
         .route("/docs/raw", axum::routing::get(docs::raw))
         .route(
             "/docs/comments",

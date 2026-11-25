@@ -3,7 +3,7 @@
 // tests/shortcuts.test.ts drives every row against the real handlers
 // (Board.svelte, QuestionsInbox.svelte via lib/inboxKeys.ts,
 // QuestionPage.svelte, DecisionPanel.svelte via lib/decisionKeys.ts,
-// Detail.svelte, App.svelte's shell keys). A new row without a driver fails that test.
+// Detail.svelte, ProjectDocsFile.svelte, App.svelte's shell keys). A new row without a driver fails that test.
 //
 // `id` is stable test identity; `keys` and `description` are the sheet's
 // visible text, verbatim.
@@ -57,6 +57,9 @@ export const shortcuts: readonly Shortcut[] = [
   // TCK-0099: the detail page's edit key.
   { id: "detail-edit", scope: "global", keys: "e (detail)", description: "Edit the open description, spec or report" },
   { id: "detail-save", scope: "global", keys: "⌘S (detail)", description: "Save the open editor pane" },
+  // TCK-pk5y: the same two on a project document.
+  { id: "docs-edit", scope: "global", keys: "e (document)", description: "Edit the open document" },
+  { id: "docs-save", scope: "global", keys: "⌘S (document)", description: "Save the open document" },
   { id: "detail-escape", scope: "global", keys: "esc (detail)", description: "Back to where the ticket was opened" },
 ];
 

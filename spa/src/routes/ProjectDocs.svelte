@@ -1,6 +1,6 @@
 <script lang="ts">
   // The project's documents (TCK-k59a, SPEC §7 "Documents"): the markdown git
-  // sees, read-only. One page for `/:code/docs` and everything below it, so
+  // sees, to read and to edit. One page for `/:code/docs` and everything below it, so
   // the tree keeps its scroll, folds and filter. `path` is a folder of
   // documents, or a file: what the server has for it decides the rest.
   //
@@ -38,12 +38,15 @@
     };
   });
 
-  /** A comment is being written: its document stays on the page. */
+  /** A comment is being written, or the document edited: it stays on the
+   * page. */
   let drafting = $state(false);
+  let dirty = $state(false);
+  const unsaved = $derived(drafting || dirty);
   let held: DocList | null = null;
   const data = $derived.by(
     steady(() => {
-      if (!drafting || held === null) held = list.data ?? null;
+      if (!unsaved || held === null) held = list.data ?? null;
       return held;
     }),
   );
@@ -57,6 +60,8 @@
 
   let filter = $state("");
   const narrow = $derived(layout.phone || layout.underRem(60, true));
+  /** The document has less than 45rem: the tree has 17 of the page. */
+  const tight = $derived(layout.underRem(narrow ? 45 : 62));
   const find = (wanted: string): DocEntry | undefined => list.data?.files.find((file) => file.path === wanted);
   const listed = $derived(files.find((file) => file.path === path));
 
@@ -86,7 +91,11 @@
     router.setLeaveGuard((to) => {
       const route = to === null ? null : parseRoute(new URL(to, location.origin).pathname);
       const stays = route?.name === "docs" && route.code === code && route.path === path;
-      return drafting && !stays ? "This comment is not saved — leave and lose it?" : null;
+      if (stays) return null;
+      const questions: string[] = [];
+      if (drafting) questions.push("This comment is not saved — leave and lose it?");
+      if (dirty) questions.push("This document has unsaved edits — leave? (kept as a draft)");
+      return questions.length > 0 ? questions.join("\n") : null;
     });
     return () => router.setLeaveGuard(null);
   });
@@ -160,7 +169,7 @@
 <svelte:window
   onscroll={onScroll}
   onbeforeunload={(event) => {
-    if (drafting) event.preventDefault();
+    if (unsaved) event.preventDefault();
   }}
 />
 
@@ -188,7 +197,7 @@
     {#if !narrow}
       <aside class="side"><ProjectDocsTree code={project} files={inTree} {counts} {others} current={path} bind:filter /></aside>
     {/if}
-    {#if narrow && path === "" && !drafting}
+    {#if narrow && path === "" && !unsaved}
       <div class="page plain">
         <ProjectDocsTree code={project} files={inTree} {counts} {others} current={path} bind:filter big />
       </div>
@@ -224,7 +233,9 @@
               index={links}
               onrendered={onRendered}
               onDraft={(unsaved) => (drafting = unsaved)}
+              onDirty={(unsaved) => (dirty = unsaved)}
               onToast={toast}
+              {tight}
             />
           {/if}
         {/key}

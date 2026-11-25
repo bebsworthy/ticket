@@ -182,6 +182,42 @@ describe("the localStorage crash guard", () => {
     expect(pane.stale).toBe(false); // a local draft is not an external change
   });
 
+  it("a pane that keeps its base: a draft from before a change is stale when restored", () => {
+    const pane = new EditorPane("docs.TCK", "a.md", true);
+    pane.onServerContent("base\n", "r1");
+    pane.setDraft("mine\n");
+
+    const same = new EditorPane("docs.TCK", "a.md", true);
+    same.onServerContent("base\n", "r1");
+    expect([same.draft, same.stale, same.saveRevision]).toEqual(["mine\n", false, "r1"]);
+
+    const later = new EditorPane("docs.TCK", "a.md", true);
+    later.onServerContent("theirs\n", "r2");
+    expect([later.draft, later.stale, later.saveRevision]).toEqual(["mine\n", true, "r2"]);
+    later.setDraft("mine, again\n");
+    const again = new EditorPane("docs.TCK", "a.md", true);
+    again.onServerContent("theirs\n", "r2");
+    expect(again.stale).toBe(true); // it was not saved over
+    again.markSaved("r3");
+    expect(localStorage).toHaveLength(0);
+
+    localStorage.setItem(draftKey("docs.TCK", "a.md"), "of unknown age\n");
+    const unknown = new EditorPane("docs.TCK", "a.md", true);
+    unknown.onServerContent("theirs\n", "r3");
+    expect([unknown.stale, unknown.saveRevision]).toEqual([true, "r3"]);
+  });
+
+  it("what was typed after a save was sent stays unsaved", () => {
+    const pane = new EditorPane("docs.TCK", "a.md", true);
+    pane.onServerContent("base\n", "r1");
+    pane.setDraft("one\n");
+    const sent = pane.canonical;
+    pane.setDraft("one\ntwo\n");
+    pane.markSaved("r2", sent);
+    expect([pane.dirty, pane.stale, pane.saveRevision]).toEqual([true, false, "r2"]);
+    expect(loadDraft("docs.TCK", "a.md")).toBe("one\ntwo\n");
+  });
+
   it("storage failures never break editing", () => {
     const failing = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("quota exceeded");

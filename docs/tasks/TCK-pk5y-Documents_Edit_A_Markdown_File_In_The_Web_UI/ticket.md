@@ -3,9 +3,9 @@ id: TCK-pk5y
 
 title: 'Documents: edit a markdown file in the web UI'
 
-status: backlog
-closed:
-status_changed: 2026-11-24T21:40:02Z
+status: done
+closed: 2026-11-25T03:14:15Z
+status_changed: 2026-11-25T03:14:15Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-se8x, TCK-vrm8]
 
 parent: TCK-z6jt
 
-rank: 7471104
+rank:
 ---
 
 # Description

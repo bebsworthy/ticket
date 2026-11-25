@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-pk5y — Edit a document in the web UI.** Edit on a document's page opens
+  the ticket editor on the project's markdown file and saves it to the working
+  tree: source and preview, drafts, ⌘S. Nothing is committed. A file that
+  changed meanwhile is never overwritten unasked, and its line endings, BOM,
+  final newline and mode stay. Comments move with their text. **Whoever can
+  reach `ticket serve` (see `allowed_hosts`) can now change every markdown file
+  git sees in a registered project, `AGENTS.md` and `CLAUDE.md` too, which
+  agents follow**; its startup warning says so.
 - **TCK-qg4r — Comment on a document in the web UI.** Select text in one of the
   project's markdown files and comment on it, as on a ticket: marks, threads,
   resolve, reopen, edit, remove. A close from the CLI shows live, with its note.

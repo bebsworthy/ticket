@@ -285,6 +285,12 @@ fn a_slow_git_does_not_hold_up_the_project() {
     seed(&server.root);
     let port = server.port;
 
+    let saved = std::thread::spawn(move || {
+        let hash = ticket::hashes::file_hash(b"---\nx: 1\n---\n# Spaced\n");
+        let body = json!({ "path": "docs/a b.md", "hash": hash, "content": "# Saved\n" });
+        let route = "/api/projects/TCK/docs/file";
+        request(port, "PUT", route, &[], Some(&body.to_string())).status
+    });
     let slow = std::thread::spawn(move || {
         [
             "docs",
@@ -301,9 +307,10 @@ fn a_slow_git_does_not_hold_up_the_project() {
     // A read and a write of the same project, with git still hanging.
     assert_eq!(http_get(port, "/api/projects/TCK/tasks").status, 200);
     create(port, "While git hangs");
-    assert!(!slow.is_finished());
+    assert!(!slow.is_finished() && !saved.is_finished());
     std::fs::write(&go, "").expect("go");
     assert_eq!(slow.join().expect("slow"), [200, 200, 200]);
+    assert_eq!(saved.join().expect("save"), 200);
 }
 
 #[test]

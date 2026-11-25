@@ -15,6 +15,7 @@ use crate::serve::serve_to_completion;
 use common::api::{dump_db_raw, dump_mirror_tree};
 use common::serve::{request_exact, sigterm, write_serve_toml, Reply, ServeOpts, Server};
 use common::world::World;
+use common::{git, require_git};
 use serde_json::json;
 
 type Headers<'a> = &'a [(&'a str, &'a str)];
@@ -238,6 +239,11 @@ fn origin_is_not_checked_on_reads() {
     assert_eq!(reply.header("access-control-allow-origin"), "");
 }
 
+/// A save over [`seeded`]'s document, which would succeed.
+const DOC_SAVE: &[u8] = br#"{"path":"AGENTS.md","hash":"e04800e639ab3ee5a6081695707caf5110db9b845692831c362e863d91695938","content":"Planted.\n"}"#;
+const DOC_FILE: &str = "/api/projects/TCK/docs/file";
+const DOC_TEXT: &str = "# Read me\n";
+
 /// One write of each method and body kind: `(method, path, content type,
 /// body)` on ticket `id` with asset `asset`.
 fn writes(id: &str, asset: &str) -> Vec<(&'static str, String, &'static str, &'static [u8])> {
@@ -295,9 +301,13 @@ fn writes(id: &str, asset: &str) -> Vec<(&'static str, String, &'static str, &'s
     ]
 }
 
-/// A served project with one ticket and one asset; their ids.
+/// A served project with a document, one ticket and one asset; their ids.
 fn seeded() -> (Server, String, String) {
     let server = Server::spawn(ServeOpts::new("TCK"));
+    std::fs::write(server.root.join("AGENTS.md"), DOC_TEXT).expect("document");
+    if require_git() {
+        git(&server.root, &["init", "-q", "-b", "main"]);
+    }
     let host = [("Host", "127.0.0.1")];
     let created = request_exact(
         server.port,
@@ -341,7 +351,9 @@ fn foreign_origin_writes_are_refused_and_write_nothing() {
     let https = format!("https://{host}");
     let same_port_other_name = format!("http://localhost:{}", server.port);
     let before = dump(&server);
-    for (method, path, content_type, body) in writes(&id, &asset) {
+    let mut all = writes(&id, &asset);
+    all.push(("PUT", DOC_FILE.to_string(), "text/plain", DOC_SAVE));
+    for (method, path, content_type, body) in all {
         for origin in [
             "http://evil.example",
             "null",
@@ -387,6 +399,15 @@ fn foreign_origin_writes_are_refused_and_write_nothing() {
     let after = dump(&server);
     assert_eq!(after.0, before.0, "database");
     assert_eq!(after.1, before.1, "mirror");
+    let document = || std::fs::read_to_string(server.root.join("AGENTS.md")).expect("read");
+    assert_eq!(document(), DOC_TEXT);
+    // Only the headers kept it from being written.
+    if require_git() {
+        let headers = [("Host", host.as_str()), ("Origin", own.as_str())];
+        let reply = request_exact(server.port, "PUT", DOC_FILE, &headers, Some(DOC_SAVE));
+        assert_eq!(reply.status, 200, "{}", reply.body_str());
+        assert_eq!(document(), "Planted.\n");
+    }
 }
 
 #[test]
@@ -731,7 +752,8 @@ fn startup_names_the_listed_hosts_and_what_they_open() {
         listed[1],
         "warning: also answering to `my-mac.example.ts.net`, `b.example` (`allowed_hosts` in \
          ~/.config/ticket/serve.toml) — there is no login: anyone who can reach these names can \
-         read and change every registered project"
+         read and change every registered project, and the markdown files in it that agents \
+         follow (AGENTS.md, CLAUDE.md)"
     );
     assert_eq!(listed[2..], plain[1..]);
 }

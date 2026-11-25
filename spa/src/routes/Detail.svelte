@@ -131,8 +131,11 @@
   import { removals } from "../lib/assetRemoval.svelte.ts";
   import { assetIndex, assetUrlMap } from "../lib/assetUrls.ts";
   import { steady } from "../lib/steady.ts";
-  import { acceptFiles, insertAtCaret, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
+  import { acceptFiles, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
   import AssetPicker from "../components/AssetPicker.svelte";
+  import EditorActions from "../components/EditorActions.svelte";
+  import SourceEditor from "../components/SourceEditor.svelte";
+  import StaleNotice, { STALE_TEXT } from "../components/StaleNotice.svelte";
   import type { AssetRow } from "../api/types.ts";
   import SimilarPanel from "../components/SimilarPanel.svelte";
   import ConflictCommands from "../components/ConflictCommands.svelte";
@@ -325,10 +328,6 @@
     for (const pane of allPanes) pane.rebase(from, to);
     if (from && titleRevision === from) titleRevision = to;
   }
-
-  /** TCK-0137: the stale-write toast (the write was refused, nothing
-   * changed on the server). */
-  const STALE_TEXT = "changed elsewhere — reload sources, or save again to overwrite";
 
   type Tab = ContentTarget | "comments" | "questions";
   // The Questions deep link (`?tab=questions&focus=q-000045`, the inbox's
@@ -739,28 +738,6 @@
     if (anyDirty()) {
       event.preventDefault();
       event.returnValue = ""; // the legacy trigger for the native dialog
-    }
-  }
-
-  function onSourceKeydown(event: KeyboardEvent & { currentTarget: EventTarget & HTMLTextAreaElement }): void {
-    const pane = activePane;
-    if (!pane) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.currentTarget.blur();
-      return;
-    }
-    if (
-      event.key === "Tab" &&
-      !event.shiftKey &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey
-    ) {
-      // Plain textarea floor (spec: mono + tab support): insert a literal
-      // tab at the caret; the canonicalizer owns every other byte rule.
-      event.preventDefault();
-      insertAtCaret(event.currentTarget, "\t", (text) => pane.setDraft(text));
     }
   }
 
@@ -1631,30 +1608,12 @@
                   />
                 {/if}
               {:else}
-                <button
-                  type="button"
-                  class="tk-btn tk-btn-primary"
-                  data-testid="editor-save"
-                  disabled={!activePane.dirty || saving || isDeleted}
-                  title={isDeleted ? "deleted — restore it to save (the draft is kept)" : undefined}
-                  onclick={() => void save(activePane)}
-                >
-                  {saving ? "Saving…" : "Save ⌘S"}
-                </button>
-                <button
-                  type="button"
-                  class="tk-btn tk-btn-secondary"
-                  data-testid="editor-revert"
-                  disabled={!activePane.dirty}
-                  onclick={() => activePane.revert()}
-                >
-                  Revert
-                </button>
-                <button
-                  type="button"
-                  class="tk-btn tk-btn-secondary"
-                  data-testid="editor-done"
-                  onclick={() => {
+                <EditorActions
+                  pane={activePane}
+                  {saving}
+                  blocked={isDeleted ? "deleted — restore it to save (the draft is kept)" : undefined}
+                  onsave={() => void save(activePane)}
+                  ondone={() => {
                     if (
                       !activePane.dirty ||
                       confirm("Discard unsaved edits? (kept as a draft in localStorage until then)")
@@ -1664,23 +1623,19 @@
                     }
                   }}
                 >
-                  Done
-                </button>
-                {#if !isDeleted}
-                  <AssetPicker surface={surfaces[activePane.tab]} testid="editor-asset" />
-                {/if}
-                {#if activePane.dirty}<span class="unsaved">unsaved</span>{/if}
+                  {#if !isDeleted}
+                    <AssetPicker surface={surfaces[activePane.tab]} testid="editor-asset" />
+                  {/if}
+                </EditorActions>
               {/if}
               {@render commentFilterControl()}
             </div>
 
             {#if activePane.stale}
-              <div class="external" data-testid="external-change">
-                <span>Ticket changed externally — your draft is untouched; reload to see</span>
-                <button type="button" class="tk-btn tk-btn-secondary" data-testid="editor-reload" onclick={() => reloadSources(activePane)}>
-                  Reload sources
-                </button>
-              </div>
+              <StaleNotice
+                text="Ticket changed externally — your draft is untouched; reload to see"
+                onreload={() => reloadSources(activePane)}
+              />
             {/if}
 
             {#if !editing}
@@ -1728,30 +1683,21 @@
                 {/if}
               </div>
             {:else}
-              <!-- TCK-0099: the source soft-wraps (pre-wrap — tabs and
-                   runs of spaces stay literal; long lines no longer cut
-                   off). -->
-              <div class="split" data-testid="editor-split">
-                <textarea
-                  bind:this={sourceArea}
-                  class="source"
-                  data-testid="editor-source"
-                  data-tab={activePane.tab}
-                  spellcheck="false"
-                  placeholder="markdown source"
-                  value={activePane.draft}
-                  oninput={(event) => activePane.setDraft(event.currentTarget.value)}
-                  onkeydown={onSourceKeydown}
-                  {@attach acceptFiles(() => (isDeleted || !activePane ? null : surfaces[activePane.tab]))}
-                ></textarea>
-                <div class="preview" data-testid="editor-preview">
+              <SourceEditor
+                pane={activePane}
+                bind:area={sourceArea}
+                attach={acceptFiles(() => (isDeleted || !activePane ? null : surfaces[activePane.tab]))}
+                tight={layout.underRem(45, embedded)}
+                stacked={embedded || layout.underRem(45, embedded)}
+              >
+                {#snippet preview()}
                   <CommentableDoc
                     bind:this={docview}
                     id={ticketId}
                     code={projectCode}
                     target={activePane.tab}
                     content={activePane.canonical}
-                    comments={show.data.comments}
+                    comments={show.data?.comments}
                     tombstones={removedComments}
                     showRemoved={showRemoved}
                     showResolved={showResolved}
@@ -1764,8 +1710,8 @@
                     onToast={toast}
                     onRemoved={noteRemoved}
                   />
-                </div>
-              </div>
+                {/snippet}
+              </SourceEditor>
             {/if}
           </div>
           {#if contents[activePane.tab].error}
@@ -2243,8 +2189,7 @@
 <style>
   /* TCK-0111: the peek drawer is narrow whatever the viewport — the
      stacked (≤60rem / ≤45rem) layout, applied by class. */
-  .detail.peek .grid,
-  .detail.peek .split {
+  .detail.peek .grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .detail.peek .side {
@@ -2608,39 +2553,11 @@
     margin: var(--tk-space-1) 0 0;
     overflow-wrap: anywhere;
   }
-  .external {
-    align-items: center;
-    background: color-mix(in srgb, var(--tk-danger) 8%, transparent);
-    border: 1px solid var(--tk-danger);
-    border-radius: var(--tk-radius);
-    color: var(--tk-danger);
-    display: flex;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-3);
-    justify-content: space-between;
-    margin-bottom: var(--tk-space-3);
-    padding: var(--tk-space-2) var(--tk-space-3);
-  }
-  .split {
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    overflow: hidden;
-  }
-  .tight .split {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  /* TCK-0078 (F6/F8): the stacked editor gets a sticky action bar —
-     Save visible without scrolling — and a shorter source floor so the
-     preview is reachable sooner. Full-bleed via the shell's 16px
-     padding; the bottom inset keeps the bar off the home indicator.
-     TCK-0099: the bar is the doc toolbar in its edit state, reordered
-     below the split (flex `order`) and stuck to the bottom instead of
-     the top. */
-  .tight .source {
-    min-height: 16rem;
-  }
+  /* TCK-0078 (F6/F8): the stacked editor gets a sticky action bar — Save
+     visible without scrolling. Full-bleed via the shell's 16px padding; the
+     bottom inset keeps the bar off the home indicator. TCK-0099: the bar is
+     the doc toolbar in its edit state, reordered below the split (flex
+     `order`) and stuck to the bottom instead of the top. */
   .tight .toolbar.editing {
     border-bottom: none;
     border-top: 1px solid var(--tk-border);
@@ -2649,27 +2566,6 @@
     order: 2;
     padding: var(--tk-space-2) var(--tk-space-4) calc(var(--tk-space-2) + env(safe-area-inset-bottom, 0px));
     top: auto;
-  }
-  .source {
-    background: var(--tk-bg);
-    border: none;
-    border-right: 1px solid var(--tk-border);
-    color: var(--tk-text);
-    font-family: var(--tk-font-mono);
-    font-size: var(--tk-font-size-sm);
-    line-height: 1.5;
-    min-height: 26rem;
-    padding: var(--tk-space-3);
-    resize: vertical;
-    /* TCK-0099: soft-wrap (was `pre` — long lines ran off the edge). */
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-  }
-  .preview {
-    background: var(--tk-surface);
-    overflow-y: auto;
-    padding: var(--tk-space-3);
-    max-height: 40rem;
   }
   /* TCK-0099: the doc pane — toolbar first, then the document; a column
      flex so the ≤45rem edit state can reorder the toolbar below. */
@@ -2731,9 +2627,6 @@
     border-radius: 3px;
     font-family: var(--tk-font-mono);
     padding: 0 0.3em;
-  }
-  .unsaved {
-    color: var(--tk-status-doing-ink);
   }
   /* --- the Comments tab (TCK-0099) --- */
   .comments .empty {

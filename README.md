@@ -181,8 +181,8 @@ with markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents (per project, and `/q` over all of them), themes,
 a status-history timeline, the streams, and a ⌘K command palette that also
 opens any ticket or question of any project by a pasted or partial id. Docs
-shows the project's markdown, as git sees it, with relative links that work and
-comments on it.
+shows the project's markdown, as git sees it, with relative links that work,
+comments on it, and the editor to change it.
 Every view updates live over SSE, including after CLI writes and `git pull`. The
 same server exposes a JSON API with the CLI's envelope: project routes live
 under `/api/projects/<CODE>/…` (no default project), plus the global
@@ -217,10 +217,12 @@ yours):
 
 There is no login. **Anyone your tailnet lets reach that name can read and
 change every registered project**, and read every file git sees in it, not
-only tickets (a tracked `.env` too; what git ignores stays unreadable). So share neither the machine nor the port
-with people you would not give your laptop to, and never use
-`tailscale funnel`, which opens it to the internet. List only names that you
-control. Any other tunnel or reverse proxy works the same way if it passes
+only tickets (a tracked `.env` too; what git ignores stays unreadable). They
+can also edit every markdown file git sees, `AGENTS.md`, `CLAUDE.md` and skills
+included: **agents follow those, so whoever reaches the server can change what
+your agents do.** So share neither the machine nor the port with people
+you would not give your laptop to, and never use `tailscale funnel`, which
+opens it to the internet. List only names that you control. Any other tunnel or reverse proxy works the same way if it passes
 the browser's `Host` header on unchanged. An SSH port forward to `localhost`
 needs no setting.
 

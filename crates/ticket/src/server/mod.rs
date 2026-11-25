@@ -386,7 +386,8 @@ async fn serve(port: u16, no_open: bool, ctx: &CliContext) -> Result<Output, Tic
     if !allowed_hosts.names().is_empty() {
         warnln(&format!(
             "also answering to `{}` ({}) — there is no login: anyone who can reach these names \
-             can read and change every registered project",
+             can read and change every registered project, and the markdown files in it that \
+             agents follow (AGENTS.md, CLAUDE.md)",
             allowed_hosts.names().join("`, `"),
             allowed_hosts::SETTING,
         ));

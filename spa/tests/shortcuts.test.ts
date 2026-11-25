@@ -72,6 +72,14 @@ function extraRoutes(url: URL): Response | null {
   if (path === "/api/questions") return ok({ rows: QUESTIONS, total: QUESTIONS.length, shown: QUESTIONS.length });
   if (/\/questions\/q-\d+\/approve$/.test(path)) return ok({ ...QUESTIONS[0], status: "answered" });
   if (/\/questions\/q-\d+\/approve\/\d+$/.test(path)) return ok({ ...QUESTIONS[0] });
+  if (path === "/api/docs") {
+    const files = [{ path: "a.md", title: null, size: 4, stamp: "s", excluded: false }];
+    return ok({ available: true, task_dir: "docs/tasks", files, comments: {} });
+  }
+  if (path === "/api/docs/file") {
+    const file = { path: "a.md", title: null, kind: "markdown", mime: "text/markdown", size: 4, stamp: "s" };
+    return ok({ ...file, hash: "h", content: "# A\n", comments: [] });
+  }
   const doc = /^\/api\/tasks\/([^/]+)\/(desc|spec)$/.exec(path);
   if (doc) {
     return ok({
@@ -168,6 +176,11 @@ async function questionPage(): Promise<void> {
 
 async function detail(): Promise<void> {
   await openApp("/TCK/t/TCK-0001");
+  await settled(() => expect(document.querySelector('[data-testid="editor-edit"]')).not.toBeNull());
+}
+
+async function docsPage(): Promise<void> {
+  await openApp("/TCK/docs/a.md");
   await settled(() => expect(document.querySelector('[data-testid="editor-edit"]')).not.toBeNull());
 }
 
@@ -441,6 +454,27 @@ const drivers: Record<string, () => Promise<void>> = {
     const put = api.calls.find((call) => call.method === "PUT")!;
     expect(put.path).toBe("/api/tasks/TCK-0001/desc");
     expect(JSON.parse(String(put.body))).toMatchObject({ content: "# Saved by the key\n" });
+  },
+  "docs-edit": async () => {
+    await docsPage();
+    press("e");
+    await settled(() =>
+      expect(document.querySelector('[data-testid="editor-source"]')?.getAttribute("data-tab")).toBe("a.md"),
+    );
+  },
+  "docs-save": async () => {
+    await docsPage();
+    press("e");
+    await settled(() => expect(document.querySelector('[data-testid="editor-source"]')).not.toBeNull());
+    const source = document.querySelector<HTMLTextAreaElement>('[data-testid="editor-source"]')!;
+    source.value = "# Saved by the key\n";
+    source.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(press("s", { metaKey: true }, source).defaultPrevented).toBe(true);
+    await settled(() => expect(api.calls.filter((call) => call.method === "PUT")).toHaveLength(1));
+    const put = api.calls.find((call) => call.method === "PUT")!;
+    expect(put.path).toBe("/api/docs/file");
+    expect(JSON.parse(String(put.body))).toEqual({ path: "a.md", hash: "h", content: "# Saved by the key\n" });
   },
   "detail-escape": async () => {
     await detail();
