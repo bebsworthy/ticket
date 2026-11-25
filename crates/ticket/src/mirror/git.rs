@@ -27,9 +27,10 @@
 //!   `rev-parse`, `log`, `ls-tree` and [`read_blobs`] for `cat-file`, and
 //!   the actor's `git config --get` ([`crate::actor`]). A read command
 //!   never waits on the mirror lock (SPEC §10).
-//! - The `ls-files` and `check-ignore` of the project documents
-//!   ([`crate::docs`], TCK-k59a, TCK-xrwq): [`run_plain_bytes`], for the same
-//!   reason. The `init` there is of a scratch repository of its own.
+//! - The `ls-files` (of ignored files too) and `check-ignore` of the project
+//!   documents ([`crate::docs`], TCK-k59a, TCK-xrwq, TCK-tgxb):
+//!   [`run_plain_bytes`], for the same reason. The `init` there is of a
+//!   scratch repository of its own.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;

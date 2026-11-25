@@ -5,7 +5,7 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.svelte";
-import type { DocEntry } from "../src/api/projectDocs.ts";
+import type { DocEntry, DocFile } from "../src/api/projectDocs.ts";
 import { refreshDocList } from "../src/lib/projectDocs.svelte.ts";
 import { docTree, folderAt, foldersOf, frontPage, marked, matchDocs, tooManyCells } from "../src/lib/projectDocs.ts";
 import { router } from "../src/lib/router.svelte.ts";
@@ -64,6 +64,7 @@ describe("the lists", () => {
 
 let files: DocEntry[];
 let contents: Record<string, string>;
+let extras: Record<string, Partial<DocFile>>;
 let available: boolean;
 let api: FakeApi;
 let cleanup: (() => void) | undefined;
@@ -98,6 +99,7 @@ beforeEach(() => {
     entry("docs/adr/0001.md", "ADR 1"),
     entry("seeds/x.md", "Seed", { excluded: true }),
   ];
+  extras = {};
   contents = {
     "README.md": "# The project\n\n[spec](docs/SPEC.md#goals) [adr](docs/adr) [code](src/a.rs) [gone](gone.md)\n",
     "docs/SPEC.md": "# Specification\n\n## Goals\n\ntext\n",
@@ -116,11 +118,15 @@ beforeEach(() => {
       const path = url.searchParams.get("path")!;
       const found = files.find((file) => file.path === path);
       const base = { path, title: null, size: 10, stamp: found?.stamp ?? "1", hash: `h${contents[path]}` };
+      const from = url.searchParams.get("from");
+      if (path === "local.md" && from === "README.md") {
+        return ok({ ...base, kind: "markdown", mime: "text/markdown", linked_from: from });
+      }
       if (path === "src/a.rs") return ok({ ...base, kind: "other", mime: "application/octet-stream" });
       const content = contents[path];
       return content === undefined
         ? envelopeError(404, "not-found", "no such file")
-        : ok({ ...base, kind: "markdown", mime: "text/markdown", content });
+        : ok({ ...base, kind: "markdown", mime: "text/markdown", content, ...extras[path] });
     }
     return null;
   });
@@ -216,6 +222,38 @@ describe("the Docs pages", () => {
     expect(at(target, "docs-download")?.getAttribute("href")).toBe("/api/projects/TCK/docs/raw?path=src%2Fa.rs&download=1");
     // No folder page there: no link either.
     expect(at(target, "docs-crumbs")?.querySelectorAll("a")).toHaveLength(1);
+  });
+
+  it("an ignored file a document links to: opens from it as a file, with a link back", async () => {
+    contents["README.md"] = "# The project\n\n[local](local.md) ![shot](shots/a.png)\n";
+    extras["README.md"] = { ignored_links: ["local.md", "shots/a.png"] };
+    const target = start("/TCK/docs");
+    await until(() => expect(target.querySelectorAll(".md-render a")).toHaveLength(1));
+    expect(target.querySelector(".md-render img")?.getAttribute("src")).toBe(
+      "/api/projects/TCK/docs/raw?path=shots%2Fa.png&from=README.md",
+    );
+    const local = target.querySelector<HTMLAnchorElement>(".md-render a")!;
+    expect(local.getAttribute("href")).toBe("/TCK/docs/local.md?from=README.md");
+    local.click();
+    await until(() =>
+      expect(at(target, "docs-ignored-note")?.textContent?.trim()).toBe("Git ignores this file; README.md links to it"),
+    );
+    expect(location.pathname + location.search).toBe("/TCK/docs/local.md?from=README.md");
+    expect(at(target, "docs-download")?.getAttribute("href")).toBe(
+      "/api/projects/TCK/docs/raw?path=local.md&from=README.md&download=1",
+    );
+    expect(at(target, "editor-edit")).toBeNull();
+    const back = at(target, "docs-ignored-note")!.querySelector("a")!;
+    expect(back.getAttribute("href")).toBe("/TCK/docs/README.md");
+    back.click();
+    await until(() => expect(target.querySelector(".md-render h1")?.textContent).toBe("The project"));
+
+    // The same address without the document, as a step back goes to it.
+    router.go("/TCK/docs/local.md?from=README.md");
+    await until(() => expect(at(target, "docs-ignored-note")).not.toBeNull());
+    history.replaceState(null, "", "/TCK/docs/local.md");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await until(() => expect(at(target, "docs-missing")).not.toBeNull());
   });
 
   it("a missing document keeps the tree, and comes back", async () => {

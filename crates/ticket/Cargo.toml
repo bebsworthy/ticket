@@ -52,6 +52,10 @@ serde_yaml = "0.9"
 # over the hand-edited bytes vs the canonical regenerate side. Crate-declared
 # MSRV 1.60 (2.x line) — below the workspace floor.
 similar = "2"
+# What counts as a link of a project document (TCK-tgxb, `doc_links`): it
+# decides which git-ignored files may be read, so no hand-written scanner.
+# Parser only (no html, no getopts). MIT; crate-declared MSRV 1.71.
+pulldown-cmark = { version = "0.13", default-features = false }
 # Fuzzy re-anchoring score (TCK-0014): normalized Levenshtein over same-line-
 # count windows. Crate-declared MSRV 1.56 — below the workspace floor.
 strsim = "0.11"

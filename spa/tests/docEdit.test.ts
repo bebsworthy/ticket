@@ -208,6 +208,19 @@ describe("editing a document", () => {
     expect(at("docs-editor")).toBeNull();
   });
 
+  it("the preview opens the ignored files the saved document opens, no others", async () => {
+    extra = { ignored_links: ["docs/a.png"] };
+    await editing();
+    type("![a](a.png) ![b](b.png)\n");
+    const sources = () => [...at("editor-preview")!.querySelectorAll("img")].map((el) => el.getAttribute("src"));
+    await until(() =>
+      expect(sources()).toEqual([
+        "/api/projects/TCK/docs/raw?path=docs%2Fa.png&from=docs%2Fa.md",
+        "/api/projects/TCK/docs/raw?path=docs%2Fb.png",
+      ]),
+    );
+  });
+
   it("no asset to insert: a document has none", async () => {
     await editing();
     expect(at("editor-asset")).toBeNull();
@@ -381,6 +394,16 @@ describe("leaving a document being edited", () => {
     await until(() => expect(area()?.value).toBe("mine\n"));
     expect(at("external-change")).toBeNull();
     expect(unload()).toBe(false);
+  });
+
+  it("asks before another `?from` of the same path, which is another page", async () => {
+    await editing();
+    type("# Mine\n");
+    router.go(`/TCK/docs/${PATH}#x`);
+    expect(router.leaving).toBeNull();
+    router.go(`/TCK/docs/${PATH}?from=README.md`);
+    expect(router.leaving?.question).toBe("This document has unsaved edits — leave? (kept as a draft)");
+    router.answer(false);
   });
 
   it("a draft from before a change is stale when it comes back", async () => {

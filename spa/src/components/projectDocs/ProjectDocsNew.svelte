@@ -56,6 +56,8 @@
     }
   });
 
+  /** Nothing is saved yet, so it opens none. */
+  const ignored: ReadonlySet<string> = new Set();
   const folders = $derived([...index.folders].sort());
   const path = $derived(newDocPath(at, name, index.folders));
   const made = $derived(newFolders(path, index.folders));
@@ -150,6 +152,7 @@
   gone={false}
   comments={[]}
   {index}
+  {ignored}
   {tight}
   onsave={() => void save()}
   ondone={done}

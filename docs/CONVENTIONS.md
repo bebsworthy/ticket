@@ -202,6 +202,13 @@ discover a new gotcha, add it here under its area.
   (TCK-xrwq): `docs::read`'s rule cannot judge a path git does not know yet.
   To git a path is a pattern: `ls-files` for what is there
   (`--literal-pathspecs`), `check-ignore --no-index -- ./path` for what is not.
+- What the page of a document shows as a link decides which ignored files are
+  served (TCK-tgxb). `doc_links.rs` (pulldown-cmark) must not see a link where
+  the page (remark, `render.ts`, `docLinks.ts`) shows none: a change of either
+  side or a new version of a parser gets a row in
+  `spa/tests/fixtures/doc-links.json`. Known and accepted: pulldown-cmark reads
+  an indented line or an HTML tag right under a table as a row of it, and a
+  definition right under an empty task item as one.
 - A conflict record is one counted conflict: a pass reports a file once
   (`sync::conflict_count`). Take a conflict path apart with
   `sync::resolve::conflict_place`; an asset's file is one directory deeper.

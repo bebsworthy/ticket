@@ -10,7 +10,7 @@
   // (lib/projectDocs.svelte.ts), and the open document when its stamp did.
   import { untrack } from "svelte";
   import type { DocEntry, DocList } from "../api/projectDocs.ts";
-  import { docHref, docIndex, makesDoc, nameOf, newDocHref } from "../lib/docLinks.ts";
+  import { docHref, docIndex, makesDoc, nameOf, newDocHref, openedFrom } from "../lib/docLinks.ts";
   import { noteScroll, scrollToRestore } from "../lib/docScroll.ts";
   import { layout } from "../lib/layout.svelte.ts";
   import { findAnchor } from "../lib/markdown/slugs.ts";
@@ -45,7 +45,13 @@
     void steps;
     return makesDoc(location.search);
   });
-  // A step to or from it is no new route.
+  /** The document the file was opened from, which opens one git ignores. */
+  const from = $derived.by(() => {
+    void router.route;
+    void steps;
+    return openedFrom(location.search);
+  });
+  // A step to or from either is no new route.
   let steps = $state(0);
   $effect(() => {
     const stepped = (): void => void (steps += 1);
@@ -111,7 +117,8 @@
       const url = to === null ? null : new URL(to, location.origin);
       const route = url && parseRoute(url.pathname);
       const here = route?.name === "docs" && route.code === code && route.path === path;
-      const stays = here && makesDoc(url?.search ?? "") === creating;
+      const search = url?.search ?? "";
+      const stays = here && makesDoc(search) === creating && openedFrom(search) === from;
       if (stays) return null;
       const questions: string[] = [];
       if (drafting) questions.push("This comment is not saved — leave and lose it?");
@@ -247,7 +254,7 @@
             The comments on the documents cannot be read: {list.data.comments_error}
           </p>
         {/if}
-        {#key `${creating}:${path}`}
+        {#key JSON.stringify([creating, path, from])}
           {#if creating}
             <ProjectDocsNew
               code={project}
@@ -271,6 +278,7 @@
             <ProjectDocsFile
               code={project}
               {path}
+              {from}
               listed={find(path)}
               index={links}
               onrendered={onRendered}

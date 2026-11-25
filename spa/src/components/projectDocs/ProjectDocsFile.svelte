@@ -1,7 +1,8 @@
 <script lang="ts">
   // One file (TCK-k59a): markdown as a document, anything else in the asset
-  // viewer, read-only. Created anew for each path. `embedded`: a folder's
-  // README, shown only if it is a document.
+  // viewer, read-only, and so is what git ignores (TCK-tgxb): it opens `from`
+  // a document that links to it. Created anew for each path and `from`.
+  // `embedded`: a folder's README, shown only if it is a document.
   //
   // A document that is gone, or that cannot be shown, still shows the comments
   // on it (TCK-qg4r). While one is being written, what is shown stays a
@@ -23,6 +24,7 @@
   import { palette } from "../../lib/palette.svelte.ts";
   import { tooManyCells } from "../../lib/projectDocs.ts";
   import { isPlainClick, router } from "../../lib/router.svelte.ts";
+  import { steady } from "../../lib/steady.ts";
   import { theme } from "../../lib/theme.svelte.ts";
   import { invalidate, projectKey, refetch, trackMounted, useQuery } from "../../state/queries.svelte.ts";
   import Icon from "../Icon.svelte";
@@ -34,6 +36,7 @@
   let {
     code,
     path,
+    from,
     listed,
     index,
     onrendered,
@@ -45,6 +48,8 @@
   }: {
     code: string;
     path: string;
+    /** The document it was opened from, if the address says so. */
+    from?: string;
     /** Its row in the list, if it has one. */
     listed: DocEntry | undefined;
     index: DocIndex;
@@ -59,15 +64,15 @@
   } = $props();
 
   // Captured once (see the header).
-  const [project, at] = untrack(() => [code, path] as const);
-  const key = projectKey(project, `/api/docs/file?path=${at}`);
+  const [project, at, opener] = untrack(() => [code, path, from] as const);
+  const key = projectKey(project, `/api/docs/file?path=${at}${opener === undefined ? "" : `&from=${opener}`}`);
   /** A document that is gone, which still has comments. */
   type Gone = { gone: true; comments: DocComment[] };
   const isGone = (value: DocFile | Gone): value is Gone => "gone" in value;
 
   async function load(): Promise<DocFile | Gone> {
     try {
-      return await docFile(project, at);
+      return await docFile(project, at, opener);
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 404) {
         const left = await docComments(project, at).catch(() => null);
@@ -111,7 +116,11 @@
   const viewer = () => import("../AssetViewer.svelte");
   const content = $derived(present?.content);
   const dense = $derived(content !== undefined && tooManyCells(content));
-  const raw = $derived(docRawUrl(project, at));
+  const raw = $derived(docRawUrl(project, at, opener));
+
+  // A new set renders the document again.
+  const opens = $derived.by(steady(() => present?.ignored_links ?? []));
+  const ignored: ReadonlySet<string> = $derived(new Set(opens));
 
   /** Why a file is not shown as a document. */
   const note = $derived.by(() => {
@@ -231,10 +240,10 @@
     edit();
   }
 
-  function toAll(event: MouseEvent): void {
+  function follow(event: MouseEvent, href: string): void {
     if (!isPlainClick(event)) return;
     event.preventDefault();
-    router.go(docHref(project, ""));
+    router.go(href);
   }
 </script>
 
@@ -251,7 +260,7 @@
 {#snippet missing()}
   <ProjectDocsEmpty title="Not found" testid="docs-missing">
     <p><code>{at}</code> is not a file git sees in this project.</p>
-    <a class="tk-btn tk-btn-secondary" href={docHref(project, "")} onclick={toAll}>All documents</a>
+    <a class="tk-btn tk-btn-secondary" href={docHref(project, "")} onclick={(event) => follow(event, docHref(project, ""))}>All documents</a>
   </ProjectDocsEmpty>
 {/snippet}
 
@@ -264,6 +273,7 @@
     gone={source === undefined && (problem !== null || current !== undefined)}
     comments={source?.comments ?? []}
     {index}
+    {ignored}
     {tight}
     onsave={() => void save()}
     ondone={done}
@@ -278,7 +288,14 @@
   {:else if content === undefined || dense}
     <div class="bar" data-testid="docs-file-bar">
       <span class="kind">{kindShort({ filename: nameOf(at), kind: present.kind })}</span>
-      <span class="note">{note}</span>
+      {#if present.linked_from !== undefined}
+        {@const href = docHref(project, present.linked_from)}
+        <span class="note" data-testid="docs-ignored-note">
+          Git ignores this file; <a {href} onclick={(event) => follow(event, href)}>{present.linked_from}</a> links to it
+        </span>
+      {:else}
+        <span class="note">{note}</span>
+      {/if}
       <a class="tk-btn tk-btn-secondary" href={assetDownloadUrl(raw)} download={nameOf(at)} referrerpolicy="no-referrer" data-testid="docs-download">
         <Icon name="download" size={14} />Download
       </a>
@@ -295,6 +312,7 @@
       readonly={present?.comments_error !== undefined}
       plain={dense}
       {index}
+      {ignored}
       actions={!embedded && source ? actions : undefined}
       {onrendered}
       onDraft={(unsaved) => {
@@ -342,8 +360,13 @@
   }
   .note {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
-  .bar a {
+  .note a {
+    color: var(--tk-accent);
+  }
+  .bar > a {
     text-decoration: none;
   }
   .viewer {

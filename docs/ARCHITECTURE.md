@@ -49,7 +49,7 @@ Invariants:
    The project's documents (SPEC §7 "Documents") are the opposite: the files
    on disk are the authority, and neither the database nor the mirror holds
    anything of them. What may be read of them is decided in one place,
-   `docs::read` (the path rule in `docs.rs`), and what may be written in
+   `docs::read_from` (the path rule in `docs.rs`), and what may be written in
    `docs::write`, which is built on it, and `docs::create` (the rules of a
    path that is not there yet); no route and no command opens a project file
    around them. The comments on them (SPEC §4.8) are in one
@@ -177,7 +177,8 @@ Rust, `crates/ticket/src/`:
 | `search.rs` · `lookup.rs` | FTS5 search · tickets and questions by the ids in a text (the rules behind `GET /api/lookup`) |
 | `changes.rs` | what changed since a point: the baselines, the one `diff`, the marks, the web panel's two calls |
 | `doc_comments.rs` | comments on documents: the log file (read, locked append), the cores, where each is now (`Places::locate`), `doc comment …` |
-| `docs.rs` | the project's documents: the list git sees, `[docs] exclude`, `read`, the one path rule, `write`, the one place that changes one (compare-and-swap on the hash, temp file and rename), and `create`, the one place that makes one (its own path rule, asked twice; a rename that replaces nothing) (no store, no project lock) |
+| `docs.rs` | the project's documents: the list git sees, `[docs] exclude`, `read_from`, the one path rule (`read` without its exception for ignored files a document links to, `ignored_links` what that opens), `write`, the one place that changes one (compare-and-swap on the hash, temp file and rename), and `create`, the one place that makes one (its own path rule, asked twice; a rename that replaces nothing) (no store, no project lock) |
+| `doc_links.rs` | where a document's links and images lead, for that exception: what the page shows as a link (`pulldown-cmark`, pinned to the web UI's renderer and `docLinks.ts` by `spa/tests/fixtures/doc-links.json`); pure |
 | `doc_text.rs` | the bytes of an edited document: what the canonical text does not show (BOM, line endings, the end of the file) kept line by line; pure |
 | `streams.rs` | the work streams: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |

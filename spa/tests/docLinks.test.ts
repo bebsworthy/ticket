@@ -2,7 +2,10 @@
 // table of the ticket's spec, row by row.
 
 import { describe, expect, it } from "vitest";
-import { docHref, docIndex, resolveDocImage, resolveDocLink } from "../src/lib/docLinks.ts";
+import { docHref, docIndex, ignoredHref, openedFrom, resolveDocImage, resolveDocLink } from "../src/lib/docLinks.ts";
+import { docPage } from "../src/lib/docPage.ts";
+import { renderDocument } from "../src/lib/markdown/render.ts";
+import fixture from "./fixtures/doc-links.json";
 
 const file = (path: string) => ({ path, title: null, size: 1, stamp: "1", excluded: path.startsWith("hidden/") });
 const index = docIndex("TCK", {
@@ -92,12 +95,61 @@ describe("resolveDocLink", () => {
   });
 });
 
+// TCK-tgxb: the server says which files git ignores the document opens.
+describe("ignored files a document opens", () => {
+  const ignored = new Set(["docs/notes.md", "shots/a b.png", "docs/x.log", "docs/odd:1"]);
+  const open = (href: string) => resolveDocLink("docs/SPEC.md", href, index, ignored);
+
+  it("opens them from the document, markdown too", () => {
+    const href = (path: string) => filePage(`/TCK/docs/${path}?from=docs%2FSPEC.md`);
+    expect(open("notes.md#part")).toEqual(href("docs/notes.md"));
+    expect(open("/shots/a%20b.png")).toEqual(href("shots/a%20b.png"));
+    expect(open("x.log:12")).toEqual(href("docs/x.log"));
+    expect(open("odd:1")).toEqual({ kind: "external", href: "odd:1" });
+    expect(open("./odd:1")).toEqual(href("docs/odd%3A1"));
+  });
+
+  it("leaves every other link as it is", () => {
+    expect(open("gone.md")).toEqual({ kind: "broken", why: "docs/gone.md: not found" });
+    expect(open("../README.md")).toEqual(page("/TCK/docs/README.md"));
+    expect(open("../src/main.rs")).toEqual(filePage("/TCK/docs/src/main.rs"));
+    expect(resolveDocLink("docs/SPEC.md", "notes.md", index).kind).toBe("broken");
+  });
+
+  it("serves their images from the document, the others without", () => {
+    const { resolveImage } = docPage("TCK", "docs/SPEC.md", index, ignored);
+    expect(resolveImage("/shots/a%20b.png")).toBe("/api/projects/TCK/docs/raw?path=shots%2Fa+b.png&from=docs%2FSPEC.md");
+    expect(resolveImage("/logo.svg")).toBe("/api/projects/TCK/docs/raw?path=logo.svg");
+    expect(resolveImage("../../x.png")).toBeNull();
+  });
+
+  it("keeps the document in the address", () => {
+    const href = ignoredHref("TCK", "a b.log", "docs/é & #1+.md");
+    expect(href.startsWith("/TCK/docs/a%20b.log?from=")).toBe(true);
+    expect(openedFrom(new URL(href, "http://x").search)).toBe("docs/é & #1+.md");
+    expect(openedFrom("?new")).toBeUndefined();
+  });
+
+  // The Rust twin (doc_links.rs) reads the same rows: what counts as a link,
+  // and where it leads.
+  it.each(fixture as { doc: string; source: string; paths: string[] }[])("$doc: $source", ({ doc, source, paths }) => {
+    const asked = new Set<string>();
+    const none = new Set<string>();
+    const spy = { has: (path: string) => (asked.add(path), false) } as unknown as ReadonlySet<string>;
+    const empty = { code: "TCK", taskDir: "none", documents: none, folders: none };
+    renderDocument(source, document, { page: docPage("TCK", doc, empty, spy) });
+    expect([...asked].filter((path) => path !== "").sort()).toEqual([...paths].sort());
+  });
+});
+
 describe("the rest", () => {
   it("resolves images the same way", () => {
     expect(resolveDocImage("docs/SPEC.md", "img/a%20b.png?raw=1")).toBe("docs/img/a b.png");
     expect(resolveDocImage("docs/SPEC.md", "/logo.svg")).toBe("logo.svg");
     expect(resolveDocImage("docs/SPEC.md", "../../x.png")).toBeNull();
     expect(resolveDocImage("docs/SPEC.md", "#x")).toBeNull();
+    expect(resolveDocImage("docs/SPEC.md", "mailto:x.png")).toBeNull();
+    expect(resolveDocImage("docs/SPEC.md", "//%zz/x.png")).toBeNull();
   });
 
   it("writes a page's URL", () => {

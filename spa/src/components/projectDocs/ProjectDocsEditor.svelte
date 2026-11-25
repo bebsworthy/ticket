@@ -24,6 +24,7 @@
     gone,
     comments,
     index,
+    ignored,
     tight,
     onsave,
     ondone,
@@ -42,6 +43,9 @@
     comments: DocComment[];
     /** Steady: a new one renders the preview again. */
     index: DocIndex;
+    /** The files git ignores that the saved document opens. Steady, as
+     * `index`. */
+    ignored: ReadonlySet<string>;
     /** A narrow page. */
     tight: boolean;
     onsave: () => void;
@@ -54,7 +58,7 @@
 
   const subject = $derived(documentComments(code, path));
   const refs = $derived({ code });
-  const page = $derived(docPage(code, path, index));
+  const page = $derived(docPage(code, path, index, ignored));
 
   // Rendering a long text takes longer than a key: it waits for a pause.
   const LONG = 40_000;

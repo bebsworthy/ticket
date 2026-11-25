@@ -7,7 +7,7 @@
 //! write a comment, which reads no document: git, and the reads and writes
 //! of files run without it, so a slow disk never blocks the board.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::extract::{Path as UrlPath, Request};
 use axum::http::{HeaderMap, Uri};
@@ -67,22 +67,26 @@ pub(super) async fn list(ProjectPath(project): ProjectPath, request: Request) ->
     output_response(&Output::new("", data))
 }
 
-/// `GET /api/projects/{code}/docs/file?path=` — `{path, title, kind, mime,
-/// size, stamp, hash, content?, edit_refused?, comments?, comments_error?}`;
-/// `content` (the canonical text, what positions are in) only for UTF-8
-/// markdown up to 1 MiB, `edit_refused` (why [`save`] would refuse) with it,
-/// `comments` for all markdown, located in what is answered.
+/// `GET /api/projects/{code}/docs/file?path=` (`&from=`, the document the
+/// request comes from) — `{path, title, kind, mime, size, stamp, hash,
+/// content?, edit_refused?, ignored_links?, comments?, comments_error?,
+/// linked_from?}`; `content` (the canonical text, what positions are in) only
+/// for UTF-8 markdown up to 1 MiB, `edit_refused` (why [`save`] would refuse)
+/// and `ignored_links` (what it opens though git ignores it) with it,
+/// `comments` for all markdown, located in what is answered. A file that git
+/// ignores has `linked_from` and none of these, markdown too.
 pub(super) async fn file(ProjectPath(project): ProjectPath, request: Request) -> Response {
-    let path = parse_query(request.uri()).and_then(|query| {
-        query.known(&["path"])?;
-        required(query.one("path")?)
+    let asked = parse_query(request.uri()).and_then(|query| {
+        query.known(&["path", "from"])?;
+        Ok((required(query.one("path")?)?, query.one("from")?))
     });
-    let path = match path {
-        Ok(path) => path,
+    let (path, from) = match asked {
+        Ok(asked) => asked,
         Err(err) => return error_response(err),
     };
     let described = without_lock(project, move |root, task_dir, places| {
-        Ok(with_comments(docs::read(&root, &task_dir, &path)?, places))
+        let file = docs::read_from(&root, &task_dir, &path, from.as_deref())?;
+        Ok(with_comments(&root, &task_dir, file, places))
     })
     .await;
     match described {
@@ -109,7 +113,7 @@ pub(super) async fn save(ProjectPath(project): ProjectPath, request: Request) ->
     };
     let saved = without_lock(project, move |root, task_dir, places| {
         let file = docs::write(&root, &task_dir, &path, &hash, &content)?;
-        Ok(with_comments(file, places))
+        Ok(with_comments(&root, &task_dir, file, places))
     })
     .await;
     match saved {
@@ -139,7 +143,7 @@ pub(super) async fn create(ProjectPath(project): ProjectPath, request: Request) 
     };
     let created = without_lock(project, move |root, task_dir, places| {
         let file = docs::create(&root, &task_dir, &path, &content)?;
-        Ok(with_comments(file, places))
+        Ok(with_comments(&root, &task_dir, file, places))
     })
     .await;
     match created {
@@ -155,13 +159,24 @@ struct Create {
     content: String,
 }
 
-/// [`describe`], with the comments on it.
-fn with_comments(file: DocFile, places: Result<Places, TicketError>) -> Value {
-    let comments = docs::is_markdown(&file.path).then(|| {
+/// [`describe`], with the comments on it and what it opens though git ignores
+/// it.
+fn with_comments(
+    root: &Path,
+    task_dir: &Path,
+    file: DocFile,
+    places: Result<Places, TicketError>,
+) -> Value {
+    let commented = docs::is_markdown(&file.path) && file.linked_from.is_none();
+    let comments = commented.then(|| {
         let located = places.and_then(|places| places.on_file(&file))?;
         Ok(located.iter().map(Located::json).collect::<Value>())
     });
+    let ignored = docs::ignored_links(root, task_dir, &file);
     let mut data = describe(file);
+    if !ignored.is_empty() {
+        data["ignored_links"] = json!(ignored);
+    }
     if let Some(comments) = comments {
         put_comments(&mut data, comments, json!([]));
     }
@@ -179,27 +194,29 @@ fn put_comments(data: &mut Value, comments: Result<Value, TicketError>, none: Va
     };
 }
 
-/// `GET /api/projects/{code}/docs/raw?path=` (`&download=1`, `&remote=1`) —
-/// the bytes, under the rules of the asset byte routes.
+/// `GET /api/projects/{code}/docs/raw?path=` (`&from=` as for [`file`],
+/// `&download=1`, `&remote=1`) — the bytes, under the rules of the asset byte
+/// routes.
 pub(super) async fn raw(
     ProjectPath(project): ProjectPath,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
     let asked = parse_query(&uri).and_then(|query| {
-        query.known(&["path", "download", "remote"])?;
+        query.known(&["path", "from", "download", "remote"])?;
         let on = |value: Option<String>| value.as_deref() == Some("1");
         Ok((
             required(query.one("path")?)?,
+            query.one("from")?,
             on(query.one("download")?),
             on(query.one("remote")?),
         ))
     });
-    let (path, download, remote) = match asked {
+    let (path, from, download, remote) = match asked {
         Ok(asked) => asked,
         Err(err) => return error_response(err),
     };
-    match read(project, path).await {
+    match read(project, path, from).await {
         Ok(file) => {
             let mime = detect_mime(file.name(), &file.bytes);
             let served = FileBytes {
@@ -231,7 +248,9 @@ fn describe(file: DocFile) -> Value {
     let title = markdown.then(|| docs::title_of(&file.bytes)).flatten();
     data.insert("title".into(), json!(title));
     data.insert("path".into(), json!(file.path));
-    if markdown && file.bytes.len() <= DOC_TEXT_MAX_BYTES {
+    if let Some(from) = &file.linked_from {
+        data.insert("linked_from".into(), json!(from));
+    } else if markdown && file.bytes.len() <= DOC_TEXT_MAX_BYTES {
         if let Ok(content) = String::from_utf8(file.bytes) {
             data.insert("content".into(), json!(canonicalize_document(&content)));
             if let Some(why) = file.edit_refused {
@@ -242,9 +261,13 @@ fn describe(file: DocFile) -> Value {
     Value::Object(data)
 }
 
-async fn read(project: SharedProject, path: String) -> Result<DocFile, TicketError> {
+async fn read(
+    project: SharedProject,
+    path: String,
+    from: Option<String>,
+) -> Result<DocFile, TicketError> {
     without_lock(project, move |root, task_dir, _| {
-        docs::read(&root, &task_dir, &path)
+        docs::read_from(&root, &task_dir, &path, from.as_deref())
     })
     .await
 }

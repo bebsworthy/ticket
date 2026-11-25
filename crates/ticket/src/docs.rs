@@ -8,8 +8,11 @@
 //!   untracked ones that are not ignored. `[docs] exclude` of
 //!   `.ticket/config.toml` marks entries the tree leaves out; that is not
 //!   access control.
-//! - [`read`] is the **one** answer to "may this path be read, and what is
-//!   in it" (the path rule below). Every read goes through it.
+//! - [`read_from`] is the **one** answer to "may this path be read, and what
+//!   is in it" (the path rule below), and [`read`] is it without a document
+//!   the request comes from. Every read goes through it.
+//! - [`ignored_links`] says which of its links a document opens by the
+//!   exception of rule 4.
 //! - [`write`] replaces the text of a document, if it still is the one the
 //!   caller has.
 //! - [`create`] makes a new one, where the list will show it.
@@ -26,16 +29,28 @@
 //!    segment.
 //! 3. It resolves to a regular file inside the root. Where a symlink leads
 //!    elsewhere, rules 2 and 4 hold for the target too, so that a visible
-//!    link cannot open an ignored file.
+//!    symlink cannot open an ignored file.
 //! 4. Git lists exactly that path, compared byte for byte: neither a folder
 //!    that contains it nor another case counts. On a file system that does
 //!    not tell cases apart, git itself may list `Docs/a.md` for `docs/a.md`
 //!    (and miss that it ignores it), so the real spelling counts.
+//!
+//!    **The exception** (TCK-tgxb): git lists exactly that path as one it
+//!    ignores, and the document the request comes from links to it
+//!    ([`crate::doc_links`]). That document passes the rule without the
+//!    exception, so an ignored document's own links open nothing, and is one
+//!    that is rendered: markdown, UTF-8, at most [`DOC_TEXT_MAX_BYTES`]. Its
+//!    text is what is on disk now. This is for reading alone: what it lets
+//!    through is not listed, commented on, written or created. Files in a
+//!    repository of their own stay closed: git lists only its folder.
 //! 5. It is at most [`DOC_MAX_BYTES`].
 //!
 //! A path refused by 1 to 4 gets one and the same answer, so that nobody
 //! learns whether an ignored file exists. Git is asked first for the same
-//! reason: a path that git does not list is never looked up on disk.
+//! reason: a path that git lists neither way is never looked up on disk, and
+//! whether it ignores one is asked only about a path the document links to.
+//! So the order is: rules 1 and 2, git on the path, the document and its
+//! links, git's ignored files, the disk.
 //!
 //! ## A path that is not there yet
 //!
@@ -60,6 +75,7 @@ use tempfile::NamedTempFile;
 
 use crate::assets::human_size;
 use crate::consts::{ASSET_MAX_BYTES, TICKET_DIR_NAME};
+use crate::doc_links::linked_paths;
 use crate::doc_text;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::{canonicalize_document, file_hash};
@@ -89,6 +105,12 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// `git ls-files`: tracked, and untracked but not ignored; NUL-terminated.
 const LS_FILES: &[&str] = &["ls-files", "-co", "--exclude-standard", "-z", "--"];
 
+/// `git ls-files`: untracked because ignored; NUL-terminated.
+const LS_IGNORED: &[&str] = &["ls-files", "-o", "-i", "--exclude-standard", "-z", "--"];
+
+/// The most bytes of paths [`ignored_links`] gives git at once.
+const ARGS_MAX_BYTES: usize = 128 * 1024;
+
 /// The markdown of a project.
 const MARKDOWN: &[&str] = &[":(icase)*.md", ":(icase)*.markdown"];
 
@@ -116,7 +138,7 @@ pub enum Documents {
     Unavailable(String),
 }
 
-/// A file [`read`] opened.
+/// A file [`read_from`] opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocFile {
     pub path: String,
@@ -125,6 +147,9 @@ pub struct DocFile {
     /// Why [`write`] refuses it, as far as it shows without trying;
     /// completes "cannot be edited here: …".
     pub edit_refused: Option<&'static str>,
+    /// The document that links to it, when git ignores it: it is there to be
+    /// read and nothing else.
+    pub linked_from: Option<String>,
 }
 
 impl DocFile {
@@ -208,13 +233,77 @@ pub fn changed(path: &str, hash: &str, what: &str) -> TicketError {
     )
 }
 
+/// Read the file at `path`, if the path rule (module docs) lets it be read
+/// without its exception.
+pub fn read(root: &Path, task_dir: &Path, path: &str) -> Result<DocFile, TicketError> {
+    read_from(root, task_dir, path, None)
+}
+
 /// Read the file at `path`, if the path rule (module docs) lets it be read.
+/// `from` is the document the request comes from, if it says so; it is looked
+/// at only when the rule without its exception refuses.
 ///
 /// What is read is what was checked: the file is opened once, its size and
 /// stamp come from that handle, and after the open the path must still lead
 /// to that same file.
-pub fn read(root: &Path, task_dir: &Path, path: &str) -> Result<DocFile, TicketError> {
-    Ok(open(root, task_dir, path)?.describe(path))
+pub fn read_from(
+    root: &Path,
+    task_dir: &Path,
+    path: &str,
+    from: Option<&str>,
+) -> Result<DocFile, TicketError> {
+    let refused = match open(root, task_dir, path, None) {
+        Err(err) if err.kind == ErrorKind::NotFound => err,
+        found => return Ok(found?.describe(path)),
+    };
+    let Some(from) = from.filter(|_| may_ask(root, task_dir, path)) else {
+        return Err(refused);
+    };
+    let document = open(root, task_dir, from, None).ok();
+    let Some(links) = document.and_then(|document| links_of(from, &document.bytes)) else {
+        return Err(refused);
+    };
+    let file = open(root, task_dir, path, Some(&links))?.describe(path);
+    Ok(DocFile {
+        linked_from: Some(from.to_string()),
+        ..file
+    })
+}
+
+/// The paths of git-ignored files that `file` links to and that
+/// [`read_from`] opens from it, sorted; none of what is not rendered.
+///
+/// Git is asked about paths that are files on disk alone: for a folder it
+/// would list all that is in it. When it fails, none is named.
+pub fn ignored_links(root: &Path, task_dir: &Path, file: &DocFile) -> Vec<String> {
+    let links = match file.linked_from {
+        None => links_of(&file.path, &file.bytes).unwrap_or_default(),
+        Some(_) => return Vec::new(),
+    };
+    let found: Vec<(&String, Place)> = links
+        .iter()
+        .filter_map(|path| Some((path, locate(root, task_dir, path)?)))
+        .collect();
+    let asked = Listed::of(root, found.iter().map(|(path, _)| OsStr::new(path)));
+    // Apart from those: for another spelling git may answer another name.
+    let also = found.iter().filter_map(|(_, place)| place.also.as_ref());
+    let targets = Listed::of(root, also.map(|also| also.spelling.as_os_str()));
+    let (Ok(asked), Ok(targets)) = (asked, targets) else {
+        return Vec::new();
+    };
+    let ignored = found.into_iter().filter(|(path, place)| {
+        let path = path.as_bytes();
+        let passes = |names: &dyn Fn(&Listed, &[u8]) -> bool| {
+            let also = place.also.as_ref();
+            names(&asked, path) && also.is_none_or(|also| names(&targets, &also.name))
+        };
+        let plain = |listed: &Listed, name: &[u8]| listed.visible.contains(name);
+        let excepted = |listed: &Listed, name: &[u8]| {
+            plain(listed, name) || (links_to(&links, name) && listed.ignored.contains(name))
+        };
+        !passes(&plain) && passes(&excepted)
+    });
+    ignored.map(|(path, _)| path.clone()).collect()
 }
 
 /// Put the canonical text `content` into the document at `path`, whose bytes
@@ -252,7 +341,7 @@ pub fn write(
         hash => Err(changed(path, &hash, "it was opened — load it again")),
     };
 
-    let found = open(root, task_dir, path)?;
+    let found = open(root, task_dir, path, None)?;
     if let Some(why) = found.edit_refused(path) {
         return Err(refused(why));
     }
@@ -368,7 +457,7 @@ pub fn create(
             std::io::ErrorKind::AlreadyExists => exists(path),
             _ => failed(err.error),
         })?;
-    let Ok(found) = open(root, task_dir, path) else {
+    let Ok(found) = open(root, task_dir, path, None) else {
         let _one = one_at_a_time();
         let ours = saved.metadata().ok();
         let ours = ours.as_ref().and_then(FileId::from_metadata);
@@ -743,10 +832,10 @@ struct Also {
 /// Rules 2 and 3 on disk: the regular file `path` leads to, inside the root
 /// and outside the reserved places.
 fn locate(root: &Path, task_dir: &Path, path: &str) -> Option<Place> {
-    let rel = Path::new(path);
-    if !plain_relative(path) || reserved(root, task_dir, rel) {
+    if !may_ask(root, task_dir, path) {
         return None;
     }
+    let rel = Path::new(path);
     let asked = root.join(rel);
     let file = asked.canonicalize().ok()?;
     let real = file.strip_prefix(root).ok()?;
@@ -810,6 +899,7 @@ impl Opened {
             stamp: stamp(&self.meta),
             edit_refused: self.edit_refused(path),
             bytes: self.bytes,
+            linked_from: None,
         }
     }
 
@@ -845,14 +935,27 @@ fn hard_links(_: &Metadata) -> u64 {
     1
 }
 
-/// Open the file at `path`, by the path rule.
-fn open(root: &Path, task_dir: &Path, path: &str) -> Result<Opened, TicketError> {
+/// Rules 1 and 2, of the path alone.
+fn may_ask(root: &Path, task_dir: &Path, path: &str) -> bool {
+    plain_relative(path) && !reserved(root, task_dir, Path::new(path))
+}
+
+/// Open the file at `path`, by the path rule; with the `links` of the
+/// document the request comes from, its exception too.
+fn open(
+    root: &Path,
+    task_dir: &Path,
+    path: &str,
+    links: Option<&BTreeSet<String>>,
+) -> Result<Opened, TicketError> {
     // 1 and 2, then git on the asked path (4), then the disk (3).
-    if !plain_relative(path) || reserved(root, task_dir, Path::new(path)) {
+    if !may_ask(root, task_dir, path) {
         return Err(not_readable());
     }
     let lists = |spelling: &OsStr, name: &[u8]| {
-        listed_exactly(root, &[spelling]).is_ok_and(|found| found.contains(name))
+        let names =
+            |command| names_of(root, command, &[spelling]).is_ok_and(|found| found.contains(name));
+        links.is_some_and(|links| links_to(links, name) && names(LS_IGNORED)) || names(LS_FILES)
     };
     if !lists(OsStr::new(path), path.as_bytes()) {
         return Err(not_readable());
@@ -864,6 +967,19 @@ fn open(root: &Path, task_dir: &Path, path: &str) -> Result<Opened, TicketError>
         }
     }
     take(root, task_dir, path, place)
+}
+
+/// Where the document at `path` leads; `None` for what is not rendered.
+fn links_of(path: &str, bytes: &[u8]) -> Option<BTreeSet<String>> {
+    if !is_markdown(path) || bytes.len() > DOC_TEXT_MAX_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some(linked_paths(path, text))
+}
+
+fn links_to(links: &BTreeSet<String>, name: &[u8]) -> bool {
+    std::str::from_utf8(name).is_ok_and(|name| links.contains(name))
 }
 
 /// How often [`take`] looks at a file that is replaced under it.
@@ -964,14 +1080,62 @@ fn split_names(stdout: &[u8]) -> BTreeSet<Vec<u8>> {
 /// Rule 4 for several paths: those names git lists, as it spells them. The
 /// caller looks its own up byte for byte.
 fn listed_exactly(root: &Path, paths: &[&OsStr]) -> Result<HashSet<Vec<u8>>, TicketError> {
+    names_of(root, LS_FILES, paths)
+}
+
+/// What `command` ([`LS_FILES`], [`LS_IGNORED`]) lists of `paths`.
+fn names_of(
+    root: &Path,
+    command: &[&str],
+    paths: &[&OsStr],
+) -> Result<HashSet<Vec<u8>>, TicketError> {
     let args = std::iter::once(OsStr::new("--literal-pathspecs"))
-        .chain(LS_FILES.iter().map(OsStr::new))
+        .chain(command.iter().map(OsStr::new))
         .chain(paths.iter().copied());
     let out = run_plain_bytes(root, args)?;
     if !out.status.success() {
         return Err(not_readable());
     }
     Ok(split_names(&out.stdout).into_iter().collect())
+}
+
+/// What git lists of many paths: those it sees, and of the others those it
+/// ignores.
+struct Listed {
+    visible: HashSet<Vec<u8>>,
+    ignored: HashSet<Vec<u8>>,
+}
+
+impl Listed {
+    fn of<'a>(root: &Path, paths: impl Iterator<Item = &'a OsStr>) -> Result<Self, TicketError> {
+        let mut paths: Vec<&OsStr> = paths.collect();
+        let visible = names_of_many(root, LS_FILES, &paths)?;
+        paths.retain(|path| !visible.contains(&os_bytes(path)));
+        let ignored = names_of_many(root, LS_IGNORED, &paths)?;
+        Ok(Listed { visible, ignored })
+    }
+}
+
+/// [`names_of`], of no more at once than an argument list takes.
+fn names_of_many(
+    root: &Path,
+    command: &[&str],
+    paths: &[&OsStr],
+) -> Result<HashSet<Vec<u8>>, TicketError> {
+    let mut names = HashSet::new();
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let mut room = ARGS_MAX_BYTES;
+        let fitting = rest.iter().take_while(|path| {
+            let fits = path.len() < room;
+            room = room.saturating_sub(path.len() + 1);
+            fits
+        });
+        let (batch, later) = rest.split_at(fitting.count().max(1));
+        names.extend(names_of(root, command, batch)?);
+        rest = later;
+    }
+    Ok(names)
 }
 
 fn launch_reason(err: &TicketError) -> String {

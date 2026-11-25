@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-tgxb — A document shows the git-ignored files it links to.** Images show
+  in the Docs view and links open, whatever the file's type, as long as a
+  document that git sees links there; nothing else git ignores is served. Such a
+  file is only read: it is not in the tree, and ignored markdown is shown as a
+  file. The same people can edit documents, so whoever reaches the server can
+  link to `.env` and read it (SPEC §7 "What can be read"). New dependency:
+  `pulldown-cmark`.
 - **TCK-abyx — No dialog's timer outlives its unit test file.** Each file waits
   30 ms at its end, so that bits-ui's reset of the body's style finds a document.
 - **TCK-tgeg — `skill install` adds no second copy of the block.** When

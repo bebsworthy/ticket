@@ -121,6 +121,11 @@ fn a_project_without_git_says_why_it_has_no_documents() {
         None,
     );
     assert_eq!((code, &body["error"]["code"]), (404, &json!("not-found")));
+    put(&server.root, "links.md", "[x](README.md)\n");
+    for route in ["file", "raw"] {
+        let path = format!("/api/projects/TCK/docs/{route}?path=README.md&from=links.md");
+        assert_eq!(http_get(server.port, &path).status, 404, "{route}");
+    }
 }
 
 #[test]
@@ -129,7 +134,22 @@ fn a_refused_path_reads_the_same_whatever_is_there() {
         return;
     }
     let server = served();
+    put(
+        &server.root,
+        ".gitignore",
+        "/.ticket/\n.env\nlogs/\n*.log\n",
+    );
     put(&server.root, ".env", "SECRET=1\n");
+    put(&server.root, "docs/tasks/a.txt", "a\n");
+    put(&server.root, "opens.md", "[env](.env)\n");
+    put(&server.root, "notes.txt", "[env](.env)\n");
+    put(&server.root, "logs/own.md", "[env](../.env)\n");
+    put(
+        &server.root,
+        "closed.md",
+        "[g](.git/config) [t](.ticket/config.toml) [a](docs/tasks/a.txt) [l](gone.log) [f](logs) \
+         [r](../registry/projects.toml) [p](/etc/passwd) `[e](.env)` [o](logs/own.md)\n",
+    );
     let body = |route: &str, path: &str| -> Reply {
         http_get(
             server.port,
@@ -157,9 +177,130 @@ fn a_refused_path_reads_the_same_whatever_is_there() {
             assert_eq!(refused.status, 404, "{route} {path}");
             assert_eq!(refused.body, missing.body, "{route} {path}");
         }
+        // With a document it comes from: one that does not link there, that
+        // links to what stays closed, or that is none.
+        for (path, from) in [
+            ("nope.md", "README.md"),
+            (".env", "README.md"),
+            (".env", "closed.md"),
+            (".git/config", "closed.md"),
+            (".ticket/config.toml", "closed.md"),
+            ("docs/tasks/a.txt", "closed.md"),
+            ("gone.log", "closed.md"),
+            ("logs", "closed.md"),
+            ("../registry/projects.toml", "closed.md"),
+            ("%2Fetc%2Fpasswd", "closed.md"),
+            (".env", ""),
+            (".env", "nope.md"),
+            (".env", "logs/own.md"),
+            (".env", "notes.txt"),
+            (".env", "docs"),
+            (".env", "..%2fREADME.md"),
+            (".env", "opens.md%00"),
+        ] {
+            let refused = body(route, &format!("{path}&from={from}"));
+            assert_eq!(refused.status, 404, "{route} {path} {from}");
+            assert_eq!(refused.body, missing.body, "{route} {path} {from}");
+        }
+        assert_eq!(body(route, ".env&from=opens.md").status, 200);
+        for query in ["from=opens.md&from=opens.md", "from=%ff", "from=%2"] {
+            assert_eq!(body(route, &format!(".env&{query}")).status, 422, "{query}");
+        }
     }
     let get = |path: &str| request(server.port, "GET", path, &[], None).status;
     assert_eq!(get("/api/projects/TCK/docs/file?path=%ff"), 422);
+}
+
+/// TCK-tgxb: what git ignores and a document links to is read, and no more.
+#[test]
+fn an_ignored_file_is_served_from_a_document_that_links_to_it() {
+    if !require_git() {
+        return;
+    }
+    let server = served();
+    let (port, root) = (server.port, &server.root);
+    put(root, ".gitignore", "/.ticket/\n.env\nlocal/\n");
+    put(root, "local/a b.png", b"\x89PNG\r\n\x1a\nrest");
+    put(root, "local/hidden.md", "# Hidden\n");
+    let text = "# Report\n\n![a](../local/a%20b.png) [h](/local/hidden.md) [s](../README.md)\n";
+    put(root, "docs/report.md", text);
+    let file = "/api/projects/TCK/docs/file";
+    let raw = "/api/projects/TCK/docs/raw";
+
+    let report = data(port, &format!("{file}?path=docs/report.md"));
+    let opens = json!(["local/a b.png", "local/hidden.md"]);
+    assert_eq!(report["ignored_links"], opens);
+    assert!(report.get("linked_from").is_none(), "{report}");
+    let readme = data(port, &format!("{file}?path=README.md"));
+    assert!(readme.get("ignored_links").is_none(), "{readme}");
+    // For what git sees `from` changes nothing.
+    let from = "from=docs%2Freport.md";
+    assert_eq!(data(port, &format!("{file}?path=README.md&{from}")), readme);
+
+    let png = data(port, &format!("{file}?path=local/a+b.png&{from}"));
+    assert_eq!(png["linked_from"], json!("docs/report.md"));
+    assert_eq!(png["kind"], json!("image"));
+    // Markdown is a file like any other: not to be read as a document,
+    // commented on or edited.
+    let hidden = data(port, &format!("{file}?path=local/hidden.md&{from}"));
+    assert_eq!(
+        hidden,
+        json!({
+            "path": "local/hidden.md",
+            "title": "Hidden",
+            "kind": "markdown",
+            "mime": "text/markdown",
+            "size": 9,
+            "stamp": hidden["stamp"],
+            "hash": ticket::hashes::file_hash(b"# Hidden\n"),
+            "linked_from": "docs/report.md",
+        })
+    );
+    let body = json!({ "path": "local/hidden.md", "hash": hidden["hash"], "content": "# X\n" });
+    assert_eq!(status(port, "PUT", file, Some(&body.to_string())).0, 404);
+    let body = json!({
+        "path": "local/hidden.md", "hash": hidden["hash"], "from": "1:1", "to": "1:3", "text": "x",
+    });
+    let comments = "/api/projects/TCK/docs/comments";
+    assert_eq!(
+        status(port, "POST", comments, Some(&body.to_string())).0,
+        404
+    );
+
+    // The bytes, under the rules of every other file's.
+    put(root, "local.png", b"\x89PNG\r\n\x1a\nrest");
+    for flags in ["", "&download=1", "&remote=1"] {
+        let seen = http_get(port, &format!("{raw}?path=local.png{flags}"));
+        let served = http_get(port, &format!("{raw}?path=local/a%20b.png&{from}{flags}"));
+        assert_eq!((served.status, &served.body), (200, &seen.body));
+        let but_name = |reply: &Reply| -> Vec<(String, String)> {
+            let rules = rules(reply).into_iter().cloned();
+            rules
+                .map(|(k, v)| {
+                    (
+                        k,
+                        v.replace("a b.png", "local.png")
+                            .replace("a%20b.png", "local.png"),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(but_name(&served), but_name(&seen), "{flags}");
+        let etag = served.header("etag").to_string();
+        let path = format!("{raw}?path=local/a%20b.png&{from}{flags}");
+        let again = request(port, "GET", &path, &[("If-None-Match", &etag)], None);
+        assert_eq!(again.status, 304);
+    }
+
+    // A save and a create answer what the new text opens.
+    let body = json!({ "path": "docs/report.md", "hash": report["hash"], "content": "[h](../local/hidden.md)\n" });
+    let saved = ok(port, "PUT", file, Some(&body.to_string()));
+    assert_eq!(saved["ignored_links"], json!(["local/hidden.md"]));
+    let body = json!({ "path": "docs/new.md", "content": "![a](<../local/a b.png>)\n" });
+    let made = ok(port, "POST", file, Some(&body.to_string()));
+    assert_eq!(made["ignored_links"], json!(["local/a b.png"]));
+    let gone = http_get(port, &format!("{raw}?path=local/a%20b.png&{from}"));
+    assert_eq!(gone.status, 404);
 }
 
 /// The reply's headers but for the clock's.

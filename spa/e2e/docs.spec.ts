@@ -148,20 +148,17 @@ test.describe("project documents", () => {
 
   test("broken links show before a click, and an external one says so", async ({ page }) => {
     await guide(page);
-    for (const [name, why] of [
-      ["gone", "docs/gone.md: not found"],
-      ["secret", "secret.md: not found"], // ignored: the same as missing
-    ] as const) {
-      const broken = doc(page).locator("a.md-broken", { hasText: name });
-      await expect(broken).toHaveAttribute("title", why);
-      expect(await broken.evaluate((el) => getComputedStyle(el, "::after").content)).toContain("⚠");
-      await broken.click({ force: true }); // aria-disabled
-      await expect(page).toHaveURL(`${p.base}/DOC/docs/docs/guide.md`);
-    }
+    const broken = doc(page).locator("a.md-broken");
+    await expect(broken).toHaveText("gone");
+    await expect(broken).toHaveAttribute("title", "docs/gone.md: not found");
+    expect(await broken.evaluate((el) => getComputedStyle(el, "::after").content)).toContain("⚠");
+    await broken.click({ force: true }); // aria-disabled
+    await expect(page).toHaveURL(`${p.base}/DOC/docs/docs/guide.md`);
     const site = doc(page).locator("a.md-ext");
     await expect(site).toHaveAttribute("target", "_blank");
     expect(await site.evaluate((el) => getComputedStyle(el, "::after").content)).toContain("↗");
-    // The server says the same of an ignored file and a missing one.
+    // Not asked for from the document that links to it, the server says the
+    // same of an ignored file and a missing one.
     const bodies = [];
     for (const path of ["secret.md", "gone.md", ".ticket/config.toml", ".git/config"]) {
       const response = await page.request.get(`${p.base}/api/projects/DOC/docs/file?path=${path}`);
@@ -169,6 +166,47 @@ test.describe("project documents", () => {
       bodies.push(await response.text());
     }
     expect(new Set(bodies).size).toBe(1);
+  });
+
+  test("ignored files a document links to: the image shows, the files open, and only from it", async ({ page }) => {
+    await guide(page);
+    const image = doc(page).getByRole("img", { name: "shot" });
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(40);
+
+    await link(page, "log").click();
+    const log = `${p.base}/DOC/docs/shots/run.log?from=docs%2Fguide.md`;
+    const note = page.getByTestId("docs-ignored-note");
+    await expect(page).toHaveURL(log);
+    await expect(note).toHaveText("Git ignores this file; docs/guide.md links to it");
+    await expect(page.getByTestId("asset-viewer-body")).toContainText("ran");
+    await page.reload();
+    await expect(page.getByTestId("asset-viewer-body")).toContainText("ran");
+    const download = page.waitForEvent("download");
+    await page.getByTestId("docs-download").click();
+    expect((await download).suggestedFilename()).toBe("run.log");
+    expect(await (await download).failure()).toBeNull();
+    // Its own address opens nothing, and Back is the file again.
+    await page.evaluate(() => history.pushState(null, "", location.pathname));
+    await page.reload();
+    await expect(page.getByTestId("docs-missing")).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(log);
+    await expect(note).toBeVisible();
+    await note.getByRole("link").click();
+    await expect(doc(page).locator("h1")).toHaveText("The guide");
+    await page.goBack();
+    await expect(note).toBeVisible();
+    await page.goBack();
+    await expect(doc(page).locator("h1")).toHaveText("The guide");
+
+    // Markdown is a file like the others: nothing to edit or to comment on.
+    await link(page, "secret").click();
+    await expect(page).toHaveURL(`${p.base}/DOC/docs/secret.md?from=docs%2Fguide.md`);
+    await expect(note).toBeVisible();
+    await expect(page.getByTestId("asset-viewer-body")).toContainText("# Secret");
+    await expect(page.getByTestId("editor-edit")).toHaveCount(0);
+    await expect(row(page, "secret.md")).toHaveCount(0);
   });
 
   test("the filter and the palette", async ({ page }) => {

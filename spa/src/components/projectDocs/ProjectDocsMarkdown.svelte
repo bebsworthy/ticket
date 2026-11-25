@@ -30,6 +30,7 @@
     readonly = false,
     plain = false,
     index,
+    ignored,
     actions,
     onrendered,
     onDraft,
@@ -46,6 +47,8 @@
     plain?: boolean;
     /** Steady: a new one renders the document again. */
     index: DocIndex;
+    /** The files git ignores that it opens. Steady, as `index`. */
+    ignored: ReadonlySet<string>;
     actions?: Snippet;
     onrendered: (root: HTMLElement) => void;
     onDraft: (unsaved: boolean) => void;
@@ -54,7 +57,7 @@
 
   const subject = $derived(documentComments(code, path));
   const refs = $derived({ code });
-  const page = $derived(docPage(code, path, index));
+  const page = $derived(docPage(code, path, index, ignored));
 
   let filter: CommentFilter = $state("open");
   const flags = $derived(filterFlags(filter));

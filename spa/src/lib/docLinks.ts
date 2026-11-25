@@ -1,6 +1,9 @@
 // Where the links of a project document lead (TCK-k59a). Pure: the document
 // list is the only thing it knows of the project, so a file that is no
-// document is not checked here; its page says when there is none.
+// document is not checked here; its page says when there is none. Of the files
+// git ignores it knows those the server opens from this document (TCK-tgxb),
+// by the same resolution: `tests/fixtures/doc-links.json` pins it to the Rust
+// one (doc_links.rs).
 
 import type { LinkTarget } from "./markdown/render.ts";
 
@@ -32,6 +35,17 @@ export function docHref(code: string, path: string, fragment = ""): string {
   return page.join("/") + (fragment === "" ? "" : `#${fragment}`);
 }
 
+/** The page of a file git ignores, which opens because the document `from`
+ * links to it (TCK-tgxb). */
+export function ignoredHref(code: string, path: string, from: string): string {
+  return `${docHref(code, path)}?${new URLSearchParams({ from })}`;
+}
+
+/** The document the page with the query `search` was opened from. */
+export function openedFrom(search: string): string | undefined {
+  return new URLSearchParams(search).get("from") ?? undefined;
+}
+
 /** The page that makes a document in `folder` (TCK-xrwq). */
 export function newDocHref(code: string, folder: string): string {
   return `${docHref(code, folder)}?new`;
@@ -56,28 +70,44 @@ export function isMarkdownPath(path: string): boolean {
   return /\.(?:md|markdown)$/i.test(path);
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 /** `main.rs:12`, `src/main.rs:12-20`: a place in a file, not a scheme. */
 const LINE = /:\d+(?:[-:]\d+)?$/;
 const FILE_AND_LINE = /^[^/:]*\.[^/:]*:\d+(?:[-:]\d+)?$/;
 
-/** `href` of the document at `docPath`. The URL's scheme was checked
- * (`safeUrl`) by the renderer. */
-export function resolveDocLink(docPath: string, href: string, index: DocIndex): LinkTarget {
+/** A scheme or a host, outside the project. */
+function external(url: string): boolean {
+  return url.startsWith("//") || (SCHEME.test(url) && !FILE_AND_LINE.test(url.split(/[?#]/, 1)[0] as string));
+}
+
+/** `href` of the document at `docPath`, which opens the `ignored` files. The
+ * URL's scheme was checked (`safeUrl`) by the renderer. */
+export function resolveDocLink(
+  docPath: string,
+  href: string,
+  index: DocIndex,
+  ignored: ReadonlySet<string> = NONE,
+): LinkTarget {
   const url = href.trim();
-  if (url.startsWith("//") || (SCHEME.test(url) && !FILE_AND_LINE.test(url.split(/[?#]/, 1)[0] as string))) {
-    return { kind: "external", href: url };
-  }
+  if (external(url)) return { kind: "external", href: url };
   const hash = url.indexOf("#");
   const fragment = hash === -1 ? "" : url.slice(hash + 1);
   const written = decode((hash === -1 ? url : url.slice(0, hash)).split("?", 1)[0] as string);
   if (written === "") return { kind: "fragment", fragment };
   const path = join(docPath, written);
   if (path === null) return { kind: "broken", why: `${written}: outside the project` };
-  return target(path, fragment, index);
+  return target(docPath, path, fragment, index, ignored);
 }
 
-function target(path: string, fragment: string, index: DocIndex): LinkTarget {
+function target(
+  docPath: string,
+  path: string,
+  fragment: string,
+  index: DocIndex,
+  ignored: ReadonlySet<string>,
+): LinkTarget {
   const { code } = index;
   if (index.documents.has(path)) return { kind: "page", href: docHref(code, path, fragment) };
   if (path === index.taskDir || path.startsWith(`${index.taskDir}/`)) {
@@ -88,6 +118,9 @@ function target(path: string, fragment: string, index: DocIndex): LinkTarget {
   if (path === "" || index.folders.has(path)) return { kind: "page", href: docHref(code, path) };
   const file = path.replace(LINE, "");
   if (file !== path && index.documents.has(file)) return { kind: "page", href: docHref(code, file) };
+  for (const at of [path, file]) {
+    if (ignored.has(at)) return { kind: "page", href: ignoredHref(code, at, docPath), file: true };
+  }
   if (isMarkdownPath(file)) return { kind: "broken", why: `${file}: not found` };
   return { kind: "page", href: docHref(code, file), file: true };
 }
@@ -103,7 +136,9 @@ function ticketOf(rest: string, code: string): string | null {
 
 /** The path an image names, for the raw route; null outside the project. */
 export function resolveDocImage(docPath: string, src: string): string | null {
-  const written = decode(src.trim().split(/[?#]/, 1)[0] as string);
+  const url = src.trim();
+  if (external(url)) return null;
+  const written = decode(url.split(/[?#]/, 1)[0] as string);
   return written === "" ? null : join(docPath, written);
 }
 

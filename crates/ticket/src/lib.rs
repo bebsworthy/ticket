@@ -31,6 +31,7 @@ pub mod consts;
 pub mod discussion;
 pub mod doc_comment_log;
 pub mod doc_comments;
+pub mod doc_links;
 pub(crate) mod doc_text;
 pub mod docs;
 #[cfg(feature = "embeddings")]

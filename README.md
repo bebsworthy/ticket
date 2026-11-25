@@ -218,14 +218,16 @@ yours):
 
 There is no login. **Anyone your tailnet lets reach that name can read and
 change every registered project**, and read every file git sees in it, not
-only tickets (a tracked `.env` too; what git ignores stays unreadable). They
-can also edit every markdown file git sees and create new ones, `AGENTS.md`,
-`CLAUDE.md` and skills included: **agents follow those, so whoever reaches the server can change what
-your agents do.** So share neither the machine nor the port with people
-you would not give your laptop to, and never use `tailscale funnel`, which
-opens it to the internet. List only names that you control. Any other tunnel or reverse proxy works the same way if it passes
-the browser's `Host` header on unchanged. An SSH port forward to `localhost`
-needs no setting.
+only tickets (a tracked `.env` too). What git ignores is readable where one of
+the project's markdown files links to it. They can also edit every markdown
+file git sees and create new ones, so they can write such a link, to `.env`
+say, and read it. `AGENTS.md`, `CLAUDE.md` and skills are among those files:
+**agents follow those, so whoever reaches the server can change what your
+agents do.** So share neither the machine nor the port with people you would
+not give your laptop to, and never use `tailscale funnel`, which opens it to
+the internet. List only names that you control. Any other tunnel or reverse
+proxy works the same way if it passes the browser's `Host` header on
+unchanged. An SSH port forward to `localhost` needs no setting.
 
 ### macOS menubar app
 

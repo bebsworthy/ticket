@@ -50,14 +50,21 @@ export interface DocFile {
   /** Only of markdown: where they are in what this answers. */
   comments?: DocComment[];
   comments_error?: string;
+  /** With `content`: the files it links to that git ignores and it opens
+   * (TCK-tgxb). */
+  ignored_links?: string[];
+  /** Git ignores it: the document that links to it. Then none of `content`,
+   * `edit_refused`, `comments`, markdown or not. */
+  linked_from?: string;
 }
 
 export function docsList(code: string): Promise<DocList> {
   return request("GET", "/api/docs", undefined, code);
 }
 
-export function docFile(code: string, path: string): Promise<DocFile> {
-  return request("GET", withQuery("/api/docs/file", { path }), undefined, code);
+/** `from`: the document it is opened from, for a file git ignores. */
+export function docFile(code: string, path: string, from?: string): Promise<DocFile> {
+  return request("GET", withQuery("/api/docs/file", { path, from }), undefined, code);
 }
 
 /** Replace the text of `path`. `hash` is that of the file `content` was made
@@ -96,7 +103,8 @@ export function docCommentDelete(code: string, cid: string): Promise<DocComment>
   return request("DELETE", `/api/docs/comments/${encodeURIComponent(cid)}`, undefined, code);
 }
 
-/** The URL of a file's bytes (the asset byte routes' rules). */
-export function docRawUrl(code: string, path: string): string {
-  return projectApiPath(withQuery("/api/docs/raw", { path }), code);
+/** The URL of a file's bytes (the asset byte routes' rules); `from` as for
+ * `docFile`. */
+export function docRawUrl(code: string, path: string, from?: string): string {
+  return projectApiPath(withQuery("/api/docs/raw", { path, from }), code);
 }

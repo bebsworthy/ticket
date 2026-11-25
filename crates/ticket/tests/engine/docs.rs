@@ -6,7 +6,10 @@ use common::{commit_all, git, git_raw, require_git, Sandbox};
 
 use std::path::Path;
 
-use ticket::docs::{list, read, title_of, DocEntry, DocFile, Documents, DOC_MAX_BYTES};
+use ticket::docs::{
+    ignored_links, list, read, read_from, title_of, DocEntry, DocFile, Documents, DOC_MAX_BYTES,
+    DOC_TEXT_MAX_BYTES,
+};
 use ticket::error::{ErrorKind, TicketError};
 use ticket::project::config::config_path;
 
@@ -549,4 +552,478 @@ fn the_title_is_the_first_heading() {
     }
     let late = format!("{}\n# Late\n", "x".repeat(9000));
     assert_eq!(title_of(late.as_bytes()), None);
+}
+
+// --- git-ignored files a document links to (TCK-tgxb) ------------------------
+
+fn open_from(sandbox: &Sandbox, path: &str, from: &str) -> Result<DocFile, TicketError> {
+    let (root, task_dir) = places(sandbox);
+    read_from(&root, &task_dir, path, Some(from))
+}
+
+fn refusal_from(sandbox: &Sandbox, path: &str, from: &str) -> (ErrorKind, String, String) {
+    let err = match open_from(sandbox, path, from) {
+        Ok(file) => panic!("{path:?} from {from:?} opened: {file:?}"),
+        Err(err) => err,
+    };
+    (err.kind, err.message, err.details.to_string())
+}
+
+/// What `doc` opens of what git ignores.
+fn opens(sandbox: &Sandbox, doc: &str) -> Vec<String> {
+    let (root, task_dir) = places(sandbox);
+    let file = open(sandbox, doc).expect("document");
+    ignored_links(&root, &task_dir, &file)
+}
+
+#[test]
+fn an_ignored_file_opens_from_a_document_that_links_to_it() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    put(
+        root,
+        ".gitignore",
+        "/.ticket/\n.env\nignored/\n*.log\n*.log:7\n",
+    );
+    for (path, text) in [
+        ("docs/ignored/a b.png", "png"),
+        ("docs/ignored/na\u{ef}f.png", "na\u{ef}f"),
+        ("docs/ignored/hidden.md", "# Hidden\n\n[on](next.log)\n"),
+        ("docs/ignored/next.log", "next"),
+        ("docs/run.log", "log"),
+        ("docs/odd.log:7", "a name with a line"),
+        ("docs/unlinked.log", "unlinked"),
+        ("ignored/note.txt", "note"),
+        (".env", "SECRET=1\n"),
+    ] {
+        put(root, path, text);
+    }
+    // Uncommitted, as it is on disk now.
+    put(
+        root,
+        "docs/report.md",
+        "# Report\n\n![a](ignored/a%20b.png) ![n](ignored/na\u{ef}f.png) [h](ignored/hidden.md#x)\n\
+         [log](./run.log:12-20) [odd](./odd.log:7) [note][n] [env](../.env) `[no](unlinked.log)`\n\
+         [spec](SPEC.md) [source](../src/lib.rs) [gone](gone.log) [folder](ignored/) \n\n\
+         ```\n[no](unlinked.log)\n```\n\n[n]: /ignored/note.txt\n",
+    );
+    let want = [
+        (".env", "SECRET=1\n"),
+        ("docs/ignored/a b.png", "png"),
+        ("docs/ignored/hidden.md", "# Hidden\n\n[on](next.log)\n"),
+        ("docs/ignored/na\u{ef}f.png", "na\u{ef}f"),
+        ("docs/odd.log:7", "a name with a line"),
+        ("docs/run.log", "log"),
+        ("ignored/note.txt", "note"),
+    ];
+    for (path, text) in want {
+        let file = open_from(&sandbox, path, "docs/report.md").expect(path);
+        assert_eq!(
+            (file.path.as_str(), file.bytes.as_slice()),
+            (path, text.as_bytes())
+        );
+        assert_eq!(file.linked_from.as_deref(), Some("docs/report.md"));
+    }
+    assert_eq!(
+        opens(&sandbox, "docs/report.md"),
+        want.map(|(path, _)| path)
+    );
+    assert!(opens(&sandbox, "README.md").is_empty());
+
+    // Without the document, as ever; what is seen opens as ever with it.
+    let no = refusal(&sandbox, "nope.md");
+    for (path, _) in want {
+        assert_eq!(refusal(&sandbox, path), no, "{path}");
+    }
+    for from in ["docs/report.md", "nope.md", "", "../x.md", "\0"] {
+        let file = open_from(&sandbox, "docs/SPEC.md", from).expect("seen");
+        assert_eq!(file.linked_from, None, "{from:?}");
+    }
+
+    // Not linked, linked in code alone, linked by another document alone;
+    // missing, a folder, another case.
+    for path in [
+        "docs/unlinked.log",
+        "docs/ignored/next.log",
+        "docs/gone.log",
+        "docs/ignored",
+        "docs/ignored/",
+        "docs/Ignored/hidden.md",
+        "docs/RUN.log",
+        "docs/nope.md",
+    ] {
+        assert_eq!(refusal_from(&sandbox, path, "docs/report.md"), no, "{path}");
+    }
+    assert_eq!(refusal_from(&sandbox, "docs/run.log", "README.md"), no);
+    // The link is gone: so is the file.
+    put(root, "docs/report.md", "# Report\n");
+    assert_eq!(refusal_from(&sandbox, "docs/run.log", "docs/report.md"), no);
+    assert!(opens(&sandbox, "docs/report.md").is_empty());
+}
+
+#[test]
+fn only_a_rendered_document_git_sees_opens_an_ignored_file() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    let link = "[x](/ignored/x.txt)\n";
+    put(root, "ignored/x.txt", "x");
+    put(root, "good.md", link);
+    put(root, "good.MARKDOWN", link);
+    put(root, "ignored/own.md", link);
+    put(root, "by-ignored.md", "[own](ignored/own.md)\n");
+    put(root, "notes.txt", link);
+    put(root, "folder.md/inner.txt", "x");
+    put(root, ".ticket/x.md", link);
+    put(root, "docs/tasks/TCK-0001-X/ticket.md", link);
+    git(root, &["add", "-f", "docs/tasks/TCK-0001-X/ticket.md"]);
+    std::fs::write(root.join("latin.md"), b"[x](/ignored/x.txt) caf\xe9\n").expect("write");
+    // At 1 MiB it is rendered, one byte over it is not.
+    let filled = |len: usize| format!("{link}{}", "a".repeat(len - link.len()));
+    put(root, "full.md", &filled(DOC_TEXT_MAX_BYTES));
+    put(root, "over.md", &filled(DOC_TEXT_MAX_BYTES + 1));
+
+    for from in ["good.md", "good.MARKDOWN", "full.md"] {
+        assert!(open_from(&sandbox, "ignored/x.txt", from).is_ok(), "{from}");
+        assert_eq!(opens(&sandbox, from), ["ignored/x.txt"], "{from}");
+    }
+    // `[docs] exclude` is no access control here either.
+    let config = config_path(root);
+    let text = std::fs::read_to_string(&config).expect("config");
+    std::fs::write(
+        &config,
+        format!("{text}\n[docs]\nexclude = [\"good.md\"]\n"),
+    )
+    .expect("write");
+    assert!(open_from(&sandbox, "ignored/x.txt", "good.md").is_ok());
+
+    let no = refusal(&sandbox, "nope.md");
+    assert!(open_from(&sandbox, "ignored/own.md", "by-ignored.md").is_ok());
+    for from in [
+        "",
+        "nope.md",
+        "ignored/own.md",
+        "by-ignored.md",
+        "notes.txt",
+        "folder.md",
+        ".ticket/x.md",
+        "docs/tasks/TCK-0001-X/ticket.md",
+        "latin.md",
+        "over.md",
+        "Good.md",
+        "./good.md",
+        "/good.md",
+        "docs/../good.md",
+        "good.md\0",
+        "../good.md",
+    ] {
+        assert_eq!(
+            refusal_from(&sandbox, "ignored/x.txt", from),
+            no,
+            "{from:?}"
+        );
+    }
+    for doc in ["notes.txt", "latin.md", "over.md"] {
+        assert!(opens(&sandbox, doc).is_empty(), "{doc}");
+    }
+    let (canon, task_dir) = places(&sandbox);
+    let own = open_from(&sandbox, "ignored/own.md", "by-ignored.md").expect("own");
+    assert!(ignored_links(&canon, &task_dir, &own).is_empty());
+}
+
+#[test]
+fn a_link_opens_nothing_else_the_path_rule_refuses() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    put(
+        root,
+        ".gitignore",
+        "/.ticket/\n/ignored/\n/docs/tasks/\n/nested/\n*.log\n",
+    );
+    put(root, ".ticket/own.txt", "own");
+    put(root, "docs/tasks/TCK-0001-X/ticket.md", "# Ticket\n");
+    put(root, "ignored/.git/config", "x");
+    put(root, "nested/own.txt", "own");
+    git(&root.join("nested"), &["init", "-q", "-b", "main"]);
+    put(root, "nested2/ignored/own.txt", "own");
+    git(&root.join("nested2"), &["init", "-q", "-b", "main"]);
+    let outside = sandbox.world().dir("outside");
+    put(&outside, "secret.txt", "outside");
+    let refused = [
+        ".git/config",
+        ".GIT/config",
+        "ignored/.git/config",
+        ".ticket/config.toml",
+        ".Ticket/config.toml",
+        ".ticket/own.txt",
+        ".ticket/ticket.db",
+        "docs/tasks/TCK-0001-X/ticket.md",
+        "docs/Tasks/TCK-0001-X/ticket.md",
+        "../outside/secret.txt",
+        "ignored/../../outside/secret.txt",
+        "ignored",
+        "nested",
+        "nested/own.txt",
+        "nested2/ignored/own.txt",
+        "readme.md",
+        "ignored/back\\slash.txt",
+        "ignored/x\0.txt",
+        "*",
+        ":/ignored/x.txt",
+    ];
+    let mut links: Vec<String> = refused
+        .iter()
+        .map(|path| format!("[x](</{path}>)\n"))
+        .collect();
+    links.push(format!("[x]({})\n", outside.join("secret.txt").display()));
+    links.push("[x](../outside/secret.txt) [x](%2e%2e/outside/secret.txt)\n".into());
+    // A null in a link is an escape.
+    let all = links.concat().replace('\0', "%00");
+    put(root, "all.md", &all);
+    let no = refusal(&sandbox, "nope.md");
+    for path in refused {
+        assert_eq!(refusal_from(&sandbox, path, "all.md"), no, "{path:?}");
+    }
+    let absolute = outside.join("secret.txt");
+    let absolute = absolute.to_str().expect("utf8");
+    assert_eq!(refusal_from(&sandbox, absolute, "all.md"), no);
+    assert!(opens(&sandbox, "all.md").is_empty());
+
+    // Where git believes another case is the same file.
+    put(root, "ignored/x.txt", "x");
+    put(
+        root,
+        "cases.md",
+        "[x](Ignored/x.txt) [y](ignored/X.txt) [z](Docs/run.log)\n",
+    );
+    for ignorecase in ["true", "false"] {
+        git(root, &["config", "core.ignorecase", ignorecase]);
+        for path in [
+            "Ignored/x.txt",
+            "ignored/X.txt",
+            "ignored/x.txt",
+            "Docs/run.log",
+        ] {
+            assert_eq!(refusal_from(&sandbox, path, "cases.md"), no, "{path}");
+        }
+        assert!(opens(&sandbox, "cases.md").is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_needs_a_link_to_its_ignored_target_too() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    put(root, "ignored/x.txt", "x");
+    put(root, "docs/tasks/TCK-0001-X/a.txt", "a");
+    let outside = sandbox.world().dir("outside");
+    put(&outside, "secret.txt", "outside");
+    link(root, "to-x.txt", "ignored/x.txt");
+    link(root, "ignored/to-x.txt", "x.txt");
+    link(root, "ignored/to-readme.md", "../README.md");
+    link(root, "ignored/to-outside.txt", outside.join("secret.txt"));
+    link(root, "ignored/to-config.txt", "../.ticket/config.toml");
+    link(root, "ignored/to-git.txt", "../.git/config");
+    link(
+        root,
+        "ignored/to-task.txt",
+        "../docs/tasks/TCK-0001-X/a.txt",
+    );
+    link(root, "ignored/by-folder", "../docs");
+    link(root, "by-ignored", "ignored");
+    link(root, "from-ignored.md", "ignored/doc.md");
+    put(root, "ignored/doc.md", "[x](ignored/x.txt)\n");
+    put(
+        root,
+        "links.md",
+        "[a](to-x.txt) [b](ignored/to-x.txt) [c](ignored/to-readme.md) \
+         [d](ignored/to-outside.txt) [e](ignored/to-config.txt) [f](ignored/to-git.txt) \
+         [g](ignored/to-task.txt) [h](ignored/by-folder/SPEC.md) [i](by-ignored/x.txt)\n",
+    );
+    put(
+        root,
+        "target.md",
+        "[a](to-x.txt) [b](ignored/to-x.txt) [x](ignored/x.txt)\n",
+    );
+
+    let no = refusal(&sandbox, "nope.md");
+    for path in [
+        "to-x.txt",
+        "ignored/to-x.txt",
+        "ignored/x.txt",
+        "ignored/to-outside.txt",
+        "ignored/to-config.txt",
+        "ignored/to-git.txt",
+        "ignored/to-task.txt",
+        "ignored/by-folder/SPEC.md",
+        "by-ignored/x.txt",
+        "by-ignored",
+    ] {
+        assert_eq!(refusal_from(&sandbox, path, "links.md"), no, "{path}");
+    }
+    // An ignored link to what git sees.
+    let seen = open_from(&sandbox, "ignored/to-readme.md", "links.md").expect("seen");
+    assert_eq!(seen.bytes, b"# Read me\n");
+    assert_eq!(opens(&sandbox, "links.md"), ["ignored/to-readme.md"]);
+
+    let all = ["ignored/to-x.txt", "ignored/x.txt", "to-x.txt"];
+    for path in all {
+        assert_eq!(
+            open_from(&sandbox, path, "target.md").expect(path).bytes,
+            b"x"
+        );
+    }
+    assert_eq!(opens(&sandbox, "target.md"), all);
+    // A document that is a link to an ignored one is none.
+    assert_eq!(
+        refusal_from(&sandbox, "ignored/x.txt", "from-ignored.md"),
+        no
+    );
+}
+
+/// Git has no names for what is in there.
+#[test]
+fn a_link_into_a_submodule_does_not_close_the_others() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    let lib = sandbox.world().dir("lib");
+    git(&lib, &["init", "-q", "-b", "main"]);
+    put(&lib, "lib.txt", "lib");
+    commit_all(&lib, "lib");
+    let lib = lib.to_str().expect("utf8");
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        lib,
+        "vendor",
+    ];
+    git(root, &add);
+    put(root, "ignored/x.txt", "x");
+    put(
+        root,
+        "links.md",
+        "[a](vendor/lib.txt) [b](ignored/x.txt) [c](vendor/x.txt)\n",
+    );
+    assert_eq!(opens(&sandbox, "links.md"), ["ignored/x.txt"]);
+    let no = refusal(&sandbox, "nope.md");
+    for path in ["vendor/lib.txt", "vendor/x.txt", "vendor"] {
+        assert_eq!(refusal_from(&sandbox, path, "links.md"), no, "{path}");
+    }
+}
+
+/// More paths than one argument list takes, and the name in the Unicode form
+/// the disk may have.
+#[test]
+fn every_ignored_link_of_a_long_document_is_named() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    let folder = format!("ignored/{}", "long/".repeat(40));
+    std::fs::create_dir_all(root.join(&folder)).expect("folders");
+    let want: Vec<String> = (0..700).map(|i| format!("{folder}{i:03}.png")).collect();
+    for path in &want {
+        std::fs::write(root.join(path), "x").expect("write");
+    }
+    assert!(want.iter().map(String::len).sum::<usize>() > 128 * 1024);
+    let images = want.iter().map(|path| format!("![x](<{path}>)\n"));
+    put(root, "links.md", &images.collect::<String>());
+    assert_eq!(opens(&sandbox, "links.md"), want);
+    // Git composes a name on macOS, and then that is its path.
+    put(root, "ignored/cafe\u{301}.png", "x");
+    put(root, "composed.md", "![x](ignored/caf\u{e9}.png)\n");
+    let opened = open_from(&sandbox, "ignored/caf\u{e9}.png", "composed.md").is_ok();
+    assert_eq!(!opens(&sandbox, "composed.md").is_empty(), opened);
+    if cfg!(target_os = "macos") {
+        assert!(opened);
+    }
+}
+
+#[test]
+fn an_ignored_file_over_16_mib_is_refused_with_its_own_message() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    put(root, "links.md", "[big](ignored/big.bin)\n");
+    put(root, "ignored/big.bin", "");
+    let file = std::fs::File::create(root.join("ignored/big.bin")).expect("create");
+    file.set_len(DOC_MAX_BYTES as u64 + 1).expect("len");
+    let err = open_from(&sandbox, "ignored/big.bin", "links.md").expect_err("over");
+    assert_eq!(err.kind, ErrorKind::Invalid);
+    assert!(err.message.contains("is over the 16"), "{}", err.message);
+    // Not linked, its size is not told.
+    assert_eq!(
+        refusal_from(&sandbox, "ignored/big.bin", "README.md"),
+        refusal(&sandbox, "nope.md")
+    );
+}
+
+/// Reading alone: an ignored file is not listed, written, created over or
+/// commented on.
+#[test]
+fn an_ignored_file_a_document_links_to_is_only_read() {
+    if !require_git() {
+        return;
+    }
+    let sandbox = project();
+    let root = sandbox.root();
+    put(root, "ignored/hidden.md", "# Hidden\n");
+    put(root, "links.md", "[h](ignored/hidden.md)\n");
+    let file = open_from(&sandbox, "ignored/hidden.md", "links.md").expect("read");
+    assert!(!paths(&sandbox).contains(&"ignored/hidden.md".to_string()));
+    assert_eq!(
+        refusal(&sandbox, "ignored/hidden.md"),
+        refusal(&sandbox, "nope.md")
+    );
+    let (canon, task_dir) = places(&sandbox);
+    let hash = ticket::hashes::file_hash(&file.bytes);
+    let write = ticket::docs::write(&canon, &task_dir, "ignored/hidden.md", &hash, "# X\n");
+    assert_eq!(write.expect_err("write").kind, ErrorKind::NotFound);
+    let create = ticket::docs::create(&canon, &task_dir, "ignored/hidden.md", "# X\n");
+    assert_eq!(create.expect_err("create").kind, ErrorKind::Invalid);
+    assert_eq!(
+        std::fs::read(root.join("ignored/hidden.md")).expect("kept"),
+        b"# Hidden\n"
+    );
+}
+
+#[test]
+fn without_git_a_link_opens_nothing() {
+    let sandbox = Sandbox::new();
+    put(sandbox.root(), "links.md", "[x](x.txt)\n");
+    put(sandbox.root(), "x.txt", "x");
+    assert_eq!(
+        refusal_from(&sandbox, "x.txt", "links.md"),
+        refusal(&sandbox, "nope.md")
+    );
+    let (root, task_dir) = places(&sandbox);
+    let file = DocFile {
+        path: "links.md".into(),
+        stamp: String::new(),
+        bytes: b"[x](x.txt)\n".to_vec(),
+        edit_refused: None,
+        linked_from: None,
+    };
+    assert!(ignored_links(&root, &task_dir, &file).is_empty());
 }
