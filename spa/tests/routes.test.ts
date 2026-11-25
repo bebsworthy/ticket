@@ -1033,6 +1033,10 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(parseRoute("/TCK/tck-K3V9")).toEqual({ name: "detail", code: "TCK", id: "TCK-k3v9" });
     expect(canonicalPath("/TCK/tck-K3V9")).toBe("/TCK/t/TCK-k3v9");
     expect(parseRoute("/AB-CD/ab-cd-m2x7")).toEqual({ name: "detail", code: "AB-CD", id: "AB-CD-m2x7" });
+    // Letters only (TCK-xm9z), of four or five; without the code, no id.
+    expect(parseRoute("/TCK/tck-MAPK")).toEqual({ name: "detail", code: "TCK", id: "TCK-mapk" });
+    expect(canonicalPath("/TCK/TCK-mapks")).toBe("/TCK/t/TCK-mapks");
+    expect(parseRoute("/TCK/mapks")).toMatchObject({ name: "notfound" });
     // Not a hash suffix (too short, or an excluded Crockford letter).
     expect(parseRoute("/TCK/TCK-k3v")).toMatchObject({ name: "notfound" });
     expect(parseRoute("/TCK/TCK-k3vi")).toMatchObject({ name: "notfound" });

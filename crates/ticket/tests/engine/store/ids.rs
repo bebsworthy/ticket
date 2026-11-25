@@ -1,12 +1,12 @@
-//! TCK-0128: the store-backed allocation built on the id rules — the
-//! all-digit reservation, seeded determinism and the collision retry. The
+//! TCK-0128: the store-backed allocation built on the id rules — letters
+//! only (TCK-xm9z), seeded determinism and the collision retry. The
 //! pure rules (suffix length, canonical case, shapes, the directory-name
 //! parse matrix) are unit tests in `src/ids.rs`.
 
 use std::collections::HashSet;
 
 use tempfile::tempdir;
-use ticket::ids::{draw_suffix, is_hash_id, is_hash_suffix, is_legacy_id, splitmix64};
+use ticket::ids::{draw_suffix, is_hash_id, is_hash_suffix, splitmix64, LETTERS};
 use ticket::model::TicketStatus;
 use ticket::store::{NewTicket, Store};
 
@@ -19,9 +19,30 @@ fn input(title: &str) -> NewTicket {
     }
 }
 
+/// TCK-xm9z: new ids are letters only, so never the all-digit legacy shape.
 #[test]
-fn raw_draws_hit_digits_rarely_and_the_allocator_never_issues_them() {
-    // The pure draw: ~ (10/32)^4 ≈ 1% of 4-char draws are all digits.
+fn the_allocator_issues_letters_only() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap().with_id_seed(42);
+    let mut seen = HashSet::new();
+    for i in 1..=1000 {
+        let id = store
+            .create_ticket("TST", input(&format!("t{i}")))
+            .unwrap()
+            .id;
+        assert!(is_hash_id("TST", &id), "{id}");
+        let suffix = id.strip_prefix("TST-").unwrap();
+        assert!(suffix.bytes().all(|b| LETTERS.contains(&b)), "{id}");
+        // 1000 ids: four letters, then five from the 343rd.
+        assert_eq!(suffix.len(), if i <= 342 { 4 } else { 5 }, "{i}: {id}");
+        assert!(seen.insert(id));
+    }
+}
+
+/// TCK-xm9z is about tickets: the raw draw of comment, question and asset
+/// ids keeps the whole alphabet, ~ (10/32)^4 ≈ 1% of 4 characters all digits.
+#[test]
+fn raw_base32_draws_hit_digits_rarely() {
     let mut state = 42u64;
     let mut digits = 0usize;
     for _ in 0..100_000 {
@@ -38,20 +59,6 @@ fn raw_draws_hit_digits_rarely_and_the_allocator_never_issues_them() {
         (500..1500).contains(&digits),
         "~1% all-digit raw draws, got {digits}"
     );
-
-    // The allocator rejects every one of them.
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap().with_id_seed(42);
-    let mut seen = HashSet::new();
-    for i in 0..1000 {
-        let id = store
-            .create_ticket("TST", input(&format!("t{i}")))
-            .unwrap()
-            .id;
-        assert!(is_hash_id("TST", &id), "{id}");
-        assert!(!is_legacy_id("TST", &id), "{id}");
-        assert!(seen.insert(id));
-    }
 }
 
 #[test]

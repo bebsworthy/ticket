@@ -236,7 +236,7 @@ fn r(text: &str) -> String {
 
 /// The seeded world's id seed: chosen so the near ticket's id sorts
 /// before the doomed one's (the cosine-1.0 tie breaks by id).
-const WORLD_SEED: u64 = 2;
+const WORLD_SEED: u64 = 4;
 
 fn close_to(actual: f64, expected: f32, what: &str) {
     assert!(

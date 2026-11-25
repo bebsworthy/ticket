@@ -9,12 +9,16 @@ test('ids become links, and nothing else does', async () => {
   const link = (text: string) => linkify(text, INDEX)
   expect(link('see TCK-9hkw.')).toBe(`see [TCK-9hkw](${T}/TCK/t/TCK-9hkw).`)
   expect(link('`AF-00krg`, TCK-0042')).toBe(`[\`AF-00krg\`](${T}/AF/t/AF-00krg), [TCK-0042](${T}/TCK/t/TCK-0042)`)
+  expect(link('TCK-mapk `TCK-mapks`')).toBe(
+    `[TCK-mapk](${T}/TCK/t/TCK-mapk) [\`TCK-mapks\`](${T}/TCK/t/TCK-mapks)`,
+  )
   expect(link('(q-ca1cyjb)')).toBe(`([q-ca1cyjb](${T}/WLO/q/q-ca1cyjb))`)
   expect(link('| TCK-9hkw | **TCK-1qaa** |')).toBe(
     `| [TCK-9hkw](${T}/TCK/t/TCK-9hkw) | **[TCK-1qaa](${T}/TCK/t/TCK-1qaa)** |`,
   )
 
   for (const same of [
+    'mapk mapks the server has recent changes, safe-keep',
     'XYZ-9hkw q-zzzzzz1 UTF-8 SHA-256',
     '`ticket task TCK-9hkw`',
     '[TCK-9hkw](http://x/y)',

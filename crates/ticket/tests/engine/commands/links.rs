@@ -19,7 +19,7 @@ use common::ids;
 /// every sandbox in a test carries the same hash id (two sandboxes compare
 /// equal). Its first eight draws ASCEND, so the id order the link engine
 /// sorts by (cycle rotation to the smallest id) equals creation order.
-const SEED: u64 = 85107;
+const SEED: u64 = 927;
 
 thread_local! {
     /// The placeholders `TCK-0001..` ↔ the seeded hash ids.

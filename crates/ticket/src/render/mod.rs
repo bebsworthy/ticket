@@ -298,6 +298,11 @@ use crate::store::{
 /// doc-comments-closed.md), and the section `changes` ends with when a document
 /// has an open comment (changes-doc-comments.md). MD_FMT_VERSION moves to
 /// `35`.
+/// TCK-xm9z is the TCK-0118 case again — **values, not shape**: new ticket ids
+/// are letters only, so the fixture's ticket ids, the question and comment ids
+/// derived from them and the `revision:` values inside existing goldens were
+/// re-pinned. MD_FMT_VERSION stays `35`, with this paragraph as the paired
+/// marker.
 pub const MD_FMT_VERSION: u32 = 35;
 
 /// One `ticket sync` report line for a purge propagated from another

@@ -1,7 +1,7 @@
-# TCK-pca9 · links
+# TCK-hytk · links
 
-blocks:      TCK-wjkg (Ticket CRUD and lifecycle), TCK-z3zt (Init and project registry)
-blocked-by:  TCK-y35y (Rust workspace and CLI scaffold)
-related:     TCK-pds6 (Content commands for desc and spec)
+blocks:      TCK-pjeg (Ticket CRUD and lifecycle), TCK-tmhm (Init and project registry)
+blocked-by:  TCK-cmqh (Rust workspace and CLI scaffold)
+related:     TCK-zxry (Content commands for desc and spec)
 parent:      -
 children:    -

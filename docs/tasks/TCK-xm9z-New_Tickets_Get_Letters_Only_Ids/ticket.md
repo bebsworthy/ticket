@@ -3,9 +3,9 @@ id: TCK-xm9z
 
 title: New tickets get letters-only ids
 
-status: backlog
-closed:
-status_changed: 2026-11-25T00:19:01Z
+status: done
+closed: 2026-11-25T10:58:42Z
+status_changed: 2026-11-25T10:58:42Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-f8z6]
 
 parent:
 
-rank: 7634944
+rank:
 ---
 
 # Description

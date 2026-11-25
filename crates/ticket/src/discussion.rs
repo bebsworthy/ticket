@@ -537,10 +537,10 @@ fn push_body(push: &mut impl FnMut(&str, String), body: &QuestionBody) {
 // --- ids ----------------------------------------------------------------------------
 
 /// The suffix length of a fresh comment/question id for a project holding
-/// `count` comments + questions: TCK-0128's birthday rule, never below
-/// [`MIN_DISCUSSION_SUFFIX`].
+/// `count` comments + questions (or assets): TCK-0128's birthday rule over
+/// the whole alphabet, never below [`MIN_DISCUSSION_SUFFIX`].
 pub fn id_len(count: u64) -> usize {
-    crate::ids::suffix_len(count + 1).max(MIN_DISCUSSION_SUFFIX)
+    crate::ids::suffix_len(count + 1, crate::ids::CROCKFORD).max(MIN_DISCUSSION_SUFFIX)
 }
 
 /// `c-` + 6+ digits / `q-` + 6+ digits: the pre-TCK-0131 sequential shape
@@ -1671,7 +1671,11 @@ mod tests {
         assert!(is_hash_id("c-7k2m9xq"));
         assert!(!is_hash_id("c-1234567"));
         assert!(!is_hash_id("c-7k2m9x"));
+        // The whole alphabet's rule, not the 22 letters of a ticket id
+        // (TCK-xm9z), which would grow from 35,315.
         assert_eq!(id_len(1), 7);
+        assert_eq!(id_len(131_071), 7);
+        assert_eq!(id_len(131_072), 8);
         let id = derive_id("c", "TCK-k3v9", "c-000001", T0, "x", 7, &|_| false);
         assert!(is_hash_id(&id), "{id}");
         assert_eq!(

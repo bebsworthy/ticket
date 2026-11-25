@@ -82,10 +82,10 @@ pub const FAILED_COMMAND_KEEPS_PENDING_IMPORTS: bool = true;
 /// generation second. Only candidates are read and hashed.
 pub const MOVE_MTIME_SLACK_SECS: i64 = 2;
 
-/// The birthday budget of hash ticket ids (TCK-0128, SPEC §4.1): a project
-/// about to hold its `n`-th ticket draws suffixes of the smallest length
-/// `L ≥ 4` with `n² / (2·32^L) ≤` this value — L=4 up to 724 tickets, 5 up
-/// to 4096, 6 up to 23170 ([`crate::ids::suffix_len`]).
+/// The birthday budget of hash ids (TCK-0128, SPEC §4.1): a project about
+/// to hold its `n`-th ticket draws suffixes of the smallest length `L ≥ 4`
+/// with `n² / (2·22^L) ≤` this value (TCK-xm9z) — L=4 up to 342 tickets, 5
+/// up to 1605, 6 up to 7529 ([`crate::ids::suffix_len`]).
 pub const ID_BIRTHDAY_BUDGET: f64 = 0.25;
 
 /// Per-file size cap for task assets (TCK-0086, SPEC §4.6): 16 MiB, chosen

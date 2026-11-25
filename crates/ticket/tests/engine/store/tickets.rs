@@ -72,7 +72,7 @@ fn ids_are_hash_ids_with_a_local_sequence_and_rows_start_clean() {
     assert_eq!(create(&reopened, "Third").num, 3);
 }
 
-/// TCK-0128 allocation: a draw never yields an all-digit suffix (that shape
+/// TCK-0128 allocation: an id never has an all-digit suffix (that shape
 /// is reserved for legacy ids), and the stored row count drives the
 /// birthday-rule widening. Seeded determinism lives in `tests/engine/store/ids.rs`; the
 /// pure `suffix_len` thresholds in the `src/ids.rs` unit tests.
@@ -98,13 +98,13 @@ fn allocation_never_issues_all_digit_ids_and_widens_with_the_row_count() {
     store
         .conn()
         .execute_batch(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 724) \
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 342) \
              INSERT INTO tickets (id, num, title, status, created_at, modified_at, desc_hash, \
              spec_hash, revision) SELECT 'TCK-x' || i, i, 't', 'todo', \
              '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'd', 's', 'r' FROM n",
         )
         .unwrap();
-    let wide = create(&store, "The 725th");
+    let wide = create(&store, "The 343rd");
     assert!(is_hash_id("TCK", &wide.id), "{}", wide.id);
     assert_eq!(wide.id.len(), "TCK-".len() + 5, "{}", wide.id);
 }

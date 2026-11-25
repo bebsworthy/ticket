@@ -1,4 +1,4 @@
-assets · TCK-ba2n
+assets · TCK-gcmr
 
 | ID | File | Kind | Type | Size | Caption |
 |---|---|---|---|---|---|

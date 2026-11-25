@@ -1,12 +1,16 @@
 //! Ticket id rules (TCK-0128, SPEC §4.1) — pure, permanent.
 //!
-//! An id is `<SHORTCODE>-<suffix>`. New ids carry a **hash suffix**: lowercase
-//! Crockford base32 (`0-9a-hjkmnp-tv-z`), at least four characters, longer as
-//! the project grows (the birthday bound in [`suffix_len`]), and never all
+//! An id is `<SHORTCODE>-<suffix>`. A **hash suffix** is lowercase Crockford
+//! base32 (`0-9a-hjkmnp-tv-z`), at least four characters and never all
 //! digits. The all-digit shape `<SHORTCODE>-NNNN` is reserved for the
 //! **legacy** sequential ids (`TCK-0042`, the pre-TCK-0128
 //! `format_ticket_id` shape) that live on as aliases, so an alias can never
 //! shadow a live id. Every shape parser accepts both forms.
+//!
+//! New ticket ids draw from the [`LETTERS`] of that alphabet only
+//! (TCK-xm9z, ADR 0005), longer as the project grows (the birthday bound in
+//! [`suffix_len`]). Ids from before have digits and stay as they are;
+//! comment, question and asset ids draw from all of [`CROCKFORD`].
 //!
 //! Case: the prefix is upper-cased and the suffix lower-cased
 //! ([`canonical`]) — `tck-K3V9` and `TCK-k3v9` name the same ticket. There
@@ -18,18 +22,24 @@ use crate::consts::ID_BIRTHDAY_BUDGET;
 /// The Crockford base32 alphabet, lowercase (no `i`, `l`, `o`, `u`).
 pub const CROCKFORD: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
+/// Its letters, what a new ticket id is made of (TCK-xm9z).
+pub const LETTERS: &[u8; 22] = b"abcdefghjkmnpqrstvwxyz";
+
 /// The shortest suffix any hash id carries.
 pub const MIN_SUFFIX_LEN: usize = 4;
 
-/// The suffix length for a project about to hold its `n`-th ticket (`n` =
-/// rows, tombstones included, + 1): the smallest `L ≥ 4` whose birthday
-/// collision estimate `n² / (2·32^L)` stays within [`ID_BIRTHDAY_BUDGET`].
-/// L=4 up to 724 tickets, 5 up to 4096, 6 up to 23170.
-pub fn suffix_len(n: u64) -> usize {
+/// The suffix length for a project about to hold its `n`-th id (tickets:
+/// `n` = rows, tombstones included, + 1) drawn from `alphabet`: the
+/// smallest `L ≥ 4` whose birthday collision estimate
+/// `n² / (2·alphabet.len()^L)` stays within [`ID_BIRTHDAY_BUDGET`].
+/// [`LETTERS`]: L=4 up to 342, 5 up to 1605, 6 up to 7529, 7 up to 35315.
+/// [`CROCKFORD`]: L=4 up to 724, 5 up to 4096, 6 up to 23170, 7 up to
+/// 131072.
+pub fn suffix_len(n: u64, alphabet: &[u8]) -> usize {
     let n = n as f64;
     let mut len = MIN_SUFFIX_LEN;
     loop {
-        let space = 32f64.powi(len as i32);
+        let space = (alphabet.len() as f64).powi(len as i32);
         if n * n / (2.0 * space) <= ID_BIRTHDAY_BUDGET || len >= 51 {
             return len;
         }
@@ -189,9 +199,10 @@ pub fn dir_id_any(name: &str) -> Option<&str> {
     best
 }
 
-/// The hash suffix of a fresh draw: the first `len` characters of the
-/// 64-bit draw's encoding (12 characters; longer requests extend from a
-/// second mix of the same bits so `len` up to 24 is covered).
+/// The base32 suffix of a fresh draw (comment, question and asset ids): the
+/// first `len` characters of the 64-bit draw's encoding (12 characters;
+/// longer requests extend from a second mix of the same bits so `len` up to
+/// 24 is covered).
 pub fn draw_suffix(bits: u64, len: usize) -> String {
     let mut text = encode(&bits.to_be_bytes());
     if len > text.len() {
@@ -201,8 +212,30 @@ pub fn draw_suffix(bits: u64, len: usize) -> String {
     text
 }
 
+/// The suffix of a fresh ticket id draw: `len` [`LETTERS`], the base-22
+/// digits of the 64-bit draw, lowest first. (`2^64` is no multiple of
+/// `22^len`; the bias is below `2^-32` up to 7 letters.) A longer suffix of
+/// the same draw starts with the shorter one; past 12 letters another mix of
+/// the bits goes on.
+pub fn draw_letters(bits: u64, len: usize) -> String {
+    let base = LETTERS.len() as u64;
+    let mut text = String::with_capacity(len);
+    let mut state = bits;
+    let mut rest = bits;
+    for at in 0..len {
+        if at > 0 && at.is_multiple_of(12) {
+            state = splitmix64(state);
+            rest = state;
+        }
+        text.push(char::from(LETTERS[(rest % base) as usize]));
+        rest /= base;
+    }
+    text
+}
+
 /// One splitmix64 step over `state` (the seeded test generator of
-/// `Store::with_id_seed` and the extension mix of [`draw_suffix`]).
+/// `Store::with_id_seed` and the extension mix of [`draw_suffix`] and
+/// [`draw_letters`]).
 pub fn splitmix64(state: u64) -> u64 {
     let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -216,13 +249,93 @@ mod tests {
 
     #[test]
     fn suffix_len_thresholds() {
-        assert_eq!(suffix_len(1), 4);
-        assert_eq!(suffix_len(724), 4);
-        assert_eq!(suffix_len(725), 5);
-        assert_eq!(suffix_len(4096), 5);
-        assert_eq!(suffix_len(4097), 6);
-        assert_eq!(suffix_len(23170), 6);
-        assert_eq!(suffix_len(23171), 7);
+        for (alphabet, thresholds) in [
+            (&LETTERS[..], [342, 1_605, 7_529, 35_315]),
+            (&CROCKFORD[..], [724, 4_096, 23_170, 131_072]),
+        ] {
+            assert_eq!(suffix_len(1, alphabet), 4);
+            for (index, last) in thresholds.into_iter().enumerate() {
+                let len = 4 + index;
+                let space = alphabet.len().pow(len as u32) as u64;
+                // The rule itself, without rounding: n² / (2S) ≤ 1/4.
+                assert!(2 * last * last <= space, "{last}");
+                assert!(2 * (last + 1) * (last + 1) > space, "{last}");
+                assert_eq!(suffix_len(last, alphabet), len, "{last}");
+                assert_eq!(suffix_len(last + 1, alphabet), len + 1, "{last}");
+            }
+        }
+        assert_eq!(suffix_len(u64::MAX, LETTERS), 29);
+    }
+
+    #[test]
+    fn letters_are_the_letters_of_the_alphabet() {
+        let letters: Vec<u8> = CROCKFORD
+            .iter()
+            .copied()
+            .filter(u8::is_ascii_lowercase)
+            .collect();
+        assert_eq!(&letters, LETTERS);
+    }
+
+    #[test]
+    fn draws_of_letters() {
+        assert_eq!(draw_letters(0, 4), "aaaa");
+        assert_eq!(draw_letters(1 + 22 * 2 + 22 * 22 * 21, 4), "bcza");
+        let mut seen = vec![[false; 256]; 7];
+        let mut state = 42u64;
+        for _ in 0..2_000 {
+            state = splitmix64(state);
+            let long = draw_letters(state, 40);
+            assert_eq!(long.len(), 40);
+            for len in 0..40 {
+                assert_eq!(draw_letters(state, len), long[..len]);
+            }
+            assert!(long.bytes().all(|b| LETTERS.contains(&b)), "{long}");
+            // Past the 12th letter it is another draw, not the same again.
+            assert_ne!(long[..12], long[12..24]);
+            for (place, b) in long.bytes().take(7).enumerate() {
+                seen[place][usize::from(b)] = true;
+            }
+        }
+        for (place, letters) in seen.iter().enumerate() {
+            let count = letters.iter().filter(|seen| **seen).count();
+            assert_eq!(count, LETTERS.len(), "place {place}");
+        }
+    }
+
+    /// Old binaries and every parser here read a new id: it is a hash id,
+    /// in any case and as a directory, and nothing else.
+    #[test]
+    fn a_letters_only_id_is_a_hash_id_and_nothing_else() {
+        let mut state = 7u64;
+        for len in 4..=12 {
+            for _ in 0..500 {
+                state = splitmix64(state);
+                let suffix = draw_letters(state, len);
+                assert!(is_hash_suffix(&suffix) && !is_legacy_suffix(&suffix));
+                for code in ["TCK", "AB-CD", "A1"] {
+                    let id = format!("{code}-{suffix}");
+                    assert!(is_hash_id(code, &id) && looks_like_id(&id), "{id}");
+                    assert!(!is_legacy_id(code, &id), "{id}");
+                    assert_eq!(split(&id), Some((code, suffix.as_str())));
+                    assert_eq!(canonical(&id.to_ascii_uppercase()), id);
+                    assert_eq!(canonical(&id.to_ascii_lowercase()), id);
+                    for slug in ["Slug", "2fa", "cafe", "0042", "Slug-2"] {
+                        let dir = format!("{id}-{slug}");
+                        assert_eq!(dir_id(&dir, code), Some(id.as_str()), "{dir}");
+                        assert_eq!(dir_id_any(&dir), Some(id.as_str()), "{dir}");
+                    }
+                    assert!(!crate::discussion::is_hash_id(&id), "{id}");
+                    assert!(!crate::discussion::is_legacy_id(&id), "{id}");
+                    assert!(!crate::asset_log::is_hash_id(&id), "{id}");
+                }
+                // Without its project's code it is a word like any other.
+                assert!(!looks_like_id(&suffix), "{suffix}");
+                assert_eq!(split(&suffix), None);
+                assert_eq!(dir_id(&format!("{suffix}-Slug"), "TCK"), None);
+                assert_eq!(dir_id_any(&format!("{suffix}-Slug")), None);
+            }
+        }
     }
 
     /// The pre-TCK-0128 legacy shape: zero-padded to 4 digits, wider above.

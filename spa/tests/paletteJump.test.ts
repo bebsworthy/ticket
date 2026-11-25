@@ -28,6 +28,10 @@ describe("jumpIdFor (TCK-0094)", () => {
     expect(jumpIdFor("kite-K3V9", "KITE")).toBe("KITE-k3v9");
     expect(jumpIdFor("KITE-k3v9x", "KITE")).toBe("KITE-k3v9x");
     expect(jumpIdFor("ab-cd-M2X7", "AB-CD")).toBe("AB-CD-m2x7");
+    // Letters only (TCK-xm9z), of four or five; without the code, a word.
+    expect(jumpIdFor("kite-MAPK", "KITE")).toBe("KITE-mapk");
+    expect(jumpIdFor("KITE-mapks", "KITE")).toBe("KITE-mapks");
+    expect(jumpIdFor("mapks", "KITE")).toBeNull();
     // The server resolves a legacy number through its alias.
     expect(jumpIdFor("kite-42", "KITE")).toBe("KITE-0042");
     // Too short, or a letter Crockford excludes: not an id.

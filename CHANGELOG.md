@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-xm9z — New tickets get letters-only ids.** `TCK-mapk` instead of
+  `TCK-w9zq`: easier to read, say and remember. Four letters up to 342 tickets
+  in a project, then five (1,605), then six. Existing ids do not change, the two
+  forms mix, and older versions of `ticket` read the new ids. Question, comment
+  and asset ids stay as they were.
 - **TCK-pksg — A live update leaves a comment being edited alone.** While a
   comment's edit was open, every change on its ticket or document moved the
   focus to the thread's dismiss button: what was typed next went nowhere, and

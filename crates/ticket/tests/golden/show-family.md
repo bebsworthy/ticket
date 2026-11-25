@@ -1,10 +1,10 @@
-# TCK-pca9 · Markdown output contract and list      [TODO]
+# TCK-hytk · Markdown output contract and list      [TODO]
 
 theme: cli · release: 1 · created 2026-08-21 · modified 2026-08-22 09:15 · was TCK-0042
-blocks: TCK-wjkg (Ticket CRUD and lifecycle), TCK-z3zt (Init and project registry) · blocked-by: TCK-y35y (Rust workspace and CLI scaffold)
-related: TCK-pds6 (Content commands for desc and spec)
-parent: TCK-ba2n (Links between tickets) · children: TCK-z3zt, TCK-wjkg, TCK-pds6 (1/3 done)
-open questions: 2 (q-vyvtrye, q-e8znthp) · open comments: 1 · revision: 1e548931ccbb2962
+blocks: TCK-pjeg (Ticket CRUD and lifecycle), TCK-tmhm (Init and project registry) · blocked-by: TCK-cmqh (Rust workspace and CLI scaffold)
+related: TCK-zxry (Content commands for desc and spec)
+parent: TCK-gcmr (Links between tickets) · children: TCK-tmhm, TCK-pjeg, TCK-zxry (1/3 done)
+open questions: 2 (q-0p0ty4j, q-gzrs4ez) · open comments: 1 · revision: 89504f4202afcb0a
 
 ## Description
 
@@ -24,4 +24,4 @@ say 40 chars here, not 30  · open · 2026-08-22 10:00
 
 ## Comments on spec
 
-closed comments on spec: 1 (c-0a4hsew)
+closed comments on spec: 1 (c-4hwgv4v)

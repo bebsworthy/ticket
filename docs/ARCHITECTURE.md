@@ -91,9 +91,9 @@ Invariants:
   checkout (`project/worktree.rs`; `TICKET_WORKTREE=local` opts out). The
   global registry `~/.config/ticket/projects.toml` (`TICKET_REGISTRY`
   overrides) lists projects; shortcodes are unique in it.
-- **Ticket** — id `PRJ-k3v9`: a random lowercase Crockford base32 suffix,
-  at least 4 characters, growing with the project, never all digits
-  (`ids.rs`). Old sequential ids (`PRJ-0042`) survive as aliases that every
+- **Ticket** — id `PRJ-mapk`: a random suffix of the 22 letters of lowercase
+  Crockford base32, at least 4, growing with the project (`ids.rs`). Ids from
+  before TCK-xm9z mix letters and digits (`PRJ-k3v9`), never all digits. Old sequential ids (`PRJ-0042`) survive as aliases that every
   core resolves first (`Store::resolve_ticket_id`). Fields: title, status
   (`idea|backlog|todo|doing|done|canceled`), theme, release, assignee,
   description, spec, status history, board rank, timestamps and a

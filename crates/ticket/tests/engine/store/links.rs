@@ -20,11 +20,11 @@ use common::ids;
 
 /// TCK-0128: every store is seeded with this, so the k-th ticket of every
 /// store in a test carries the same hash id (two stores compare equal).
-/// This seed's first eight draws happen to ASCEND (`TCK-2sbc` < `TCK-5f11`
+/// This seed's first eight draws happen to ASCEND (`TCK-achf` < `TCK-cjwp`
 /// < …), so the id order the link engine sorts by (related `a < b`, cycle
 /// rotation to the smallest id, ascending blocker order) still equals the
 /// creation order these tests were written against.
-const SEED: u64 = 85107;
+const SEED: u64 = 927;
 
 thread_local! {
     /// The placeholders `TCK-0001..` ↔ the seeded hash ids.

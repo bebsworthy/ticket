@@ -36,6 +36,9 @@ describe("which ids count", () => {
     ["XTCK-k3v9 x-TCK-k3v9 _TCK-k3v9", []],
     ["TCK-K3V9 tck-k3v9 TCK-k TCK-", []],
     ["ABC-k3v9", []],
+    // Letters only (TCK-xm9z): four or five, and never a plain word.
+    ["TCK-mapk and TCK-mapks", ["TCK-mapk", "TCK-mapks"]],
+    ["mapk mapks the server has recent changes, re-sent, safe-keep", []],
   ])("%s", (text, ids) => {
     expect(found(text)).toEqual(ids);
   });

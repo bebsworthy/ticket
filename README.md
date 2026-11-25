@@ -60,8 +60,8 @@ ticket list                                        # open tickets in board order
 ticket search emitter                              # full-text search
 ```
 
-Ticket ids are short random hashes (`PRJ-k3v9`), so clones and branches
-never collide. Statuses: `idea`, `backlog`, `todo`, `doing` (open) and
+Ticket ids are short and random (letters only, like `PRJ-mapk`; older ones
+like `PRJ-k3v9` have digits), so clones and branches never collide. Statuses: `idea`, `backlog`, `todo`, `doing` (open) and
 `done`, `canceled` (closed). A new ticket starts in `backlog`; `todo` means it
 has a spec and is ready to implement.
 

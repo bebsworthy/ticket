@@ -107,11 +107,11 @@ assert_in "$out" "initialized project E2E"
 step "task new"
 out=$(t 0 "$BIN" task new "Loop test")
 ID=$(printf '%s\n' "$out" | head -1)
-# TCK-0128: a hash id — `E2E-` + 4+ lowercase Crockford chars, never all
-# digits (the all-digit shape is reserved for legacy ids).
+# TCK-0128, TCK-xm9z: a hash id — `E2E-` + 4+ letters of lowercase Crockford
+# base32.
 case "$ID" in
-    E2E-*[!0-9a-hjkmnp-tv-z]*) die "id suffix is not lowercase Crockford base32: $ID" ;;
-    E2E-[0-9]*[a-z]* | E2E-[a-z]*) ;;
+    E2E-*[!abcdefghjkmnpqrstvwxyz]*) die "id suffix is not letters of Crockford base32: $ID" ;;
+    E2E-?*) ;;
     *) die "no hash id captured from task new: $ID" ;;
 esac
 SUFFIX=${ID#E2E-}

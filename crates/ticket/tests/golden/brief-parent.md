@@ -1,7 +1,7 @@
-# Brief · TCK-wjkg — Ticket CRUD and lifecycle
+# Brief · TCK-pjeg — Ticket CRUD and lifecycle
 
 theme: storage · release: 1 · created 2026-08-20 · modified 2026-08-22 09:00
-revision: 48cb75f12bb7bf85 · mirror: docs/tasks/TCK-wjkg-Ticket_CRUD_And_Lifecycle/
+revision: bbb4dd1322563755 · mirror: docs/tasks/TCK-pjeg-Ticket_CRUD_And_Lifecycle/
 
 ## Description
 
@@ -9,7 +9,7 @@ revision: 48cb75f12bb7bf85 · mirror: docs/tasks/TCK-wjkg-Ticket_CRUD_And_Lifecy
 
 ## Parent
 
-TCK-pca9 · Markdown output contract and list · status: todo
+TCK-hytk · Markdown output contract and list · status: todo
 
 ### Parent description
 
@@ -34,18 +34,18 @@ Plan line 12
 
 ### Sibling children
 
-- TCK-z3zt · Init and project registry · doing
-- TCK-pds6 · Content commands for desc and spec · done
+- TCK-tmhm · Init and project registry · doing
+- TCK-zxry · Content commands for desc and spec · done
 
 ## Links
 
-blocked-by: TCK-pca9 (Markdown output contract and list)
-parent: TCK-pca9 (Markdown output contract and list)
+blocked-by: TCK-hytk (Markdown output contract and list)
+parent: TCK-hytk (Markdown output contract and list)
 
 ## Reporting back
 
-- start: `ticket task TCK-wjkg move doing`
-- ask: `ticket task TCK-wjkg question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
-- record: `ticket task TCK-wjkg spec append` for plan notes
-- report: `ticket task TCK-wjkg report set` (`report template` shows the form): result, decisions, left out, checked
-- finish: `ticket task TCK-wjkg move done`
+- start: `ticket task TCK-pjeg move doing`
+- ask: `ticket task TCK-pjeg question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
+- record: `ticket task TCK-pjeg spec append` for plan notes
+- report: `ticket task TCK-pjeg report set` (`report template` shows the form): result, decisions, left out, checked
+- finish: `ticket task TCK-pjeg move done`

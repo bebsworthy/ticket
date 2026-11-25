@@ -1,7 +1,7 @@
-# Brief · TCK-pca9 — Markdown output contract and list
+# Brief · TCK-hytk — Markdown output contract and list
 
 theme: cli · release: 1 · created 2026-08-21 · modified 2026-08-22 10:00
-revision: 11d329bd7cd9712d · mirror: docs/tasks/TCK-pca9-Markdown_Output_Contract_And_List/
+revision: d3a58c9a55ed899b · mirror: docs/tasks/TCK-hytk-Markdown_Output_Contract_And_List/
 
 ## Description
 
@@ -30,20 +30,20 @@ Handover: the list is next.
 
 ## Open questions
 
-## q-vyvtrye · open
+## q-0p0ty4j · open
 
 Group words or plain values for --status?
 
 - [ ] Group words (open|closed)
 - [ ] Plain values only
 
-## q-e8znthp · open
+## q-gzrs4ez · open
 
 Truncate link titles at 40 chars?
 
 ## Answered questions
 
-## q-rw5n2gz · answered
+## q-0m429kg · answered
 
 Show the spec hash?
 
@@ -52,15 +52,15 @@ Show the spec hash?
 
 > **Answer** (2026-08-22 11:00): Yes — 8 hex chars, same as the revision prefix.
 
-resolved questions: q-09x2c57
+resolved questions: q-j7mkp9q
 
 ## Parent
 
-TCK-ba2n · Links between tickets · status: backlog
+TCK-gcmr · Links between tickets · status: backlog
 
 ## Reports from linked tickets
 
-### TCK-y35y · Rust workspace and CLI scaffold · todo
+### TCK-cmqh · Rust workspace and CLI scaffold · todo
 
 ## Result
 The CLI runs.
@@ -69,16 +69,16 @@ The CLI runs.
 ### clap, not a hand-written parser
 It writes the help. Undo cost: low. Source: my call
 
-### TCK-pds6 · Content commands for desc and spec · done
+### TCK-zxry · Content commands for desc and spec · done
 
 One line is enough.
 
 ## Links
 
-blocks: TCK-wjkg (Ticket CRUD and lifecycle), TCK-z3zt (Init and project registry)
-blocked-by: TCK-y35y (Rust workspace and CLI scaffold)
-related: TCK-pds6 (Content commands for desc and spec)
-parent: TCK-ba2n (Links between tickets) · children: TCK-pds6 (1/1 done)
+blocks: TCK-pjeg (Ticket CRUD and lifecycle), TCK-tmhm (Init and project registry)
+blocked-by: TCK-cmqh (Rust workspace and CLI scaffold)
+related: TCK-zxry (Content commands for desc and spec)
+parent: TCK-gcmr (Links between tickets) · children: TCK-zxry (1/1 done)
 
 ## Open comments
 
@@ -88,8 +88,8 @@ say 40 chars here, not 30  · open · 2026-08-22 10:00
 
 ## Reporting back
 
-- start: `ticket task TCK-pca9 move doing`
-- ask: `ticket task TCK-pca9 question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
-- record: `ticket task TCK-pca9 spec append` for plan notes
-- report: `ticket task TCK-pca9 report set` (`report template` shows the form): result, decisions, left out, checked
-- finish: `ticket task TCK-pca9 move done`
+- start: `ticket task TCK-hytk move doing`
+- ask: `ticket task TCK-hytk question add` (markdown on stdin — `question template` shows the form); `question resolve <qid>` after acting on an answer
+- record: `ticket task TCK-hytk spec append` for plan notes
+- report: `ticket task TCK-hytk report set` (`report template` shows the form): result, decisions, left out, checked
+- finish: `ticket task TCK-hytk move done`

@@ -49,6 +49,7 @@ describe("resolveDocLink", () => {
 
   it("opens the ticket whose folder it names", () => {
     expect(from("tasks/TCK-k3v9-Some_Title/spec.md#plan")).toEqual(page("/TCK/t/TCK-k3v9"));
+    expect(from("tasks/TCK-mapks-Some_Title/spec.md")).toEqual(page("/TCK/t/TCK-mapks"));
     expect(from("tasks/TCK-0001-X/")).toEqual(page("/TCK/t/TCK-0001"));
     expect(from("docs/tasks/TCK-k3v9-X/assets/a.png", "README.md")).toEqual(page("/TCK/t/TCK-k3v9"));
   });

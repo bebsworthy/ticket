@@ -385,6 +385,10 @@ mod tests {
             ("TCK-s19b, TCK-sc5p", &["TCK-s19b", "TCK-sc5p"]),
             // Parts, any case.
             ("jva", &["=jva"]),
+            // Letters only (TCK-xm9z), of four or five.
+            ("TCK-mapk", &["TCK-mapk"]),
+            ("tck-MAPKS", &["TCK-mapks"]),
+            ("mapks", &["=mapks"]),
             ("tck-JV", &["TCK-jv"]),
             ("Q-CA1", &["q-ca1"]),
             ("ca1cyjb", &["=ca1cyjb"]),
@@ -462,6 +466,9 @@ mod tests {
             ("42, 43", &["#42!", "#43!"]),
             ("TCK-jvaf TCK-jvaf", &["TCK-jvaf"]),
             ("task page", &[]),
+            ("the server has recent changes", &[]),
+            ("mapks bdfgh", &[]),
+            ("the search in TCK-mapks", &["TCK-mapks"]),
             ("step 3", &[]),
             ("e2e tests for search", &[]),
             ("v13 schema", &["=v13!", "=schema!"]),
