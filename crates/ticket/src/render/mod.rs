@@ -303,7 +303,10 @@ use crate::store::{
 /// derived from them and the `revision:` values inside existing goldens were
 /// re-pinned. MD_FMT_VERSION stays `35`, with this paragraph as the paired
 /// marker.
-pub const MD_FMT_VERSION: u32 = 35;
+/// TCK-rzaz **takes the start of a ticket id in commands that only read**:
+/// the help of `task`, `task <ID>`, `list --parent` and `similar` says so
+/// (help-tree.txt). No output on stdout changes. MD_FMT_VERSION moves to `36`.
+pub const MD_FMT_VERSION: u32 = 36;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another

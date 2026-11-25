@@ -71,6 +71,7 @@ fn main() -> ExitCode {
             }
         }
         Err(err) => {
+            let err = ticket::read_id::suggest_in(err, &ctx, &cli.written_ids());
             emit_error(&err, ctx.json);
             ExitCode::from(err.exit_code())
         }

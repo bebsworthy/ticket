@@ -94,7 +94,9 @@ Invariants:
 - **Ticket** — id `PRJ-mapk`: a random suffix of the 22 letters of lowercase
   Crockford base32, at least 4, growing with the project (`ids.rs`). Ids from
   before TCK-xm9z mix letters and digits (`PRJ-k3v9`), never all digits. Old sequential ids (`PRJ-0042`) survive as aliases that every
-  core resolves first (`Store::resolve_ticket_id`). Fields: title, status
+  core resolves first (`Store::resolve_ticket_id`, whole ids only: the `cmd_*`
+  wrapper of a read turns the start of an id into the id before its core runs,
+  `read_id.rs`). Fields: title, status
   (`idea|backlog|todo|doing|done|canceled`), theme, release, assignee,
   description, spec, status history, board rank, timestamps and a
   **revision**: a composite content hash over everything importable
@@ -162,7 +164,8 @@ Rust, `crates/ticket/src/`:
 | `cli/mod.rs` | the clap derive tree (SPEC §6) |
 | `envelope.rs` · `render/` | JSON envelope; `Advice` is the one shape for advice with a kind (`data.warnings[]` objects, SPEC §4.4) · the markdown output contract |
 | `error.rs` · `tty.rs` · `clock.rs` · `consts.rs` | error model · TTY detection · `now_utc()` · versions and layout names |
-| `ids.rs` | ticket-id rules: suffix length, shapes, case, directory names |
+| `ids.rs` | ticket-id rules: suffix length, shapes, parts, case, directory names |
+| `read_id.rs` | the start of a ticket id (SPEC §6 "Part of an id"): `read` resolves it for the `cmd_*` wrappers of reads, the only caller of `Store::resolve_read_id`; `suggest` says what one may mean when a write refused it |
 | `status_notes.rs` | reason notes on status changes: the text rule, and which history entry a note is shown on (worked out on read) |
 | `hashes.rs` | document hashes and the composite revision |
 | `actor.rs` · `lease.rs` | actor resolution and validation · how long a claim's lease runs (`--ttl`, `claim_ttl`) |

@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-rzaz — The start of a ticket id is enough to read it.** `ticket task map`
+  or `ticket task TCK-map brief` is `TCK-mapk`, when no other live ticket's id
+  starts so: at least 3 characters, one of them a letter. Several matches are
+  listed and refused. Commands that write still need the whole id; given a part
+  they write nothing and say which ticket it may mean. The HTTP API is unchanged.
 - **TCK-22s1 — Agents write a ticket's id and title at first mention.** The skill
   asks for both the first time a message to the human names a ticket, and the
   id alone after that. The AGENTS.md/CLAUDE.md block is unchanged. **Upgrade:**

@@ -690,8 +690,9 @@ pub fn cmd_comment_list(
     all: bool,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let mut resolved = resolve(ctx)?;
-    list_with(&mut resolved, id, target, status, all)
+    crate::read_id::read(id, ctx, |resolved, id| {
+        list_with(resolved, id, target, status, all)
+    })
 }
 
 /// `comment close <cid>` (env wrapper).

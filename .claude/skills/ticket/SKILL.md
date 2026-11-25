@@ -15,7 +15,8 @@ loop for human decisions. Track all work here — never in chat scrollback.
 
 Every command has full `--help`. `t` is an alias for `task`; `<ID>` is the
 ticket id (e.g. PRJ-k3v9 — a short hash; a pre-migration id like PRJ-0042
-still resolves to its ticket). `similar`/`index` (embedding search) are hidden
+still resolves to its ticket). To read, the start of an id that one ticket has
+is enough (`ticket task k3v`); commands that write need the whole id. `similar`/`index` (embedding search) are hidden
 unless the binary was built with `--features embeddings`. The command tree:
 
 ```text

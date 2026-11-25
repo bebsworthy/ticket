@@ -25,6 +25,7 @@ use crate::error::{ErrorKind, TicketError};
 use crate::mirror;
 use crate::model::TicketStatus;
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::read_id;
 use crate::render;
 use crate::server::events;
 use crate::store::{
@@ -86,7 +87,26 @@ pub fn cmd_order_set(status: &str, ctx: &CliContext) -> Result<Output, TicketErr
     let status = open_status(status)?;
     let input = read_stdin()?;
     let mut resolved = resolve(ctx)?;
-    order_set_with(&mut resolved, status, &input)
+    order_set_with(&mut resolved, status, &input).map_err(|err| {
+        let given: Vec<&str> = input.lines().filter_map(order_token).collect();
+        read_id::suggest(err, &resolved, &given)
+    })
+}
+
+/// The ID of a line of the stdin listing; `None` for a blank one.
+fn order_token(line: &str) -> Option<&str> {
+    let mut tokens = line.split_whitespace().peekable();
+    let first = tokens.peek().copied()?;
+    let is_bullet = first == "-"
+        || first == "*"
+        || (first.ends_with('.')
+            && first.len() > 1
+            && first[..first.len() - 1].bytes().all(|b| b.is_ascii_digit()));
+    if is_bullet {
+        tokens.next();
+    }
+    let token = tokens.next().unwrap_or_default();
+    Some(token.trim_end_matches([',', ';']))
 }
 
 /// Parse the stdin listing: one ticket per non-blank line, the ID being
@@ -99,22 +119,9 @@ pub fn cmd_order_set(status: &str, ctx: &CliContext) -> Result<Output, TicketErr
 pub fn parse_order_input(input: &str) -> Result<Vec<String>, TicketError> {
     let mut ids: Vec<String> = Vec::new();
     for (index, line) in input.lines().enumerate() {
-        let mut tokens = line.split_whitespace().peekable();
-        let Some(first) = tokens.peek().copied() else {
+        let Some(token) = order_token(line) else {
             continue; // blank line
         };
-        let is_bullet = first == "-"
-            || first == "*"
-            || (first.ends_with('.')
-                && first.len() > 1
-                && first[..first.len() - 1].bytes().all(|b| b.is_ascii_digit()));
-        if is_bullet {
-            tokens.next();
-        }
-        let token = tokens
-            .next()
-            .map(|token| token.trim_end_matches([',', ';']))
-            .unwrap_or_default();
         if !looks_like_id(token) {
             return Err(TicketError::new(
                 ErrorKind::Invalid,

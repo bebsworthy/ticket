@@ -28,6 +28,9 @@ pub const LETTERS: &[u8; 22] = b"abcdefghjkmnpqrstvwxyz";
 /// The shortest suffix any hash id carries.
 pub const MIN_SUFFIX_LEN: usize = 4;
 
+/// The shortest start of a suffix that names a ticket ([`part`]).
+pub const MIN_PART_LEN: usize = 3;
+
 /// The suffix length for a project about to hold its `n`-th id (tickets:
 /// `n` = rows, tombstones included, + 1) drawn from `alphabet`: the
 /// smallest `L ≥ 4` whose birthday collision estimate
@@ -145,6 +148,26 @@ pub fn canonical(raw: &str) -> String {
         ),
         None => raw.to_string(),
     }
+}
+
+/// The start of an id of the project `shortcode` that `raw` writes, with or
+/// without the code and in any case (TCK-rzaz): `w9z`, `tck-W9Z` →
+/// `TCK-w9z`. At least [`MIN_PART_LEN`] characters of the suffix, all of the
+/// alphabet, one of them a letter: digits alone are the legacy ids'. It may
+/// be a whole id too.
+pub fn part(shortcode: &str, raw: &str) -> Option<String> {
+    let id = canonical(raw);
+    let coded = id
+        .strip_prefix(shortcode)
+        .and_then(|rest| rest.strip_prefix('-'));
+    let suffix = match coded {
+        Some(suffix) => suffix.to_string(),
+        None => id.to_ascii_lowercase(),
+    };
+    (suffix.len() >= MIN_PART_LEN
+        && suffix.bytes().all(is_crockford)
+        && suffix.bytes().any(|b| b.is_ascii_lowercase()))
+    .then(|| format!("{shortcode}-{suffix}"))
 }
 
 /// The ticket id a `<ID>-<slug>` directory name carries for `shortcode`:
@@ -383,6 +406,40 @@ mod tests {
         assert!(
             !looks_like_id("TCK-42") && !looks_like_id("TCK-K3V9") && !looks_like_id("tck-k3v9")
         );
+    }
+
+    #[test]
+    fn parts_of_ids() {
+        for (code, raw, want) in [
+            ("TCK", "TCK-w9z", Some("TCK-w9z")),
+            ("TCK", "w9z", Some("TCK-w9z")),
+            ("TCK", " tck-W9Z ", Some("TCK-w9z")),
+            ("TCK", "MAP", Some("TCK-map")),
+            ("TCK", "w9zq", Some("TCK-w9zq")),
+            ("TCK", "00k", Some("TCK-00k")),
+            ("TCK", "tck", Some("TCK-tck")),
+            ("AB-CD", "ab-cd-k3v", Some("AB-CD-k3v")),
+            ("AB-CD", "k3v", Some("AB-CD-k3v")),
+            // Too short; digits alone.
+            ("TCK", "w9", None),
+            ("TCK", "TCK-w9", None),
+            ("TCK", "TCK-", None),
+            ("TCK", "", None),
+            ("TCK", "004", None),
+            ("TCK", "TCK-004", None),
+            ("TCK", "0042", None),
+            // Another project; not an id's characters.
+            ("TCK", "AF-00k", None),
+            ("AB-CD", "cd-k3v", None),
+            ("TCK", "TCK-w9z-Title", None),
+            ("TCK", "new", Some("TCK-new")),
+            ("TCK", "title", None),
+            ("TCK", "w9z*", None),
+            ("TCK", "w9z%", None),
+            ("TCK", "caf\u{e9}", None),
+        ] {
+            assert_eq!(part(code, raw).as_deref(), want, "{code} {raw:?}");
+        }
     }
 
     #[test]

@@ -815,8 +815,9 @@ pub fn cmd_asset_versions(
     asset_id: &str,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let resolved = crate::project::resolution::resolve(ctx)?;
-    versions_with(&resolved, id, asset_id)
+    crate::read_id::read(id, ctx, |resolved, id| {
+        versions_with(resolved, id, asset_id)
+    })
 }
 
 /// The versions core: every version of a live asset's bytes, newest first.
@@ -856,8 +857,7 @@ pub fn versions_with(
 
 /// `task <ID> asset list` (env wrapper).
 pub fn cmd_asset_list(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let resolved = crate::project::resolution::resolve(ctx)?;
-    list_with(&resolved, id)
+    crate::read_id::read(id, ctx, |resolved, id| list_with(resolved, id))
 }
 
 /// The list core: the `asset list` table (id, file, kind, type, size, caption).
@@ -887,8 +887,9 @@ pub fn cmd_asset_get(
     out: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let resolved = crate::project::resolution::resolve(ctx)?;
-    get_with(&resolved, id, asset_id, out)
+    crate::read_id::read(id, ctx, |resolved, id| {
+        get_with(resolved, id, asset_id, out)
+    })
 }
 
 /// The get core: resolve the mirror file, VERIFY its bytes against the

@@ -443,6 +443,104 @@ fn route_error_statuses() {
     assert_eq!(alp_after["ticket"]["revision"], alp_revision);
 }
 
+/// TCK-rzaz: the API takes whole ids only. Every route below
+/// `/tasks/{id}` answers the start of an id, and an id without its
+/// project's code, as it answers one that names nothing; so do the ids in
+/// queries and bodies. Nothing is suggested, and nothing is written.
+#[test]
+fn the_api_takes_whole_ids_only() {
+    let server = two_project_server();
+    let port = server.port;
+    for title in ["Target", "Other"] {
+        create(port, title);
+    }
+    ok(
+        port,
+        "PUT",
+        "/api/projects/TCK/tasks/TCK-0001/desc",
+        Some(r#"{"content":"seeded description\n"}"#),
+    );
+    let id = r("TCK-0001");
+    let suffix = id.strip_prefix("TCK-").expect("id");
+    let parts = [&id[..id.len() - 1], &suffix[..3], suffix];
+    let nested = "/api/projects/NOPE/tasks/TCK-0001";
+    let before = dumps(&server);
+    let mut asked = 0;
+    for part in parts {
+        let mut requests: Vec<(&str, String, Option<String>)> = ERROR_ROWS
+            .iter()
+            .filter_map(|row| {
+                let rest = row.path.strip_prefix(nested)?;
+                let path = format!("/api/projects/TCK/tasks/{part}{rest}");
+                Some((row.method, path, row.body.map(str::to_string)))
+            })
+            .collect();
+        let task = "/api/projects/TCK/tasks";
+        for (method, path, body) in [
+            ("GET", format!("{task}?parent={part}"), None),
+            (
+                "GET",
+                format!("/api/projects/TCK/history?parent={part}"),
+                None,
+            ),
+            (
+                "POST",
+                "/api/projects/TCK/sync".to_string(),
+                Some(json!({ "keep_file": format!("{part}:ticket.md") })),
+            ),
+            (
+                "POST",
+                task.to_string(),
+                Some(json!({ "title": "x", "parent": part })),
+            ),
+            (
+                "PATCH",
+                format!("{task}/TCK-0002"),
+                Some(json!({ "position": { "after": part } })),
+            ),
+            (
+                "POST",
+                format!("{task}/TCK-0002/links"),
+                Some(json!({ "kind": "related", "other": part })),
+            ),
+        ] {
+            requests.push((method, path, body.map(|body| body.to_string())));
+        }
+        requests.push((
+            "PUT",
+            "/api/projects/TCK/streams".into(),
+            Some(format!("## A\n- {part}\n")),
+        ));
+        for (method, path, body) in &requests {
+            let what = format!("{method} {path}");
+            let reply = request(port, method, path, &[], body.as_deref());
+            let envelope: Value = serde_json::from_slice(&reply.body)
+                .unwrap_or_else(|err| panic!("{what}: {err}: {}", reply.body_str()));
+            assert_eq!(envelope["ok"], json!(false), "{what}: {envelope}");
+            assert!(
+                (400..500).contains(&reply.status),
+                "{what}: {}",
+                reply.status
+            );
+            if path.starts_with(&format!("{task}/{part}")) && !path.ends_with("/similar") {
+                assert_eq!(error_code(&envelope), NF, "{what}: {envelope}");
+            }
+            assert!(!reply.body_str().contains("whole ticket id"), "{envelope}");
+            assert!(!reply.body_str().contains("partial_ids"), "{envelope}");
+            asked += 1;
+        }
+        let refs = ok(
+            port,
+            "GET",
+            &format!("/api/projects/TCK/refs?id={part}"),
+            None,
+        );
+        assert!(!refs.to_string().contains("Target"), "{refs}");
+    }
+    assert!(asked > 3 * 40, "{asked}");
+    assert_eq!(dumps(&server), before, "a part wrote something");
+}
+
 // --- the coverage guard ----------------------------------------------------------
 
 /// A router route: `scope` is `"/api"` or `"/api/projects/{code}"`.

@@ -1,8 +1,8 @@
 # Ticket — Specification
 
-- **Version:** 0.9.84 (changelog at the end of this file)
+- **Version:** 0.9.85 (changelog at the end of this file)
 - **Date:** 2026-11-25
-- **Status:** Describes the shipped behavior (storage schema 28, markdown format 35). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
+- **Status:** Describes the shipped behavior (storage schema 28, markdown format 36). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
 ---
 
@@ -954,6 +954,15 @@ Hash ids and legacy ids (TCK-0128):
 - Every per-ticket command (`task <ID> …`, `link … <OTHER-ID>`, `--parent`, `order set`, `update`'s `position` target, `brief`, `similar`, `sync --keep-*` `<ID>:` forms) accepts a legacy id or any case of an id and resolves it first (canonical spelling → a ticket row → an alias → else NotFound naming the canonical spelling); output always carries the canonical id. `task <ID>` shows a migrated ticket's legacy id at the end of the meta line (` · was PRJ-0042`); `--json` rows and show gain `was` (string|null). `num` stays in JSON (a local sequence, unread).
 - The one-shot `ticket migrate ids` that converted projects was removed in TCK-47ms; aliases and `was:` are permanent.
 
+Part of an id (TCK-rzaz, ADR 0005):
+
+- **A command that only reads takes the start of a ticket id; a command that writes takes whole ids only.** Reads: `task <ID>`; `task <ID>` + `desc`, `spec`, `report` (bare and `get`), `report template`, `comment list`, `question list`, `question template`, `links`, `brief`, `asset list`, `asset get`, `asset versions`; `list --parent <ID>`; `similar <ID>`. Everything else that takes a ticket id writes: `task <ID>` + `update` (its `position` target included), `edit`, `move`, `claim`, `heartbeat`, `reclaim`, `unclaim`, `delete`, `restore`, `desc|spec|report set|append|patch`, `comment add|close|reopen|edit|remove`, `question add|edit|answer|unanswer|approve|unapprove|clarify|unclarify|resolve|reopen`, `link add|remove` (both ids), `asset add|update|replace|remove`; `task new --parent`; `order set`; `stream set`; `sync --keep-file|--keep-db`.
+- **What an id in a read names**, in this order: (1) what it names in any command (above; deleted tickets included); (2) a whole suffix without the project's code (`w9zq`) is that id (deleted tickets included); (3) the start of an id, with the code (`PRJ-w9z`) or without (`w9z`), any case, is the one live ticket whose id starts so. A start has at least 3 characters after the code, all of the id alphabet (§4.1: no `i`, `l`, `o`, `u`) and one of them a letter: digits alone are a legacy id. A code that is not this project's finds nothing. The start only, never the middle or the end: the palette's rule (§7 "Lookup by id"), which takes 2 characters after a written-out code and looks in every project.
+- **Several tickets**: nothing is read. Exit 1, code `invalid`, `<given> is the start of several ticket ids in project <CODE> — write more of it:` and up to 8 lines `<ID> · <title> [<status>]`, open tickets first, then by id; `… and more` after them when there are more. `--json` has `details.partial_ids: [{"given", "matches": [{"id", "title", "status"}], "more"}]`. No ticket: the not-found error for the text as given.
+- **The output is that of the whole id**; one stderr line `note: <given> is <ID> · <title>` (`data.notes` with `--json`) says which ticket it is.
+- **A write refuses it and writes nothing.** Its error is the one for an id that names nothing, with the same exit and code, followed by `<given> is not a whole ticket id, and a command that writes needs one. It may mean:` and the same lines; `--json` adds `details.partial_ids`.
+- A part is never stored: it is turned into the id before the command's core runs. The HTTP API takes whole ids only. Words of the command line keep their meaning: `task new` creates a ticket, and `task PRJ-new` reaches one whose id starts with `new`.
+
 ### Markdown output sketch
 
 ```
@@ -1249,6 +1258,7 @@ remain postponed (`cargo dist plan` is dry-run only).
 
 ## Changelog
 
+- **0.9.85 (2026-11-25, TCK-rzaz):** Commands that only read take the start of a ticket id (ADR 0005). §6: new "Part of an id" — which commands read, what a part is, several matches, the note, and the suggestion a write refuses one with (`details.partial_ids`). Markdown format 36: the help of `task`, `task <ID>`, `list --parent` and `similar`; no other render changes. No storage, mirror or API change.
 - **0.9.84 (2026-11-25, TCK-22s1):** §9: the skill tells agents to write a ticket's id and title at its first mention in a message (ADR 0005). Skill text only: the instruction block stays v6; no CLI, storage, API or markdown format change.
 - **0.9.83 (2026-11-25, TCK-xm9z):** New tickets get letters-only ids (ADR 0005). §4.1: a new suffix is drawn from the 22 letters of the alphabet, with the length rule over 22 (4 up to 342 tickets, 5 up to 1605); §10 follows. The id shape, what every parser accepts, existing ids and aliases, and comment, question and asset ids (§4.2 says so) are unchanged; nothing migrates. No CLI, storage, API or markdown format change.
 - **0.9.82 (2026-11-25, TCK-cjwn):** A kept draft of a ticket's document knows the text it was made from. §7 "Ticket editor": new "a kept draft" (stale when that text changed, no save before the text is there, what is typed while a save is under way, Reload sources that cannot read); "Documents", "A document that changes while it is edited": the same rule, by the text instead of the hash. No CLI, storage, API or markdown format change.

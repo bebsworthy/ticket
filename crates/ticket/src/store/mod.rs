@@ -52,7 +52,7 @@ use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
-pub use aliases::TicketRef;
+pub use aliases::{IdMatches, ReadId, TicketRef, MAX_ID_MATCHES};
 pub use assets::{AssetRename, AssetReplay, MimeOf, NewAsset, NewBytes};
 pub use changes::{ChangeMark, EventNow, TicketNow};
 pub use comments::CommentFilter;

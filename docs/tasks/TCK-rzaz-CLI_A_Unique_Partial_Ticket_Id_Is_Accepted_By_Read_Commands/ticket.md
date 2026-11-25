@@ -3,9 +3,9 @@ id: TCK-rzaz
 
 title: 'CLI: a unique partial ticket id is accepted by read commands'
 
-status: backlog
-closed:
-status_changed: 2026-11-25T00:19:01Z
+status: done
+closed: 2026-11-25T12:08:45Z
+status_changed: 2026-11-25T12:08:45Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-f8z6]
 
 parent:
 
-rank: 7733248
+rank:
 ---
 
 # Description

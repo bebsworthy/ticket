@@ -61,7 +61,7 @@ use crate::embed::model::{model_present, models_root, production_model, ModelSpe
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::model::Ticket;
-use crate::project::resolution::{resolve, ResolvedProject};
+use crate::project::resolution::ResolvedProject;
 use crate::render::{cell, inline_title};
 use crate::store::{decode_vec, TicketFilter};
 use crate::task;
@@ -93,13 +93,10 @@ pub fn cmd_similar(
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
     let root = models_root()?;
-    similar_with(
-        &resolve(ctx)?,
-        &production_model(),
-        &root,
-        id,
-        limit.unwrap_or(SIMILAR_DEFAULT_LIMIT),
-    )
+    let limit = limit.unwrap_or(SIMILAR_DEFAULT_LIMIT);
+    crate::read_id::read(id, ctx, |resolved, id| {
+        similar_with(resolved, &production_model(), &root, id, limit)
+    })
 }
 
 /// One ranked candidate row (the markdown cell and the JSON object are

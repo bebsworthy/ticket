@@ -61,7 +61,8 @@ ticket search emitter                              # full-text search
 ```
 
 Ticket ids are short and random (letters only, like `PRJ-mapk`; older ones
-like `PRJ-k3v9` have digits), so clones and branches never collide. Statuses: `idea`, `backlog`, `todo`, `doing` (open) and
+like `PRJ-k3v9` have digits), so clones and branches never collide.
+Commands that only read take the start of one (`ticket task map`). Statuses: `idea`, `backlog`, `todo`, `doing` (open) and
 `done`, `canceled` (closed). A new ticket starts in `backlog`; `todo` means it
 has a spec and is ready to implement.
 

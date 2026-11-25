@@ -40,6 +40,7 @@ use crate::hashes::canonicalize_document;
 use crate::mirror;
 use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::read_id;
 use crate::render;
 use crate::server::events;
 use crate::status_notes::{self, StatusNote};
@@ -470,8 +471,7 @@ fn parent_snapshot(resolved: &ResolvedProject, id: &str) -> Result<parent::Snaps
 
 /// Bare `task <ID>` (env wrapper).
 pub fn cmd_show(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let mut resolved = resolve(ctx)?;
-    show_with(&mut resolved, id)
+    read_id::read(id, ctx, show_with)
 }
 
 /// Metadata + description + links + open comment/question counts + the
@@ -541,6 +541,17 @@ pub fn cmd_update(id: &str, reason: Option<&str>, ctx: &CliContext) -> Result<Ou
     let patch_input = read_stdin()?;
     let mut resolved = resolve(ctx)?;
     update_reasoned_with(&mut resolved, id, patch_input.as_bytes(), reason)
+        .map_err(|err| read_id::suggest(err, &resolved, &position_targets(&patch_input)))
+}
+
+/// The ticket a patch's `position` names, read for an error about it.
+fn position_targets(patch: &str) -> Vec<String> {
+    let patch: Value = serde_json::from_str(patch).unwrap_or_default();
+    ["after", "before"]
+        .iter()
+        .filter_map(|key| patch["position"][key].as_str())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Read stdin fully (the update patch — SPEC §6: bulky payloads travel via
@@ -1116,19 +1127,19 @@ pub fn cmd_content(
     allow_empty: bool,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let raw = if op == ContentOp::Get {
-        Vec::new()
-    } else {
-        read_stdin_bytes()?
-    };
+    if op == ContentOp::Get {
+        return read_id::read(id, ctx, |resolved, id| {
+            content_with(resolved, id, target, op, std::io::empty(), allow_empty)
+        });
+    }
+    let raw = read_stdin_bytes()?;
     let mut resolved = resolve(ctx)?;
     content_with(&mut resolved, id, target, op, raw.as_slice(), allow_empty)
 }
 
 /// `task <ID> report template` (TCK-z7vr; read-only env wrapper).
 pub fn cmd_report_template(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let resolved = resolve(ctx)?;
-    report_template_with(&resolved, id)
+    read_id::read(id, ctx, |resolved, id| report_template_with(resolved, id))
 }
 
 /// The `report template` core (TCK-z7vr), the twin of
@@ -1835,8 +1846,7 @@ pub fn link_with(
 
 /// `task <ID> links` (env wrapper).
 pub fn cmd_links(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let mut resolved = resolve(ctx)?;
-    links_with(&mut resolved, id)
+    read_id::read(id, ctx, links_with)
 }
 
 /// The `links` view: the spec-exact markdown (`# TCK-0010 · links` plus the
@@ -1943,8 +1953,19 @@ pub struct ListQuery {
 
 /// `ticket list …` (env wrapper).
 pub fn cmd_list(query: &ListQuery, ctx: &CliContext) -> Result<Output, TicketError> {
-    let resolved = resolve(ctx)?;
-    list_with(&resolved, query)
+    let Some(parent) = &query.parent else {
+        return list_with(&resolve(ctx)?, query);
+    };
+    read_id::read(parent, ctx, |resolved, id| {
+        let parent = Some(id.to_string());
+        list_with(
+            resolved,
+            &ListQuery {
+                parent,
+                ..query.clone()
+            },
+        )
+    })
 }
 
 /// The `ticket list` core: filter (default scope = open statuses AND

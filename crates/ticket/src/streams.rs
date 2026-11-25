@@ -39,6 +39,7 @@ use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Ticket, TicketStatus};
 use crate::project::resolution::{resolve, ResolvedProject};
+use crate::read_id;
 use crate::server::events;
 use crate::store::{
     ClaimMode, ClaimRequest, NotReadyReasons, StreamRow, StreamSpec, TicketFilter, TicketOrder,
@@ -101,16 +102,12 @@ pub fn parse_streams(input: &str) -> Result<Vec<ParsedStream>, TicketError> {
             open = false;
             continue;
         }
-        let Some(token) = item_token(line) else {
+        let Some(id) = item_id(line) else {
             continue;
         };
         if !open {
             continue; // between sections: ignored
         }
-        let id = token
-            .trim_end_matches([',', ';'])
-            .trim_start_matches("~~")
-            .trim_end_matches("~~");
         if !crate::ids::looks_like_id(&crate::ids::canonical(id)) {
             return Err(syntax_error(
                 line_no,
@@ -193,6 +190,12 @@ fn item_token(line: &str) -> Option<&str> {
         return Some(tokens.next().unwrap_or(""));
     }
     None
+}
+
+/// The ID of an item line, without what may be around it.
+fn item_id(line: &str) -> Option<&str> {
+    let token = item_token(line)?.trim_end_matches([',', ';']);
+    Some(token.trim_start_matches("~~").trim_end_matches("~~"))
 }
 
 // --- the computed view ---------------------------------------------------------
@@ -662,7 +665,10 @@ pub fn stream_show_with(resolved: &ResolvedProject) -> Result<Output, TicketErro
 pub fn cmd_stream_set(ctx: &CliContext) -> Result<Output, TicketError> {
     let input = read_stdin()?;
     let resolved = resolve(ctx)?;
-    stream_set_with(&resolved, &input)
+    stream_set_with(&resolved, &input).map_err(|err| {
+        let given: Vec<&str> = input.lines().filter_map(item_id).collect();
+        read_id::suggest(err, &resolved, &given)
+    })
 }
 
 /// The result of validating the parsed streams.

@@ -35,6 +35,7 @@ mod merge_driver;
 mod mirror;
 mod no_spec;
 mod open_blockers;
+mod partial_ids;
 mod project;
 mod questions;
 mod reanchor;

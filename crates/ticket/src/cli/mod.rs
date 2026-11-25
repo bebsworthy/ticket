@@ -67,6 +67,31 @@ pub struct Cli {
     pub command: Commands,
 }
 
+impl Cli {
+    /// The ticket ids on the command line of a command that writes
+    /// (TCK-rzaz): they must be whole. Empty for a command that reads.
+    pub fn written_ids(&self) -> Vec<String> {
+        match &self.command {
+            Commands::Task { command } => match command {
+                TaskCommand::New { parent, .. } => parent.iter().cloned().collect(),
+                TaskCommand::Other(tokens) => match try_parse_task_target(tokens) {
+                    Ok(target) => target.written_ids(),
+                    Err(_) => Vec::new(),
+                },
+            },
+            Commands::Sync {
+                keep_file, keep_db, ..
+            } => [keep_file, keep_db]
+                .into_iter()
+                .flatten()
+                .filter_map(|spec| spec.split_once(':'))
+                .map(|(id, _)| id.to_string())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The ratified command tree (SPEC §6). Variant order = help order.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
@@ -105,7 +130,9 @@ pub enum Commands {
     /// Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
     ///
     /// Use `task new <title>` to create. `task <ID> <command>` operates on
-    /// an existing ticket (bare `task <ID>` shows it). Per-ticket commands
+    /// an existing ticket (bare `task <ID>` shows it). Commands that only
+    /// read also take the start of an ID that one ticket has (`k3v`,
+    /// `PRJ-k3v`: at least 3 characters, one a letter). Per-ticket commands
     /// (SPEC §6): update · edit · move <status> · claim · heartbeat ·
     /// reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] ·
     /// report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove ·
@@ -148,7 +175,8 @@ pub enum Commands {
         /// Maximum number of tickets to print (default: 50; 0 = unlimited)
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// Only the direct children of this parent ticket
+        /// Only the direct children of this parent ticket (its ID, or the
+        /// start of it)
         #[arg(long, value_name = "ID")]
         parent: Option<String>,
         /// Row order: board (status lanes, then position in the column) or
@@ -321,7 +349,7 @@ pub enum Commands {
     /// on); visible and working under `--features embeddings`.
     #[cfg_attr(not(feature = "embeddings"), command(hide = true))]
     Similar {
-        /// Ticket ID (e.g. PRJ-k3v9)
+        /// Ticket ID (e.g. PRJ-k3v9), or the start of one
         #[arg(value_name = "ID")]
         id: String,
         /// Maximum rows to print (default: 10; 0 = unlimited)
@@ -592,7 +620,10 @@ pub enum TaskCommand {
 // capture requires at least one token).
 /// Operate on an existing ticket by ID (`ticket task <ID> …`)
 ///
-/// Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6):
+/// Bare `task <ID>` shows the ticket. Commands that only read also take the
+/// start of an ID that one ticket has (`k3v`, `PRJ-k3v`: at least 3
+/// characters, one a letter); commands that write need all of it.
+/// Per-ticket commands (SPEC §6):
 /// update · edit · move <status> · claim · heartbeat · reclaim · unclaim ·
 /// delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] ·
 /// report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove ·
@@ -630,6 +661,95 @@ pub struct TaskTarget {
         hide_env_values = true
     )]
     pub project: Option<String>,
+}
+
+impl TaskTarget {
+    /// [`Cli::written_ids`] of a per-ticket command.
+    fn written_ids(&self) -> Vec<String> {
+        match &self.command {
+            None => Vec::new(),
+            Some(command) if command.only_reads() => Vec::new(),
+            Some(TaskIdCommand::Link {
+                command: LinkCommand::Add { other_id, .. } | LinkCommand::Remove { other_id, .. },
+            }) => vec![self.id.clone(), other_id.clone()],
+            Some(_) => vec![self.id.clone()],
+        }
+    }
+}
+
+impl TaskIdCommand {
+    /// Whether the command only reads, and so takes the start of the
+    /// ticket's id (TCK-rzaz, SPEC §6 "Part of an id"). No wildcard: a new
+    /// command has to say.
+    pub fn only_reads(&self) -> bool {
+        match self {
+            TaskIdCommand::Update { .. }
+            | TaskIdCommand::Edit
+            | TaskIdCommand::Move { .. }
+            | TaskIdCommand::Delete { .. }
+            | TaskIdCommand::Restore
+            | TaskIdCommand::Claim { .. }
+            | TaskIdCommand::Heartbeat { .. }
+            | TaskIdCommand::Reclaim { .. }
+            | TaskIdCommand::Unclaim
+            | TaskIdCommand::Link { .. } => false,
+            TaskIdCommand::Links | TaskIdCommand::Brief => true,
+            TaskIdCommand::Desc { command } => match command {
+                None | Some(DescCommand::Get) => true,
+                Some(
+                    DescCommand::Set { .. }
+                    | DescCommand::Append { .. }
+                    | DescCommand::Patch { .. },
+                ) => false,
+            },
+            TaskIdCommand::Spec { command } => match command {
+                None | Some(SpecCommand::Get) => true,
+                Some(
+                    SpecCommand::Set { .. }
+                    | SpecCommand::Append { .. }
+                    | SpecCommand::Patch { .. },
+                ) => false,
+            },
+            TaskIdCommand::Report { command } => match command {
+                None | Some(ReportCommand::Get | ReportCommand::Template) => true,
+                Some(
+                    ReportCommand::Set { .. }
+                    | ReportCommand::Append { .. }
+                    | ReportCommand::Patch { .. },
+                ) => false,
+            },
+            TaskIdCommand::Comment { command } => match command {
+                CommentCommand::List { .. } => true,
+                CommentCommand::Add { .. }
+                | CommentCommand::Close { .. }
+                | CommentCommand::Reopen { .. }
+                | CommentCommand::Edit { .. }
+                | CommentCommand::Remove { .. } => false,
+            },
+            TaskIdCommand::Question { command } => match command {
+                QuestionCommand::List { .. } | QuestionCommand::Template => true,
+                QuestionCommand::Add
+                | QuestionCommand::Answer { .. }
+                | QuestionCommand::Approve { .. }
+                | QuestionCommand::Unapprove { .. }
+                | QuestionCommand::Unanswer { .. }
+                | QuestionCommand::Clarify { .. }
+                | QuestionCommand::Unclarify { .. }
+                | QuestionCommand::Resolve { .. }
+                | QuestionCommand::Reopen { .. }
+                | QuestionCommand::Edit { .. } => false,
+            },
+            TaskIdCommand::Asset { command } => match command {
+                AssetCommand::List | AssetCommand::Get { .. } | AssetCommand::Versions { .. } => {
+                    true
+                }
+                AssetCommand::Add { .. }
+                | AssetCommand::Replace { .. }
+                | AssetCommand::Update { .. }
+                | AssetCommand::Remove { .. } => false,
+            },
+        }
+    }
 }
 
 /// Per-ticket commands (`ticket task <ID> …`, SPEC §6).

@@ -111,7 +111,7 @@ Options:
 ===== ticket task --help =====
 Create tickets (`task new`) or operate on one by ID (`task <ID> …`)
 
-Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Use `task new <title>` to create. `task <ID> <command>` operates on an existing ticket (bare `task <ID>` shows it). Commands that only read also take the start of an ID that one ticket has (`k3v`, `PRJ-k3v`: at least 3 characters, one a letter). Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <COMMAND>
 
@@ -155,7 +155,7 @@ Options:
 ===== ticket task <ID> --help =====
 Operate on an existing ticket by ID (`ticket task <ID> …`)
 
-Bare `task <ID>` shows the ticket. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
+Bare `task <ID>` shows the ticket. Commands that only read also take the start of an ID that one ticket has (`k3v`, `PRJ-k3v`: at least 3 characters, one a letter); commands that write need all of it. Per-ticket commands (SPEC §6): update · edit · move <status> · claim · heartbeat · reclaim · unclaim · delete [--purge] · restore · desc [get|set|append|patch] · spec [get|set|append|patch] · report [get|set|append|patch|template] · comment add|list|close|reopen|edit|remove · question add|list|answer|approve|unapprove|unanswer|clarify|unclarify|resolve|reopen|edit|template · link add|remove · links · asset add|list|get|replace|update|versions|remove · brief
 
 Usage: ticket task [OPTIONS] <ID> [COMMAND]
 
@@ -1122,7 +1122,7 @@ Options:
           Maximum number of tickets to print (default: 50; 0 = unlimited)
 
       --parent <ID>
-          Only the direct children of this parent ticket
+          Only the direct children of this parent ticket (its ID, or the start of it)
 
       --sort <ORDER>
           Row order: board (status lanes, then position in the column) or created (creation order)
@@ -1547,7 +1547,7 @@ Rank tickets by embedding similarity to <ID> (TCK-0030, SPEC §6/Q-021): scores 
 Usage: ticket similar [OPTIONS] <ID>
 
 Arguments:
-  <ID>  Ticket ID (e.g. PRJ-k3v9)
+  <ID>  Ticket ID (e.g. PRJ-k3v9), or the start of one
 
 Options:
       --json            Output JSON (envelope `{"ok":…,"data":…,"error":…}`) instead of markdown

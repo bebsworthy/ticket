@@ -21,7 +21,7 @@ use crate::envelope::Output;
 use crate::error::TicketError;
 use crate::mirror;
 use crate::model::Comment;
-use crate::project::resolution::{resolve, ResolvedProject};
+use crate::project::resolution::ResolvedProject;
 use crate::questions::markdown::{atx_heading, fence_closes, fence_open};
 use crate::render;
 use crate::store::QuestionFilter;
@@ -30,8 +30,7 @@ use crate::task::require_live;
 
 /// `task <ID> brief` (env wrapper).
 pub fn cmd_brief(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let mut resolved = resolve(ctx)?;
-    brief_with(&mut resolved, id)
+    crate::read_id::read(id, ctx, brief_with)
 }
 
 /// The brief view: the renderer's markdown verbatim on both channels —

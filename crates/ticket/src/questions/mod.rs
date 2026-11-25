@@ -96,8 +96,7 @@ pub fn cmd_question_list(
     status: Option<&str>,
     ctx: &CliContext,
 ) -> Result<Output, TicketError> {
-    let mut resolved = resolve(ctx)?;
-    list_with(&mut resolved, id, status)
+    crate::read_id::read(id, ctx, |resolved, id| list_with(resolved, id, status))
 }
 
 /// `question answer <qid> --text …` (env wrapper). `None` reads the answer
@@ -181,8 +180,7 @@ pub fn cmd_question_unclarify(
 
 /// `question template` (TCK-1fxx; read-only env wrapper).
 pub fn cmd_question_template(id: &str, ctx: &CliContext) -> Result<Output, TicketError> {
-    let resolved = resolve(ctx)?;
-    template_with(&resolved, id)
+    crate::read_id::read(id, ctx, |resolved, id| template_with(resolved, id))
 }
 
 // --- cores (everything injected; the form tests drive) ---------------------------
