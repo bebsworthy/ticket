@@ -1,3 +1,5 @@
+import { afterAll } from "vitest";
+
 // jsdom has no layout engine: every element reports an EMPTY client-rects
 // list, so the `tabbable` library (a bits-ui dependency, TCK-0069) treats
 // every element as hidden — focus traps, focus restore, and roving
@@ -45,3 +47,10 @@ jsdomHandle.virtualConsole.on("jsdomError", (error) => {
 		throw new Error(`jsdom tried to navigate (an uncancelled link default): ${error.message}`);
 	}
 });
+
+// TCK-abyx: bits-ui resets the body's style 24 ms after a dialog is gone, and
+// a file can end before that: the timer then fires without a document, an
+// unhandled error. A longer timer made after it always fires after it, however
+// late both are. Node's own `setTimeout`, whatever fakes a test left behind.
+const { setTimeout: nodeSetTimeout } = globalThis;
+afterAll(() => new Promise<void>((resolve) => void nodeSetTimeout(resolve, 30)));

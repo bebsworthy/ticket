@@ -3,9 +3,9 @@ id: TCK-abyx
 
 title: 'Flaky unit test: a dialog''s body-style timer fires after leave.test.ts is gone'
 
-status: backlog
-closed:
-status_changed: 2026-11-25T11:13:50Z
+status: done
+closed: 2026-11-25T17:53:41Z
+status_changed: 2026-11-25T17:53:41Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 7798784
+rank:
 ---
 
 # Description

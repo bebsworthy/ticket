@@ -5,6 +5,8 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-abyx — No dialog's timer outlives its unit test file.** Each file waits
+  30 ms at its end, so that bits-ui's reset of the body's style finds a document.
 - **TCK-tgeg — `skill install` adds no second copy of the block.** When
   `CLAUDE.md` imports `AGENTS.md` (or is a symlink to it), the default for claude
   is `AGENTS.md`; a file that already has the block is refreshed. Flags and typed
