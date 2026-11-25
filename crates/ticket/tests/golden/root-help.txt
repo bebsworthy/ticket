@@ -12,6 +12,7 @@ Commands:
   next     Show the next ticket to work on: the first ready ticket of the todo column (board order; `ready` lists them all)
   ready    List the tickets that can start now: the ready tickets of the todo column, in board order
   changes  What changed since a point: a git commit, a date, or your last mark
+  doc      Comments people leave on the project's documents
   stream   Work streams: tickets for several implementers to work in parallel
   search   Full-text search across tickets (FTS5)
   theme    Manage the theme registry (SPEC §4.5)

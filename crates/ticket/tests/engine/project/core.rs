@@ -207,6 +207,7 @@ const UNION_BLOCK: &str = "# >>> ticket\ndocs/tasks/**/history.log merge=union\n
                            docs/tasks/**/assets.jsonl merge=union\n\
                            docs/tasks/**/assets/** -merge\n\
                            docs/tasks/_purged.log merge=union\n\
+                           docs/tasks/_docs/comments.jsonl merge=union\n\
                            docs/tasks/**/ticket.md merge=ticket\n# <<< ticket\n";
 
 #[test]
@@ -452,6 +453,7 @@ fn init_with_a_custom_task_dir_lands_in_the_pattern() {
          work/tickets/**/discussion.jsonl merge=union\n\
          work/tickets/**/assets.jsonl merge=union\n\
          work/tickets/**/assets/** -merge\nwork/tickets/_purged.log merge=union\n\
+         work/tickets/_docs/comments.jsonl merge=union\n\
          work/tickets/**/ticket.md merge=ticket\n# <<< ticket\n"
     );
     // TCK-h33c: the view's ignore block lives in the custom task dir.

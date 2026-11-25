@@ -36,7 +36,7 @@ use crate::assets::ASSET_DIR;
 use crate::clock::now_utc;
 use crate::discussion;
 use crate::error::{ErrorKind, TicketError};
-use crate::eventlog::{parse_log, render_log, Event, LogOp, ParsedLog};
+use crate::eventlog::{own_lines, parse_log, render_log, Event, LogOp};
 use crate::hashes::file_hash;
 use crate::model::Ticket;
 use crate::project::resolution::ResolvedProject;
@@ -513,23 +513,6 @@ fn write_impl<O: MirrorLog>(
         record(resolved, &rel_path, &bytes, ticket)?;
     }
     Ok(Some(rel_path))
-}
-
-/// A log file without the lines a clean rewrite drops (markers, blank lines,
-/// CRs, duplicates): its own events, first occurrence order — and their eids.
-fn own_lines<O: LogOp>(parsed: &ParsedLog<O>, bytes: &[u8]) -> (Vec<u8>, HashSet<String>) {
-    if !parsed.noncanonical {
-        let seen = parsed.events.iter().map(|e| e.eid.clone()).collect();
-        return (bytes.to_vec(), seen);
-    }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for event in &parsed.events {
-        if seen.insert(event.eid.clone()) {
-            out.extend_from_slice(event.line().as_bytes());
-        }
-    }
-    (out, seen)
 }
 
 /// Append `events` to the log file only (TCK-8n07): what settles a conflict

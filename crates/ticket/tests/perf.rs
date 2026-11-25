@@ -55,6 +55,8 @@ const SHOW: Duration = Duration::from_millis(50);
 const LIST: Duration = Duration::from_millis(100);
 const SEARCH: Duration = Duration::from_millis(150);
 const SYNC: Duration = Duration::from_millis(2_000);
+/// TCK-2gjd: placing 20 comments in a 1 MiB document.
+const DOC_COMMENTS: Duration = Duration::from_millis(2_000);
 /// TCK-stcf: a fresh-database adopt-all (`ticket sync` on an empty
 /// database over the 10k fixture's materialized task dir — a new clone,
 /// a per-worktree database, a rebuilt DB). Quadratic before (ADR 0003:
@@ -506,6 +508,45 @@ fn perf_head_move_check_under_budget() {
     assert_eq!(code, 0, "a zero-drift HEAD move must not pause");
     std::fs::remove_dir_all(&git).unwrap();
     assert_budget("head-move check + mutation", elapsed, HEAD_MOVE);
+}
+
+/// TCK-2gjd: document comments are placed on every read, and the search for
+/// a changed quote walks the whole document. 20 comments on 1 MiB, half of
+/// them drifted.
+#[test]
+#[ignore]
+fn perf_document_comments_under_budget() {
+    let text: String = (0..14_000)
+        .map(|n| {
+            format!(
+                "{n}. Rule {} holds for the tickets of lane {}, as agreed.\n",
+                n % 97,
+                n % 13
+            )
+        })
+        .collect();
+    let doc = ticket::comments::SearchDoc::new(&text);
+    let (from, to) = (Anchor { line: 500, char: 1 }, Anchor { line: 503, char: 1 });
+    let started = Instant::now();
+    for n in 0..20 {
+        let quote = match n % 2 {
+            0 => {
+                format!("{n}. Nothing in this document says this, or anything like it. ").repeat(4)
+            }
+            _ => {
+                let lines: Vec<&str> = text.lines().skip(n * 600).take(3).collect();
+                lines.join("\n").replace("agreed", "decided") + "\n"
+            }
+        };
+        let lines = quote.matches('\n').count();
+        let to = Anchor {
+            line: from.line + lines,
+            ..to
+        };
+        let found = doc.find_recorded(&quote, from, to);
+        assert_eq!(found.is_some(), n % 2 == 1, "{quote}");
+    }
+    assert_budget("20 document comments", started.elapsed(), DOC_COMMENTS);
 }
 
 /// Diagnostic (not a budget): EXPLAIN the hot plans on the fixture so a

@@ -1,8 +1,8 @@
 # Ticket — Specification
 
-- **Version:** 0.9.77 (changelog at the end of this file)
+- **Version:** 0.9.78 (changelog at the end of this file)
 - **Date:** 2026-11-25
-- **Status:** Describes the shipped behavior (storage schema 28, markdown format 34). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
+- **Status:** Describes the shipped behavior (storage schema 28, markdown format 35). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
 ---
 
@@ -17,7 +17,7 @@ Two tensions drive every design decision:
 
 Ticket's answer: one binary, one embedded database per project, a git-friendly markdown mirror of everything, a CLI that speaks markdown natively, and a built-in question/answer loop between agent and human.
 
-Beside the tickets, the web UI shows the project's own markdown (§7 "Documents", TCK-k59a). The files on disk are the authority there: the database and the mirror hold nothing of them.
+Beside the tickets, the web UI shows the project's own markdown (§7 "Documents", TCK-k59a). The files on disk are the authority there: the database and the mirror hold nothing of them. Comments on them are in a log of their own (§4.8).
 
 ### Non-goals
 
@@ -77,6 +77,7 @@ Beside the tickets, the web UI shows the project's own markdown (§7 "Documents"
 | **Open / Closed** | Status groups: `Idea, Backlog, Todo, Doing` = Open; `Done, Canceled` = Closed. |
 | **Question** | A question raised (typically by the agent), answered/approved by the human through the web UI. Lifecycle: §4.3. |
 | **Comment** | A remark anchored to a span of a ticket's description, spec or report. |
+| **Document comment** | A remark anchored to a span of one of the project's markdown files, on no ticket (§4.8). |
 
 ---
 
@@ -432,6 +433,21 @@ Tickets that change after `stream set`: **soft-deleted** — counts as closed (s
 
 **Claims.** `ticket stream claim <stream>` records the actor (§4.1's actor rules) as the stream's owner. Strict, like the ticket claim: a stream already claimed — by anyone, the same actor included (agents may share an actor) — cannot be claimed again; one guarded `UPDATE plan_streams SET claimed_by = ? … WHERE name = ? AND claimed_by IS NULL`, the rows-affected count is the verdict, a lost claim exits 1 (`conflict`, `details.claimed_by`). `ticket stream release <stream>` is a compare-and-set on the claimant: someone else's claim is a Conflict (exit 1), an unclaimed stream a no-op. Claims live with the streams: `stream set` keeps the claim (holder and stamp) of every stream whose name survives (a dropped one is reported as a `note:`); `stream clear` drops all. Stream claims are independent of ticket claims and the assignee: `next --stream S --claim` claims the ticket (§6), never the stream.
 
+### 4.8 Document comment (TCK-2gjd)
+
+A remark on a span of one of the project's documents (§7 "Documents"), on no ticket.
+
+- **Storage.** `<task_dir>/_docs/comments.jsonl`, committed, is the only store: no table, no mirror row, no import. It is folded on every read. So comments follow the git branch as the documents do, and a log git threw away is gone (unlike a ticket's, which the database has). The log is the one in the project's task dir: all checkouts that share a database (a linked worktree and the main checkout) share it; with `TICKET_WORKTREE=local` a worktree has its own. No scan of the task dir takes `_docs` for a ticket or an extra directory.
+- **Format.** The lines, `eid` rule, hybrid clock, `by` and strictness of `discussion.jsonl` (§5.2), with a format version of its own (`v` 1):
+  `{"v":1,"eid":"<16 hex>","at":"<UTC>","n":0,"op":"comment.add","id":"c-7k2m9xq","by":"ada","path":"docs/SPEC.md","from":"L3-C1","to":"L3-C20","src":"…","text":"…"}`.
+  Ops: `comment.add {path, from, to, src, text}`, `comment.edit {text}`, `comment.close {note}` (the key only with a note, which is one line of plain text), `comment.reopen {}`, `comment.remove {}`. `path` is relative to the project root, `/`-separated, plain (no empty, `.` or `..` segment, no `\`, no control character); another path, a position that is none, or `to` before `from` makes the line malformed. Ids are `c-` + a random suffix as in §4.2, free in this log.
+- **Fold.** A pure function of the event set: an add creates; the last edit, close or reopen counts, and a reopen drops the close and its note; a remove is terminal; an event whose add has not come waits for it; two different adds of one id are a fault of the log.
+- **Writes** take the mirror lock, fold the log, check the operation, append one line and replace the file atomically (temp file + rename), without the conflict-marker and blank lines a merge left. The first one creates the folder and the file. A command that fails writes nothing. Closing a closed comment, reopening an open one and acting on an unknown or removed one are errors; a comment is not empty, and is on at least one character of a UTF-8 markdown document of at most 1 MiB.
+- **Positions** are those of §4.2: 1-based `L<line>-C<char>`, in characters, over the canonical text of the document. The quote (`src`) is taken from the document when the comment is made and never changes.
+- **Placing.** A read looks for the quote in the document as it is in the caller's checkout (the linked worktree it runs in, else the project root), by the rule of §4.2: exact, nearest the recorded position; else the most similar span. Not found: `drifted`. Every path goes through the path rule of §7 "Documents"; whatever that refuses (missing, ignored, outside, too large, no git) is `file missing`, and nothing of the file is read. Both show the recorded position. A read writes nothing and takes no lock.
+- **JSON**: `{id, path, date, from, to, src_text, text, status, drifted, file_missing}`, and when set `actor`, `closed_at`, `closed_by`, `note`, `deleted_at`. `date` is the last edit's, `from`/`to` where it is now.
+- **Faults.** A log that cannot be read whole (a newer format, a mangled or truncated line, two adds of one id) fails every `doc comment` command (exit 1, code `conflict`, naming the line) and is one conflict of `ticket sync` and its read-only audit. Neither `--keep-file` nor `--keep-db` settles it, and both refuse it; the record has no `commands`. Git, or an upgrade, is the fix. Ticket commands are not affected.
+
 ---
 
 ## 5. Storage
@@ -505,6 +521,9 @@ document opens from a link. It is not access control.
   _purged.log       # purge propagation, `purge|restore <ID> <ts>` lines —
                     #   merge=union, append-only (TCK-0132); created by the
                     #   first purge
+  _docs/comments.jsonl  # the comments on documents (§4.8) — merge=union,
+                    #   append-only (TCK-2gjd); no projection: the only place
+                    #   they are, created by the first comment
 ```
 
 - **Purges propagate as `_purged.log` (TCK-0132).** One line per event, `purge <ID> <timestamp>` (appended by `task <ID> delete --purge` in the same pass that removes the directory) or `restore <ID> <timestamp>` (appended when `--keep-file` resurrects a purged ticket); an optional fourth field is reserved for TCK-0137's actor. The latest entry per id wins (on an equal timestamp `restore` wins); blank lines, git conflict markers and malformed lines are skipped, so a union merge is again a valid log. Never regenerated, never `mirror_state` tracked.
@@ -811,6 +830,9 @@ ticket next [--status S] [--brief] [--claim [--ttl DUR]]   # TCK-0122: first rea
 ticket next --stream S [--brief] [--claim [--ttl DUR]]     # TCK-0138: the current ticket of stream S, never a later one (§4.7)
 ticket ready [--status S] [--explain]    # TCK-sc5p: every ready ticket of the todo (or S) column, in order; --explain: why the rest is not
 ticket changes [--since last|DATE|COMMIT] [--mark]   # TCK-sscm: what happened to the tickets since a point; --mark saves the new `last`
+ticket doc comment list [<path>] [--status open|closed|all] [--all]   # TCK-2gjd: the comments on documents (§4.8); open ones by default
+ticket doc comment close <cid> [--note TEXT]   # the note is one line
+ticket doc comment reopen <cid>
 ticket stream                            # TCK-0138: the streams with state, progress, current ticket, claimant; then todo in no stream
 ticket stream set                        # replace all the streams from stdin (markdown, §4.7)
 ticket stream ready                      # streams in `ready` state, unclaimed first
@@ -890,6 +912,7 @@ What changed (TCK-sscm):
   - **`last`** (the default): the state the reader saved with `--mark`. A saved state, not a time, so a change that arrives late, or in the second of the mark, is not lost. Without a mark: one line that says so, exit 0.
 - `--mark` saves the state just listed as the reader's `last`, with any point; nothing else moves it, so a list that was not read to its end is not lost. The reader is the actor (§4.1; one for "unknown"), in this checkout's database only (`change_marks`, schema 26): a worktree that shares the database shares the marks; another clone has its own. Neither a mark nor a list is part of any revision, writes a mirror file or takes the mirror lock.
 - Markdown: `# Changes since <point>`, then `## <Group> (n)` for each group that has any, or `nothing changed`; with `--mark` a last line `marked <time> for <actor>`. `--json`: `since {kind: "ref"|"date"|"last", value, at, commit?}`, `total`, one array per group (`created, closed, moved, retitled, deleted, restored, questions, answered, comments`) and, with `--mark`, `marked`. Exit 0 whatever is listed; a point that is neither a date nor a commit is `invalid`, exit 1, and marks nothing.
+- It ends with the documents that have open comments (TCK-2gjd, §4.8): `## Open comments on documents (<n>)`, one `- <path> · <n>` line each, and the command that lists them. It is what there is now, not a difference: shown for every point and without a mark, not counted, left out when there are none, not in the web panel. `--json`: `doc_comments: [{path, open}]`. A log that cannot be read is one `note:`; the exit code does not change.
 
 Cross-project questions (TCK-st5d):
 
@@ -905,6 +928,11 @@ Idempotent create (TCK-218a):
 - A soft-deleted ticket keeps its key (a retry never undoes a delete); a purge frees it. A refused create records none. Keys do not expire and cannot be changed.
 - Keys live in the database only (`ticket_keys`, schema 23), never in the mirror: worktrees sharing the main checkout's database share them; another clone, a `TICKET_WORKTREE=local` worktree and a rebuilt database do not know them and create.
 - API: `POST /api/projects/{CODE}/tasks` takes `key` (string or null; create-only, PATCH refuses it as unknown) with the same `data`, HTTP 200 on a hit.
+
+Comments on documents (TCK-2gjd, §4.8):
+
+- `doc comment list` prints them by document (path order), then by position: `# Open comments on documents · <n>`, per document `## <path>` (` · file missing`), per comment `### <cid> · <from> → <to> · <open|closed|removed>` (` · drifted`) ` · <date>` (` · by <actor>`), the quote as a blockquote, the text, and for a closed one `closed <date> · by <actor> · <note>`. `--status` is `open` by default; `--all` adds the removed ones. `<path>` is relative to the project root; a path without comments that is no document of the project is not-found (exit 1). `--json`: `{rows, total, shown}`.
+- `close` and `reopen` print `<cid> closed|reopened (<path> @<from>→<to>)`; `--json` is the row. There is no `add`, `edit` or `remove`: people write them in the web UI; an agent asks with a question.
 
 Parent tickets (TCK-0116, §4.4):
 
@@ -1117,11 +1145,12 @@ docs/tasks/**/discussion.jsonl merge=union
 docs/tasks/**/assets.jsonl merge=union
 docs/tasks/**/assets/** -merge
 docs/tasks/_purged.log merge=union
+docs/tasks/_docs/comments.jsonl merge=union
 docs/tasks/**/ticket.md merge=ticket
 # <<< ticket
 ```
 
-The pattern follows the configured `task_dir`. Only the lines between `# >>> ticket` and `# <<< ticket` are ticket's: the block is appended when absent and rewritten whole (atomically) when it differs; every other line is kept verbatim, and an up-to-date block writes nothing (re-running is byte-stable). A begin line without its end line is an error (fix the file by hand). Written even outside a git repository. Later mirror files add their lines to the same block. The init output gains `gitattributes: <path> (updated|present)`; `--json` gains `gitattributes: {path, status}`. Re-running `ticket init` is how an existing project or a fresh clone gets the current block (TCK-0131 added the `discussion.jsonl` line; a repository without it merges two appends to one log with conflict markers, which the fold skips — §5.2.1; TCK-0132 the `_purged.log` line, whose fold skips markers the same way; TCK-5yyv the `assets.jsonl` line; TCK-8n07 the `assets/** -merge` line, without which git writes conflict markers into a text asset, §5.2.1 C4; TCK-0135 the `ticket.md merge=ticket` line).
+The pattern follows the configured `task_dir`. Only the lines between `# >>> ticket` and `# <<< ticket` are ticket's: the block is appended when absent and rewritten whole (atomically) when it differs; every other line is kept verbatim, and an up-to-date block writes nothing (re-running is byte-stable). A begin line without its end line is an error (fix the file by hand). Written even outside a git repository. Later mirror files add their lines to the same block. The init output gains `gitattributes: <path> (updated|present)`; `--json` gains `gitattributes: {path, status}`. Re-running `ticket init` is how an existing project or a fresh clone gets the current block (TCK-0131 added the `discussion.jsonl` line; a repository without it merges two appends to one log with conflict markers, which the fold skips — §5.2.1; TCK-0132 the `_purged.log` line, whose fold skips markers the same way; TCK-5yyv the `assets.jsonl` line; TCK-8n07 the `assets/** -merge` line, without which git writes conflict markers into a text asset, §5.2.1 C4; TCK-0135 the `ticket.md merge=ticket` line; TCK-2gjd the `_docs/comments.jsonl` line, §4.8, whose marker lines are skipped too).
 
 **`.ticket/.gitignore` (TCK-7ev9).** Rules 2 and 3 also maintain a managed block in `<path>/.ticket/.gitignore` that keeps the per-checkout state out of git — the database and its WAL/SHM files, the mirror lock, the old `migrate ids` backups (`ticket.db.pre-ids-<stamp>`, `tasks.pre-ids-<stamp>/`), `lost+found/`, and anything later added under `.ticket/` — while `config.toml` (which is committed) and the ignore file itself stay visible:
 
@@ -1147,13 +1176,13 @@ The pattern has no slash, so it matches the view in every ticket directory below
 
 **Merge driver (TCK-0135).** Rules 2 and 3 also register the `ticket.md` merge driver (§5.2) in the local git config of the repository containing `<path>`, when `git -C <path> rev-parse --is-inside-work-tree` succeeds: `merge.ticket.name = ticket field-level merge (TCK-0135)` and `merge.ticket.driver = <the guarded command>`, through `git config --local` (in a linked worktree that is the common config). Either value is overwritten whenever it differs (the `merge.ticket` section is ticket's). Outside a git work tree the step is skipped, never an error. Only the `ticket` binary registers itself (an in-process caller skips, reporting `skipped`). The init output gains `merge driver: registered|updated|present|skipped (not a git repository)`; `--json` gains `merge_driver: "registered"|"updated"|"present"|"skipped"`. Running `ticket init` inside a linked worktree of an already initialized checkout stops at the registry check (shortcode bound to the main checkout) — harmless: the common `.git/config` the main checkout registered covers every worktree. Note: a `merge.ticket.name` without a `merge.ticket.driver` line is fatal to git ("custom merge driver ticket lacks command line") — remove the whole `[merge "ticket"]` section to opt out, never one key.
 
-`ticket skill install`: writes a self-contained SKILL.md into the detected agent's skill directory and appends a delimited usage block to `AGENTS.md` and/or `CLAUDE.md` (idempotent). Marketplace distribution is postponed; this is a local install only. Prompts appear only when stdout is a TTY; full flag coverage (`--agent`, `--instructions`, `--yes`) for non-interactive use. `ticket init` prints a `hint:` line (exit 0 — advice, not a gate) when the skill is not installed. `ticket skill uninstall` removes the managed block and leaves the skill files in place. The block is versioned in its begin marker (`<!-- ticket:skill:begin (v5) -->`); an install replaces a block of any version in place. v3 (TCK-5kha) added an agreed-artifacts sentence, which v5 (TCK-tdvj) removes: that rule is in the skill only (§9). v4 (TCK-rcvp) adds one sentence: an agent's writes are recorded as `agent:<name> for <your human>`; set `TICKET_AGENT=<name>` if not detected or sharing a checkout. The skill names agents through `TICKET_AGENT`, never `TICKET_ACTOR`.
+`ticket skill install`: writes a self-contained SKILL.md into the detected agent's skill directory and appends a delimited usage block to `AGENTS.md` and/or `CLAUDE.md` (idempotent). Marketplace distribution is postponed; this is a local install only. Prompts appear only when stdout is a TTY; full flag coverage (`--agent`, `--instructions`, `--yes`) for non-interactive use. `ticket init` prints a `hint:` line (exit 0 — advice, not a gate) when the skill is not installed. `ticket skill uninstall` removes the managed block and leaves the skill files in place. The block is versioned in its begin marker (`<!-- ticket:skill:begin (v6) -->`); an install replaces a block of any version in place. v3 (TCK-5kha) added an agreed-artifacts sentence, which v5 (TCK-tdvj) removes: that rule is in the skill only (§9). v4 (TCK-rcvp) adds one sentence: an agent's writes are recorded as `agent:<name> for <your human>`; set `TICKET_AGENT=<name>` if not detected or sharing a checkout. v6 (TCK-2gjd) adds one line: people comment on the documents, and `ticket doc comment list` shows it. The skill names agents through `TICKET_AGENT`, never `TICKET_ACTOR`.
 
 ---
 
 ## 9. Skill / agent integration
 
-The shipped skill teaches the agent: the command tree, the markdown-first output convention, the question loop etiquette (ask via `question add`, don't stall waiting; resolve after acting), the question-writing standard (context, option detail, recommended, default, blocking, multiple) and answering a clarify flag, attaching agreed artifacts (an agreed mockup, diagram, schema or sample output goes on the ticket as an asset in the same turn — source over pictures, captioned with what was agreed and when, linked from the description or spec; a superseded version stays attached and the link moves to the new one; `asset replace` is for drafts and corrections), reporting the work (what to decide and report and what to ask before building; a decision's reason, undo cost and source; written while working and tidied before `move done`), the sync/conflict semantics of hand-edited mirrors, and the `--json` escape hatch for programmatic use.
+The shipped skill teaches the agent: the command tree, the markdown-first output convention, the question loop etiquette (ask via `question add`, don't stall waiting; resolve after acting), the question-writing standard (context, option detail, recommended, default, blocking, multiple) and answering a clarify flag, attaching agreed artifacts (an agreed mockup, diagram, schema or sample output goes on the ticket as an asset in the same turn — source over pictures, captioned with what was agreed and when, linked from the description or spec; a superseded version stays attached and the link moves to the new one; `asset replace` is for drafts and corrections), reporting the work (what to decide and report and what to ask before building; a decision's reason, undo cost and source; written while working and tidied before `move done`), the sync/conflict semantics of hand-edited mirrors, the comments on documents (look when work starts and when `changes` shows them; edit, then close with a note), and the `--json` escape hatch for programmatic use.
 
 ---
 
@@ -1203,6 +1232,7 @@ remain postponed (`cargo dist plan` is dry-run only).
 
 ## Changelog
 
+- **0.9.78 (2026-11-25, TCK-2gjd):** Comments on documents: the log and the CLI. §4.8 (new); §5.2: `<task_dir>/_docs/comments.jsonl`; §6: `doc comment list|close|reopen`, and `changes` ends with the documents that have open comments (markdown format 35: root-help, help-tree, the new doc-comments*.md and changes-doc-comments.md; a project without such comments renders as before); §8: the `.gitattributes` line, the instruction block is v6; §9. `ticket sync` reports a log it cannot read. §4.2's re-anchoring finds the same spans with less work. No storage schema, API or `discussion.jsonl` change.
 - **0.9.77 (2026-11-25, TCK-k59a):** The project's documents in the web UI. §7: new "Documents" (the list, the path rule, `GET …/docs`, `…/docs/file`, `…/docs/raw`, the pages `/:code/docs[/<path>]`, links, rendering) and "What can be read" (whoever reaches the server can read every git-visible file of a project); "App shell", "Routes", "Command palette" and "Ticket references" follow. §1; §5.1: optional `[docs] exclude` in `config.toml`. No CLI, storage or markdown format change.
 - **0.9.76 (2026-11-25, TCK-veh6):** §7 "Kanban": the List view's rows drag to sort and to change status; on the board too, a drop into a closed column sends no `position` and Escape during a drag only cancels it. No API, CLI, storage or markdown change.
 - **0.9.75 (2026-11-24, TCK-01fd):** One word for the parallel work: **streams**. §4.7 (retitled), §6, §7, §10: `ticket plan …` is `ticket stream …` (no alias), its output says `# Streams · N: …` and `# Todo in no stream`, `unplanned` is `no_stream` in `--json` and the API; the routes are `/streams` and `/streams/{name}/claim|release|next` and the SSE event is `stream`; the page is Streams at `/:code/streams` (`/:code/plan` is replaced with it, a last view stored as `plan` opens it). Same states, claims, validation and `next --stream`. The tables keep their names (§4.7). Markdown format 34 (root-help, help-tree; the `plan-*.md` goldens are `streams-*.md`). No storage, mirror or `discussion.jsonl` change.

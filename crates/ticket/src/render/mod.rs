@@ -293,7 +293,12 @@ use crate::store::{
 /// headings and messages, "Todo in no stream" for what `unplanned` listed.
 /// MD_FMT_VERSION moves to `34` with the re-pinned help-tree.txt and root
 /// help, and the plan-*.md goldens as streams-*.md.
-pub const MD_FMT_VERSION: u32 = 34;
+/// TCK-2gjd **adds the comments on documents**: the `doc` command
+/// (root-help, help-tree.txt), its list (doc-comments.md,
+/// doc-comments-closed.md), and the section `changes` ends with when a document
+/// has an open comment (changes-doc-comments.md). MD_FMT_VERSION moves to
+/// `35`.
+pub const MD_FMT_VERSION: u32 = 35;
 
 /// One `ticket sync` report line for a purge propagated from another
 /// clone (TCK-0132): `  purged:   <n>  <ID> · purged on <ts> by another
@@ -678,6 +683,72 @@ pub fn comment_list_table(comments: &[Comment]) -> String {
         ));
     }
     table
+}
+
+/// `doc comment list` (TCK-2gjd, SPEC §6): the comments by document, each
+/// whole — an agent acts on them without another command. `rows` are in
+/// order; `path` is the document asked for.
+pub fn doc_comment_list(
+    rows: &[crate::doc_comments::Located],
+    path: Option<&str>,
+    status: crate::doc_comments::Status,
+) -> String {
+    use crate::doc_comments::{Place, Status};
+    let kind = match status {
+        Status::Open => "open ",
+        Status::Closed => "closed ",
+        Status::All => "",
+    };
+    if rows.is_empty() {
+        return format!("no {kind}comments on {}", path.unwrap_or("documents"));
+    }
+    let title = format!("{kind}comments on documents");
+    let mut out = format!(
+        "# {}{} · {}",
+        title[..1].to_uppercase(),
+        &title[1..],
+        rows.len()
+    );
+    for rows in rows.chunk_by(|a, b| a.comment.path == b.comment.path) {
+        out.push_str(&format!("\n\n## {}", rows[0].comment.path));
+        if rows[0].place == Place::FileMissing {
+            out.push_str(" · file missing");
+        }
+        for row in rows {
+            let comment = &row.comment;
+            let (from, to) = row.span();
+            let state = match (&comment.deleted_at, &comment.closed) {
+                (Some(_), _) => "removed",
+                (None, Some(_)) => "closed",
+                (None, None) => "open",
+            };
+            let drifted = match row.place {
+                Place::Drifted => " · drifted",
+                Place::At(..) | Place::FileMissing => "",
+            };
+            out.push_str(&format!(
+                "\n\n### {} · {from} → {to} · {state}{drifted} · {}{}\n",
+                comment.id,
+                header_datetime(&comment.date),
+                by_segment(comment.actor.as_deref())
+            ));
+            for line in comment.src.trim_end_matches('\n').split('\n') {
+                out.push_str(format!("\n> {line}").trim_end());
+            }
+            out.push_str(&format!("\n\n{}", comment.text));
+            if let Some(closed) = &comment.closed {
+                out.push_str(&format!(
+                    "\n\nclosed {}{}",
+                    header_datetime(&closed.at),
+                    by_segment(closed.by.as_deref())
+                ));
+                if let Some(note) = &closed.note {
+                    out.push_str(&format!(" · {note}"));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// First [`COMMENT_PREVIEW_WIDTH`] chars of a comment text (see

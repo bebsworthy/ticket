@@ -139,6 +139,10 @@ pub const GIT_INDEX_LOCK_WAIT: std::time::Duration = std::time::Duration::from_s
 /// `purge <ID> <ts>` / `restore <ID> <ts>` lines, `merge=union`.
 pub const PURGED_LOG: &str = "_purged.log";
 
+/// The folder of the document comments inside the task dir (TCK-2gjd, SPEC
+/// §4.8). No ticket directory: it is not of the shape `<ID>-<slug>`.
+pub const DOCS_DIR: &str = "_docs";
+
 /// The generated question view's file name inside each ticket directory
 /// (TCK-h33c: local to each clone — git-ignored by the task-dir block
 /// `ticket init` maintains, `project::gitignore::ensure_task_dir`).

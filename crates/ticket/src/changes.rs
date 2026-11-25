@@ -14,6 +14,9 @@
 //!   (`store/changes.rs`). A baseline rather than a time, so an older change
 //!   that comes with a later pull is new, and so is one made in the second
 //!   of the mark.
+//!
+//! `ticket changes` ends with the open comments on documents (TCK-2gjd):
+//! what there is now, not a difference.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -24,6 +27,7 @@ use serde_json::{json, Map, Value};
 use crate::cli::CliContext;
 use crate::clock::{now_utc, TS_FORMAT};
 use crate::discussion::DISCUSSION_LOG;
+use crate::doc_comments::{self, Places};
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::mirror::{self, git, import, purged};
@@ -840,6 +844,18 @@ fn changes_at(
         markdown.push_str(&markdown_body(&changes));
     }
     let mut data = changes_json(&changes, Value::Object(since))?;
+    // TCK-2gjd: what is open on documents now, whatever the point — nothing
+    // else tells an agent of it.
+    let mut notes = Vec::new();
+    let mut on_documents = BTreeMap::new();
+    match Places::of(resolved).and_then(|places| doc_comments::open_counts(&places)) {
+        Ok(counts) => on_documents = counts,
+        Err(err) => notes.push(format!("comments on documents: {}", err.message)),
+    }
+    markdown.push_str(&doc_comments_section(&on_documents));
+    let rows = on_documents.iter();
+    let rows = rows.map(|(path, open)| json!({ "path": path, "open": open }));
+    data.insert("doc_comments".into(), rows.collect());
     if mark {
         let at = now_utc();
         resolved
@@ -852,7 +868,22 @@ fn changes_at(
         ));
         data.insert("marked".into(), json!(at));
     }
-    Ok(Output::new(markdown, Value::Object(data)))
+    Ok(Output::new(markdown, Value::Object(data)).with_notes(notes))
+}
+
+/// The end of `ticket changes`: the documents with open comments. Not a
+/// change since the point, so no part of the count.
+fn doc_comments_section(open: &BTreeMap<String, usize>) -> String {
+    if open.is_empty() {
+        return String::new();
+    }
+    let total: usize = open.values().sum();
+    let mut out = format!("\n\n## Open comments on documents ({total})\n");
+    for (path, count) in open {
+        out.push_str(&format!("\n- {path} · {count}"));
+    }
+    out.push_str("\n\nread them: `ticket doc comment list`");
+    out
 }
 
 fn read_mark(state: &str) -> Result<Baseline, TicketError> {

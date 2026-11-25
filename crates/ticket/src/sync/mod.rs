@@ -74,6 +74,7 @@ use serde_json::{json, Value};
 use crate::asset_log::ASSET_LOG;
 use crate::cli::CliContext;
 use crate::consts::FAILED_COMMAND_KEEPS_PENDING_IMPORTS;
+use crate::doc_comments;
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
@@ -225,7 +226,9 @@ pub fn sync_with(
 /// surface (or `ticket sync`) instead of importing.
 pub fn audit_with(resolved: &ResolvedProject, all: bool) -> Result<Output, TicketError> {
     let audit = run_audit(resolved, all)?;
-    let conflicts = report_conflicts(&audit, preview_conflicts(resolved, &audit)?.records);
+    let mut conflicts = preview_conflicts(resolved, &audit)?.records;
+    conflicts.extend(doc_comments::audit(resolved)?);
+    let conflicts = report_conflicts(&audit, conflicts);
     build_report(
         resolved,
         &audit,
@@ -473,6 +476,12 @@ fn resolve_keep_flags(
     for (flag, spec) in [("--keep-file", keep_file), ("--keep-db", keep_db)] {
         if let Some(spec) = spec {
             resolve::refuse_duplicate_spec(flag, spec, &audit.duplicates)?;
+            if doc_comments::is_log_path(spec) {
+                return Err(TicketError::new(
+                    ErrorKind::Invalid,
+                    format!("{flag} {spec}: {}", doc_comments::LOG_FIX),
+                ));
+            }
         }
     }
     let mut keep_file_paths: Vec<String> = Vec::new();
@@ -717,6 +726,8 @@ pub fn sync_full(
     // went through the store helpers directly, so their rows surface as
     // watcher synthetics; this event announces the pass itself.
     let audit = report_scope(&audit, all);
+    // TCK-2gjd: a log no import reads, so no phase above can settle it.
+    conflicts.extend(doc_comments::audit(resolved)?);
     let conflicts = report_conflicts(&audit, conflicts);
     let (missing_count, extra_count, _clean) = audit.counts();
     events::emit(
@@ -810,12 +821,12 @@ fn build_report(
             record.path,
             record.reason
         ));
-        let resolve_lines = match &record.duplicate {
-            Some(duplicate) => duplicate.resolve_lines(&record.path),
-            None => resolve::resolve_lines(&record.path),
-        };
-        for line in resolve_lines {
-            lines.push(line);
+        match &record.duplicate {
+            Some(duplicate) => lines.extend(duplicate.resolve_lines(&record.path)),
+            None if doc_comments::is_log_path(&record.path) => {
+                lines.push(format!("      resolve: {}", doc_comments::LOG_FIX));
+            }
+            None => lines.extend(resolve::resolve_lines(&record.path)),
         }
     }
     let mut index = 0usize;
@@ -995,6 +1006,9 @@ fn conflict_json(record: &ConflictRecord) -> Value {
         // TCK-0103: the manual move to a free id (no keep-file/keep-db).
         value["commands"] = duplicate.commands_json(&record.path);
         return value;
+    }
+    if doc_comments::is_log_path(&record.path) {
+        return value; // TCK-2gjd: the file is all there is, neither flag helps
     }
     let (keep_file, keep_db) = resolve::suggested_commands(&record.path);
     value["commands"] = json!({

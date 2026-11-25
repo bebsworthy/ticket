@@ -4,9 +4,9 @@
 
 use clap::Parser;
 use ticket::cli::{
-    try_parse_task_target, AssetCommand, Cli, Commands, CommentCommand, DescCommand, LinkCommand,
-    OrderCommand, ProjectCommand, QuestionCommand, ReportCommand, SkillCommand, SpecCommand,
-    StreamCommand, TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
+    try_parse_task_target, AssetCommand, Cli, Commands, CommentCommand, DescCommand, DocCommand,
+    DocCommentCommand, LinkCommand, OrderCommand, ProjectCommand, QuestionCommand, ReportCommand,
+    SkillCommand, SpecCommand, StreamCommand, TaskCommand, TaskIdCommand, TaskTarget, ThemeCommand,
 };
 
 fn parse(args: &[&str]) -> Cli {
@@ -47,6 +47,37 @@ fn init_parses_with_all_flags() {
     assert_eq!(path.as_deref(), Some("/tmp/proj"));
     assert_eq!(task_dir.as_deref(), Some("docs/tasks"));
     assert!(force_register);
+}
+
+#[test]
+fn doc_comment_verbs_parse() {
+    let verb = |args: &[&str]| {
+        let args = [&["doc", "comment"], args].concat();
+        match parse(&args).command {
+            Commands::Doc {
+                command: DocCommand::Comment { command },
+            } => command,
+            other => panic!("expected doc comment, got {other:?}"),
+        }
+    };
+    assert!(matches!(
+        verb(&["list"]),
+        DocCommentCommand::List { path: None, status, all: false } if status == "open"
+    ));
+    assert!(matches!(
+        verb(&["list", "docs/a.md", "--status", "all", "--all"]),
+        DocCommentCommand::List { path: Some(path), status, all: true }
+            if path == "docs/a.md" && status == "all"
+    ));
+    assert!(matches!(
+        verb(&["close", "c-7k2m9xq", "--note", "Done"]),
+        DocCommentCommand::Close { cid, note: Some(note) }
+            if cid == "c-7k2m9xq" && note == "Done"
+    ));
+    assert!(matches!(
+        verb(&["reopen", "c-7k2m9xq"]),
+        DocCommentCommand::Reopen { cid } if cid == "c-7k2m9xq"
+    ));
 }
 
 #[test]

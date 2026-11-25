@@ -13,9 +13,9 @@
 # second project: comments (close/reopen/drift), two-actor claims, board
 # order + next + streams, search, delete/restore/purge. The git legs:
 # checkout pause, merge-driver union, and two real clones of a bare origin
-# (separate HOME/registry each) converging through push/pull + sync. Exit
-# codes and the `changed:`/`imported:`/conflict markers are asserted at
-# every step.
+# (separate HOME/registry each) converging through push/pull + sync, the
+# comments on a document included. Exit codes and the `changed:`/`imported:`/
+# conflict markers are asserted at every step.
 #
 # Hermeticity (the CONVENTIONS twice-bitten rule): the env exports come
 # BEFORE the first binary invocation — temp HOME, temp registry, temp
@@ -787,6 +787,53 @@ B: $BVER"
     assert_in "$ACOM" '"target":"report"'
     assert_in "$ACOM" '"src_text":"Shipped"'
     assert_in "$ACOM" '"drifted":false'
+    # TCK-2gjd: comments on a document. There is no `add` on the command
+    # line, so the lines are written by hand. Each clone closes one, and the
+    # union merge keeps both sides' lines.
+    step "two clones: comments on a document, one closed in each"
+    printf 'Plan A\n\nShip it.\n' > notes.md
+    mkdir -p docs/tasks/_docs
+    cat > docs/tasks/_docs/comments.jsonl <<'EOF'
+{"v":1,"eid":"71b8172b755b65cb","at":"2026-01-02T03:04:05Z","n":0,"op":"comment.add","id":"c-7k2m9xq","by":"ann","path":"notes.md","from":"L1-C1","to":"L1-C7","src":"Plan A","text":"Which plan?"}
+{"v":1,"eid":"76ff42c2bdda93af","at":"2026-01-02T03:04:05Z","n":1,"op":"comment.add","id":"c-3t8w5ab","by":"ann","path":"notes.md","from":"L3-C1","to":"L3-C9","src":"Ship it.","text":"When?"}
+EOF
+    out=$(t 0 TA doc comment list)
+    assert_in "$out" "### c-7k2m9xq · L1-C1 → L1-C7 · open"
+    G add -A
+    G commit -q -m "a: a document and two comments"
+    G push -q origin HEAD:main
+    cd "$CB" || die "cannot enter $CB"
+    G pull -q --no-rebase origin main
+    t 0 run_as bob TB doc comment close c-3t8w5ab --note "Said when" >/dev/null
+    printf 'A new first line.\n\nPlan A\n\nShip it on Friday.\n' > notes.md
+    G add -A
+    G commit -q -m "b: close a comment"
+    G push -q origin HEAD:main
+    cd "$CA" || die "cannot enter $CA"
+    t 0 run_as ann TA doc comment close c-7k2m9xq >/dev/null
+    out=$(t 1 TA doc comment close c-7k2m9xq)
+    assert_in "$out" "c-7k2m9xq"
+    t 0 run_as ann TA doc comment reopen c-7k2m9xq >/dev/null
+    G add -A
+    G commit -q -m "a: close a comment and reopen it"
+    G pull -q --no-rebase origin main
+    out=$(t 0 TA sync)
+    assert_in "$out" "conflicts: 0"
+    ADOC=$(t 0 TA --json doc comment list --status all)
+    out=$(t 0 TA doc comment list)
+    assert_in "$out" "### c-7k2m9xq · L3-C1 → L3-C7 · open"
+    case "$out" in *"c-3t8w5ab"*) die "the comment B closed is open in A: $out" ;; esac
+    G push -q origin HEAD:main
+    cd "$CB" || die "cannot enter $CB"
+    G pull -q --no-rebase origin main
+    out=$(t 0 TB sync)
+    assert_in "$out" "conflicts: 0"
+    BDOC=$(t 0 TB --json doc comment list --status all)
+    [ "$ADOC" = "$BDOC" ] || die "document comment lists differ:
+A: $ADOC
+B: $BDOC"
+    assert_in "$BDOC" '"note":"Said when"'
+    assert_in "$BDOC" '"closed_by":"bob"'
     cd "$PROJ" || die "cannot re-enter $PROJ"
 else
     [ -n "${CI:-}" ] && die "git leg needs git in CI"

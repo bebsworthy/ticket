@@ -190,6 +190,11 @@ discover a new gotcha, add it here under its area.
 - Two live assets on one name is a state no rows can hold (a partial UNIQUE
   index): what settles it is appended to the log *file* (`eventlog::append`)
   and replayed with it, never written to the rows first (TCK-8n07).
+- The comments on documents have no rows (TCK-2gjd): `_docs/comments.jsonl`
+  is the only store, so nothing may regenerate, truncate or "repair" it. A
+  path in it is data anyone can edit: open it through `docs::read` only.
+  Placing comments runs git: never under a project's mutex (copy
+  `doc_comments::Places`, then read).
 - A conflict record is one counted conflict: a pass reports a file once
   (`sync::conflict_count`). Take a conflict path apart with
   `sync::resolve::conflict_place`; an asset's file is one directory deeper.

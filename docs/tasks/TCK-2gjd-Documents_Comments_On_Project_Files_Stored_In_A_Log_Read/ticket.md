@@ -3,9 +3,9 @@ id: TCK-2gjd
 
 title: 'Documents: comments on project files, stored in a log, read and closed from the CLI'
 
-status: backlog
-closed:
-status_changed: 2026-11-24T21:40:01Z
+status: done
+closed: 2026-11-25T01:49:24Z
+status_changed: 2026-11-25T01:49:24Z
 
 theme: comments-questions
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-z6jt
 
-rank: 7274496
+rank:
 ---
 
 # Description

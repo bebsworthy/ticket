@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-2gjd — Comments on documents, for the agent.** `ticket doc comment
+  list` prints the open comments on the project's markdown files, each with
+  its text, where that is in the checkout you are in, and what it says;
+  `close <cid> --note "…"` closes one and `reopen` undoes that. They are in a
+  log that is committed (`docs/tasks/_docs/comments.jsonl`, re-run `ticket
+  init` for its merge rule). `ticket changes` ends with the documents that
+  have open ones, the skill says to look, and the AGENTS.md/CLAUDE.md block
+  (v6, `ticket skill install`) names the command. Writing them comes with the
+  web UI (TCK-qg4r).
 - **TCK-k59a — Docs: the project's markdown in the web UI.** A new sidebar
   entry lists the markdown git sees in the project, as a tree with a filter.
   Relative links work: to another document, to a heading or an `<a id>`, to a

@@ -22,6 +22,7 @@ mod common;
 mod assets;
 mod changes;
 mod commands;
+mod doc_comments;
 mod docs;
 mod fuzz;
 mod mirror;

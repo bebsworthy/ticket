@@ -22,6 +22,8 @@
 //!     `true` — it names the revision the stale positions belong to, the
 //!     spec's decision). A comment whose text reappears in a later edit
 //!     un-drifts (drift is not terminal).
+//! - The comments on project documents ([`crate::doc_comments`], TCK-2gjd)
+//!   look for their quote with the same two phases ([`SearchDoc`]), on read.
 //!
 //! **Invariance (TCK-0013 spec, MUST hold): comment ops never touch
 //! `desc_hash`/`spec_hash`/`report_hash`/`revision`.** Since TCK-0131 every op appends
@@ -142,13 +144,12 @@ fn reanchor_impl(
     let new_doc = canonicalize_document(new_doc);
     let new_hash = doc_hash(&new_doc);
     let old_map = DocMap::new(&old_doc);
-    let new_map = DocMap::new(&new_doc);
-    let new_chars: Vec<char> = new_doc.chars().collect();
     // Fast path: a strict prefix means every byte of the old document is at
     // the same offset in the new one, so every still-anchored `src_text` is
     // exactly where it was. Drifted comments still scan — their text may
     // have reappeared in the appended tail (un-drift on reappearance).
     let pure_append = fast_path && new_doc.len() > old_doc.len() && new_doc.starts_with(&old_doc);
+    let new_doc = SearchDoc::of_canonical(new_doc);
 
     // Processing order: by old position (from, then to), then id — the spec
     // orders the exact phase "per comment ordered by old position".
@@ -169,7 +170,7 @@ fn reanchor_impl(
         let outcome = if pure_append && !comment.drifted {
             pass_through(comment, &new_hash)
         } else {
-            resolve_anchor(comment, &old_map, &new_map, &new_doc, &new_chars, &new_hash)
+            resolve_anchor(comment, &old_map, &new_doc, &new_hash)
         };
         if outcome.drifted {
             report.drifted += 1;
@@ -198,102 +199,191 @@ fn pass_through(comment: &Comment, new_hash: &str) -> ReanchorOutcome {
 fn resolve_anchor(
     comment: &Comment,
     old_map: &DocMap,
-    new_map: &DocMap,
-    new_doc: &str,
-    new_chars: &[char],
+    new_doc: &SearchDoc,
     new_hash: &str,
 ) -> ReanchorOutcome {
-    let drifted = ReanchorOutcome {
-        comment_id: comment.id.clone(),
-        from_lc: comment.from_lc.clone(),
-        to_lc: comment.to_lc.clone(),
-        target_revision: comment.target_revision.clone(),
-        drifted: true,
-        fuzzy: false,
-    };
     let from = anchor_or_origin(&comment.from_lc);
     let to = anchor_or_origin(&comment.to_lc);
-    // An empty quote or a corrupt/reversed stored span gives the phases
-    // nothing to work with (an empty pattern would "match" everywhere).
-    if comment.src_text.is_empty() || from > to || new_chars.is_empty() {
-        return drifted;
-    }
-    let old_pos = old_map.char_offset_of(from);
-    let spanned_lines = to.line - from.line + 1;
-
-    // Exact phase: nearest occurrence of the quote, ties → lower position
-    // (match_indices ascends, so a strict improvement keeps the first).
-    let mut best_dist = usize::MAX;
-    let mut best: Option<(usize, usize)> = None;
-    for (byte_start, matched) in new_doc.match_indices(&comment.src_text) {
-        let start = new_map.byte_to_char(new_doc, byte_start);
-        let end = start + matched.chars().count();
-        let dist = start.abs_diff(old_pos);
-        if dist < best_dist {
-            best_dist = dist;
-            best = Some((start, end));
-        }
-    }
-    if let Some((start, end)) = best {
-        return reanchored(comment, new_map, start, end, new_hash, false);
-    }
-
-    // Fuzzy phase: windows of the quote's char length spanning exactly the
-    // old span's line count; best normalized-Levenshtein score wins, ties →
-    // nearest the old position, then the lower position. A quote LONGER
-    // than the new document has no window to score — the phase is skipped
-    // entirely (the exact phase already found nothing, so the comment
-    // simply drifts); without the guard `0..=0` below would still iterate
-    // once and slice past the end of `new_chars`.
-    let len = comment.src_text.chars().count();
-    let mut best: Option<(usize, usize, f64, usize)> = None; // (start, end, score, dist)
-    if len <= new_chars.len() {
-        for start in 0..=new_chars.len() - len {
-            let end = start + len;
-            let lines = new_map.line_at(end).saturating_sub(new_map.line_at(start)) + 1;
-            if lines != spanned_lines {
-                continue;
-            }
-            let window: String = new_chars[start..end].iter().collect();
-            let score = strsim::normalized_levenshtein(&comment.src_text, &window);
-            let dist = start.abs_diff(old_pos);
-            let better = match best {
-                None => true,
-                Some((_, _, best_score, best_dist)) => {
-                    score > best_score || (score == best_score && dist < best_dist)
-                    // Equal score AND distance: keep the earlier (lower) start.
-                }
-            };
-            if better && score >= FUZZY_THRESHOLD {
-                best = Some((start, end, score, dist));
-            }
-        }
-    }
-    match best {
-        Some((start, end, _, _)) => reanchored(comment, new_map, start, end, new_hash, true),
-        None => drifted,
+    let near = old_map.char_offset_of(from);
+    match new_doc.find(&comment.src_text, from, to, near) {
+        Some(found) => ReanchorOutcome {
+            comment_id: comment.id.clone(),
+            from_lc: found.from.to_string(),
+            to_lc: found.to.to_string(),
+            target_revision: new_hash.to_string(),
+            drifted: false,
+            fuzzy: found.fuzzy,
+        },
+        None => ReanchorOutcome {
+            comment_id: comment.id.clone(),
+            from_lc: comment.from_lc.clone(),
+            to_lc: comment.to_lc.clone(),
+            target_revision: comment.target_revision.clone(),
+            drifted: true,
+            fuzzy: false,
+        },
     }
 }
 
-/// A successful resolution's outcome: fresh positions (anchors for the
-/// [start, end) char range), the new hash, `drifted=0`; `fuzzy` marks how it
-/// matched (report-only). The stored `src_text` is never touched.
-fn reanchored(
-    comment: &Comment,
-    new_map: &DocMap,
-    start: usize,
-    end: usize,
-    new_hash: &str,
-    fuzzy: bool,
-) -> ReanchorOutcome {
-    ReanchorOutcome {
-        comment_id: comment.id.clone(),
-        from_lc: new_map.anchor_at(start).to_string(),
-        to_lc: new_map.anchor_at(end).to_string(),
-        target_revision: new_hash.to_string(),
-        drifted: false,
-        fuzzy,
+/// Where [`SearchDoc::find`] found a quote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    pub from: Anchor,
+    pub to: Anchor,
+    /// Not the quote itself, but a span that is enough like it.
+    pub fuzzy: bool,
+}
+
+/// A document quotes are looked for in: its canonical text and the tables
+/// for it, built once.
+pub struct SearchDoc {
+    doc: String,
+    map: DocMap,
+    chars: Vec<char>,
+}
+
+impl SearchDoc {
+    pub fn new(doc: &str) -> SearchDoc {
+        SearchDoc::of_canonical(canonicalize_document(doc))
     }
+
+    fn of_canonical(doc: String) -> SearchDoc {
+        SearchDoc {
+            map: DocMap::new(&doc),
+            chars: doc.chars().collect(),
+            doc,
+        }
+    }
+
+    /// Where the recorded span `from`..`to` with the text `quote` is in this
+    /// document (the phases of [`reanchor`]). Among equal matches the one
+    /// nearest the char offset `near` wins.
+    fn find(&self, quote: &str, from: Anchor, to: Anchor, near: usize) -> Option<Found> {
+        // An empty quote or a corrupt/reversed stored span gives the phases
+        // nothing to work with (an empty pattern would "match" everywhere).
+        if quote.is_empty() || from > to || self.chars.is_empty() {
+            return None;
+        }
+        let found = |(start, end): (usize, usize), fuzzy| Found {
+            from: self.map.anchor_at(start),
+            to: self.map.anchor_at(end),
+            fuzzy,
+        };
+        match self.find_exact(quote, near) {
+            Some(span) => Some(found(span, false)),
+            None => self
+                .find_similar(quote, to.line - from.line + 1, near)
+                .map(|span| found(span, true)),
+        }
+    }
+
+    /// [`SearchDoc::find`] without the document the span was recorded in
+    /// (TCK-2gjd): nearest is nearest the recorded position in this one.
+    pub fn find_recorded(&self, quote: &str, from: Anchor, to: Anchor) -> Option<Found> {
+        self.find(quote, from, to, self.map.char_offset_of(from))
+    }
+
+    /// Exact phase: nearest occurrence of the quote, ties → lower position
+    /// (match_indices ascends, so a strict improvement keeps the first).
+    fn find_exact(&self, quote: &str, near: usize) -> Option<(usize, usize)> {
+        let mut best_dist = usize::MAX;
+        let mut best: Option<(usize, usize)> = None;
+        for (byte_start, matched) in self.doc.match_indices(quote) {
+            let start = self.map.byte_to_char(&self.doc, byte_start);
+            let end = start + matched.chars().count();
+            let dist = start.abs_diff(near);
+            if dist < best_dist {
+                best_dist = dist;
+                best = Some((start, end));
+            }
+        }
+        best
+    }
+
+    /// Fuzzy phase: windows of the quote's char length spanning exactly
+    /// `lines` lines; best normalized-Levenshtein score wins, ties →
+    /// nearest `near`, then the lower position. A quote LONGER than the
+    /// document has no window to score.
+    ///
+    /// Scoring one window costs the square of the quote's length, so only
+    /// the windows that [`near_matches`] cannot rule out are scored, the
+    /// most promising first (TCK-2gjd: document comments are placed on every
+    /// read).
+    fn find_similar(&self, quote: &str, lines: usize, near: usize) -> Option<(usize, usize)> {
+        let pattern: Vec<char> = quote.chars().collect();
+        let len = pattern.len();
+        // More edits than this score below the threshold; one to spare, so
+        // that no rounding of the score is decided here.
+        let most = len / 5 + 1;
+        let mut windows = near_matches(&pattern, &self.chars, most);
+        windows.sort_by_key(|(edits, _)| *edits);
+        let mut best: Option<(f64, usize, usize)> = None; // (score, dist, start)
+        for (edits, end) in windows {
+            // The window is a substring that ends there: it takes at least
+            // as many edits.
+            let at_best = 1.0 - edits as f64 / len as f64;
+            if best.is_some_and(|(score, ..)| at_best < score) {
+                break;
+            }
+            let Some(start) = end.checked_sub(len) else {
+                continue;
+            };
+            let spanned = self
+                .map
+                .line_at(end)
+                .saturating_sub(self.map.line_at(start))
+                + 1;
+            if spanned != lines {
+                continue;
+            }
+            let window: String = self.chars[start..end].iter().collect();
+            let score = strsim::normalized_levenshtein(quote, &window);
+            let dist = start.abs_diff(near);
+            let better = best.is_none_or(|(best_score, best_dist, best_start)| {
+                score > best_score
+                    || (score == best_score && (dist, start) < (best_dist, best_start))
+            });
+            if better && score >= FUZZY_THRESHOLD {
+                best = Some((score, dist, start));
+            }
+        }
+        best.map(|(_, _, start)| (start, start + len))
+    }
+}
+
+/// The substrings of `text` that at most `most` edits turn into `pattern`,
+/// as `(fewest edits, end)` per end, ascending — the column-wise edit
+/// distance whose first row is all zeros (Sellers), keeping only the rows
+/// that can still be within `most` (Ukkonen).
+fn near_matches(pattern: &[char], text: &[char], most: usize) -> Vec<(usize, usize)> {
+    let len = pattern.len();
+    let mut column: Vec<usize> = (0..=len).collect();
+    // The last row of the column that is within `most`.
+    let mut last = most.min(len);
+    let mut matches = Vec::new();
+    for (index, ch) in text.iter().enumerate() {
+        let until = (last + 1).min(len);
+        if until > last {
+            column[until] = most + 1; // out of reach; the value is an earlier column's
+        }
+        let mut diagonal = column[0];
+        for row in 1..=until {
+            let here = if pattern[row - 1] == *ch {
+                diagonal
+            } else {
+                1 + diagonal.min(column[row]).min(column[row - 1])
+            };
+            diagonal = std::mem::replace(&mut column[row], here);
+        }
+        last = until;
+        while column[last] > most {
+            last -= 1; // row 0 is 0
+        }
+        if last == len {
+            matches.push((column[len], index + 1));
+        }
+    }
+    matches
 }
 
 /// The stored anchor spelling, parsed — a corrupt row (hand-edited
@@ -976,4 +1066,62 @@ fn require_ticket(resolved: &ResolvedProject, id: &str) -> Result<Ticket, Ticket
             ),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_rng::Rng;
+
+    /// The fuzzy phase as the spec words it: every window, scored.
+    fn naive(doc: &SearchDoc, quote: &str, lines: usize, near: usize) -> Option<(usize, usize)> {
+        let len = quote.chars().count();
+        let mut best: Option<(f64, usize, usize)> = None;
+        for start in 0..=doc.chars.len().checked_sub(len)? {
+            let end = start + len;
+            if doc.map.line_at(end) - doc.map.line_at(start) + 1 != lines {
+                continue;
+            }
+            let window: String = doc.chars[start..end].iter().collect();
+            let score = strsim::normalized_levenshtein(quote, &window);
+            let dist = start.abs_diff(near);
+            let better = match best {
+                None => true,
+                Some((s, d, _)) => score > s || (score == s && dist < d),
+            };
+            if better && score >= FUZZY_THRESHOLD {
+                best = Some((score, dist, start));
+            }
+        }
+        best.map(|(_, _, start)| (start, start + len))
+    }
+
+    /// TCK-2gjd: ruling windows out changes no result.
+    #[test]
+    fn the_similar_span_is_the_one_every_window_would_give() {
+        let mut rng = Rng::new(0x2E_7D);
+        let words = ["ab", "ba ", "é", " ", "c\n", "abc", "\n", "x", "ab ab"];
+        let mut found = 0;
+        for _ in 0..3_000 {
+            let text: String = (0..4 + rng.below(40)).map(|_| rng.pick(&words)).collect();
+            let doc = SearchDoc::new(&text);
+            let from = rng.below(doc.chars.len());
+            let to = (from + 1 + rng.below(24)).min(doc.chars.len());
+            let span: String = doc.chars[from..to].iter().collect();
+            let quote = rng.mutate(&span, &words);
+            if quote.is_empty() {
+                continue;
+            }
+            let lines = 1 + span.matches('\n').count() + rng.below(2);
+            let near = rng.below(doc.chars.len() + 1);
+            let expected = naive(&doc, &quote, lines, near);
+            assert_eq!(
+                doc.find_similar(&quote, lines, near),
+                expected,
+                "{quote:?} in {text:?}, {lines} lines, near {near}"
+            );
+            found += usize::from(expected.is_some());
+        }
+        assert!(found > 300, "the cases must find something: {found}");
+    }
 }

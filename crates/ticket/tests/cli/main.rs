@@ -16,6 +16,7 @@ mod checkout;
 mod claim;
 mod comments;
 mod content;
+mod doc_comments;
 mod duplicate_ids;
 mod e2e_loop;
 #[cfg(feature = "embeddings")]

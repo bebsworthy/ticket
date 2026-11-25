@@ -1006,6 +1006,10 @@ fn domain_rows(t: &str, o: &str, d: &str, asset: &str, root: &Path) -> Vec<Row> 
             "invalid",
             "--since \"2026-99-01\" is not a date — give `last`, a UTC date (2026-11-24 or 2026-11-24T09:30:00Z) or a git commit (HEAD~3, a branch, a tag, a hash)",
         ),
+        row("doc comment list", &["doc", "comment", "list", "nope.md"], "not-found", "not a file git sees in this project"),
+        row("doc comment list", &["doc", "comment", "list", "--status", "done"], "invalid", "must be one of open|closed|all"),
+        row("doc comment close", &["doc", "comment", "close", "c-999"], "not-found", "no comment c-999 on a document"),
+        row("doc comment reopen", &["doc", "comment", "reopen", "c-999"], "not-found", "no comment c-999 on a document"),
         row("next", &["next", "--stream", "nope"], "not-found", "no stream \"nope\""),
         row("next", &["next", "--claim"], "invalid", no_actor),
         row("next", &["next", "--stream", "nope", "--claim"], "not-found", "no stream \"nope\"")
@@ -1240,6 +1244,7 @@ fn a_failing_first_command_writes_nothing() {
         &["theme", "delete", "nope"],
         &["task", "KITE-zzzz", "move", "done"],
         &["task", "new", "X", "--parent", "KITE-zzzz"],
+        &["doc", "comment", "close", "c-999"],
         &["sync", "--keep-file", "nope.md"],
         &["sync", "--reindex", "--keep-db", "nope.md"],
     ];

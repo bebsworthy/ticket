@@ -29,6 +29,8 @@ pub mod clock;
 pub mod comments;
 pub mod consts;
 pub mod discussion;
+pub mod doc_comment_log;
+pub mod doc_comments;
 pub mod docs;
 #[cfg(feature = "embeddings")]
 pub mod embed;

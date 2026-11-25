@@ -55,7 +55,7 @@ pub const SKILL_MD: &str = include_str!("SKILL.md");
 /// Opening delimiter of the managed usage block (spec-verbatim), carrying
 /// the block version. Replacement matches a begin marker of **any** version
 /// so a version bump swaps the block in place.
-pub const BLOCK_BEGIN: &str = "<!-- ticket:skill:begin (v5) -->";
+pub const BLOCK_BEGIN: &str = "<!-- ticket:skill:begin (v6) -->";
 /// Closing delimiter of the managed usage block (spec-verbatim).
 pub const BLOCK_END: &str = "<!-- ticket:skill:end -->";
 /// Pattern prefix shared by begin markers of every version.
@@ -74,6 +74,7 @@ This project uses `ticket` (CLI). Track work there, not in chat:
 `ticket task <ID> question add` (a markdown heredoc on stdin; `question
 template` shows the form). Markdown by default, `--json` if you must parse.
 Full help: `ticket --help` and every subcommand.
+People also comment on this project's documents: `ticket doc comment list`.
 Your writes are recorded as `agent:<name> for <your human>`: set
 `TICKET_AGENT=<name>` if you are not detected or share a checkout.";
 

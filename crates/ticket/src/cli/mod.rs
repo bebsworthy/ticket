@@ -246,6 +246,9 @@ pub enum Commands {
     /// tickets, and a change dated before it that a later pull brought is
     /// not listed.
     ///
+    /// It ends with the documents that have open comments (`ticket doc
+    /// comment list`), whatever the point.
+    ///
     /// Read-only, except --mark: it saves the state just listed as your
     /// `last`. Marks are kept per actor, in this checkout's database only.
     Changes {
@@ -255,6 +258,16 @@ pub enum Commands {
         /// Save the state now listed as your `last`
         #[arg(long)]
         mark: bool,
+    },
+
+    /// Comments people leave on the project's documents
+    ///
+    /// The web UI shows the project's markdown files, and people comment on
+    /// them there. The comments are in a log that is committed with the
+    /// project (`<task dir>/_docs/comments.jsonl`), not on a ticket.
+    Doc {
+        #[command(subcommand)]
+        command: DocCommand,
     },
 
     /// Work streams: tickets for several implementers to work in parallel
@@ -971,6 +984,50 @@ pub enum CommentCommand {
     },
     /// Remove a comment (soft delete; hidden unless `comment list --all`)
     Remove {
+        /// Comment ID
+        cid: String,
+    },
+}
+
+/// `ticket doc …` subcommands (SPEC §4.8).
+#[derive(Debug, Subcommand)]
+pub enum DocCommand {
+    /// Read and close the comments on documents
+    Comment {
+        #[command(subcommand)]
+        command: DocCommentCommand,
+    },
+}
+
+/// `ticket doc comment …` subcommands (SPEC §4.8).
+#[derive(Debug, Subcommand)]
+pub enum DocCommentCommand {
+    /// List the open comments, by document
+    ///
+    /// Each one with its position, the text it is on and what it says. The
+    /// position is where that text is now, in the files of the checkout you
+    /// are in: `drifted` when the document no longer has it, `file missing`
+    /// when the document is gone (both show where it was). Read-only.
+    List {
+        /// Only this document (a path relative to the project root)
+        path: Option<String>,
+        /// Only comments in this state (all = open and closed)
+        #[arg(long, value_name = "open|closed|all", default_value = "open")]
+        status: String,
+        /// Include removed comments
+        #[arg(long)]
+        all: bool,
+    },
+    /// Close a comment
+    Close {
+        /// Comment ID
+        cid: String,
+        /// What was done, in one line; shown on the closed comment
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// Reopen a closed comment
+    Reopen {
         /// Comment ID
         cid: String,
     },

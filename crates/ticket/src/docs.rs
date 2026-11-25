@@ -53,6 +53,10 @@ use crate::store::FileId;
 /// The most that [`read`] reads of one file (as assets).
 pub const DOC_MAX_BYTES: usize = ASSET_MAX_BYTES;
 
+/// The largest markdown the web UI renders, and so the largest that takes
+/// comments; a larger one is a file to download or look at as source.
+pub const DOC_TEXT_MAX_BYTES: usize = 1024 * 1024;
+
 /// How much of a document [`title_of`] looks at.
 const TITLE_WINDOW: usize = 8 * 1024;
 
@@ -272,7 +276,7 @@ pub fn title_of(bytes: &[u8]) -> Option<String> {
 // --- the path rule -----------------------------------------------------------
 
 /// Rule 1.
-fn plain_relative(path: &str) -> bool {
+pub(crate) fn plain_relative(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\0', '\\'])
         && path

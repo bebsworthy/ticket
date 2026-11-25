@@ -3,7 +3,8 @@
 //! parser, the merge order and the hybrid-clock stamp, shared by the
 //! per-ticket logs (`discussion.jsonl`, [`crate::discussion`];
 //! `assets.jsonl`, [`crate::asset_log`]). Each log brings its ops
-//! ([`LogOp`]) and its own fold.
+//! ([`LogOp`]) and its own fold. The project's one log of document comments
+//! (`_docs/comments.jsonl`, [`crate::doc_comment_log`]) is on it too.
 //!
 //! **One event per line**, a compact JSON object whose keys come in a fixed
 //! order — `v, eid, at, n, op, id, by`, then the op's payload keys — and
@@ -32,7 +33,8 @@ use sha2::{Digest, Sha256};
 
 /// The operations of one log.
 pub trait LogOp: Clone + Debug + PartialEq + Eq + Sized {
-    /// The log's file name inside `<ID>-<slug>/`.
+    /// The log's file name: inside `<ID>-<slug>/`, or the folder of a
+    /// project-wide log.
     const FILE: &'static str;
 
     /// The highest event-format version this build knows; it reads
@@ -408,6 +410,26 @@ pub fn sort_dedupe<O: LogOp>(events: impl IntoIterator<Item = Event<O>>) -> Vec<
     let mut out: Vec<Event<O>> = by_eid.into_values().collect();
     out.sort_by(|a, b| a.key().cmp(&b.key()));
     out
+}
+
+/// A log file without the lines a clean rewrite drops (markers, blank lines,
+/// CRs, duplicates): its own events, first occurrence order — and their eids.
+pub(crate) fn own_lines<O: LogOp>(
+    parsed: &ParsedLog<O>,
+    bytes: &[u8],
+) -> (Vec<u8>, HashSet<String>) {
+    if !parsed.noncanonical {
+        let seen = parsed.events.iter().map(|e| e.eid.clone()).collect();
+        return (bytes.to_vec(), seen);
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for event in &parsed.events {
+        if seen.insert(event.eid.clone()) {
+            out.extend_from_slice(event.line().as_bytes());
+        }
+    }
+    (out, seen)
 }
 
 /// The whole log rendered from events (one line each, in their order).

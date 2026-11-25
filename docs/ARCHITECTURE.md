@@ -50,7 +50,10 @@ Invariants:
    on disk are the authority, and neither the database nor the mirror holds
    anything of them. What may be read of them is decided in one place,
    `docs::read` (the path rule in `docs.rs`); no route and no command opens
-   a project file around it.
+   a project file around it. The comments on them (SPEC §4.8) are in one
+   committed log, `<task_dir>/_docs/comments.jsonl`, which is the authority
+   too: folded on read, with no rows and no import, so nothing brings a lost
+   log back.
 2. **Frozen surfaces.** The CLI tree and help text, the markdown output
    (`MD_FMT_VERSION` + golden files), the JSON envelope `{"ok":bool,…}`
    and the exit codes (0 ok · 1 error · 2 needs attention). Changing any of
@@ -161,13 +164,14 @@ Rust, `crates/ticket/src/`:
 | `status_notes.rs` | reason notes on status changes: the text rule, and which history entry a note is shown on (worked out on read) |
 | `hashes.rs` | document hashes and the composite revision |
 | `actor.rs` · `lease.rs` | actor resolution and validation · how long a claim's lease runs (`--ttl`, `claim_ttl`) |
-| `eventlog.rs` | the event-log core both logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
-| `discussion.rs` · `asset_log.rs` | the comment/question log · the asset log: their ops and folds, pure |
+| `eventlog.rs` | the event-log core all logs share: line codec, content-addressed `eid`, hybrid clock, derived ids |
+| `discussion.rs` · `asset_log.rs` · `doc_comment_log.rs` | the comment/question log · the asset log · the log of the comments on documents: their ops and folds, pure |
 | `model/` | typed entities, the status-history fold |
 | `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`); `patch.rs` (`desc\|spec\|report patch`: parses blocks or a diff, applies them to a text) |
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` · `lookup.rs` | FTS5 search · tickets and questions by the ids in a text (the rules behind `GET /api/lookup`) |
 | `changes.rs` | what changed since a point: the baselines, the one `diff`, the marks, the web panel's two calls |
+| `doc_comments.rs` | comments on documents: the log file (read, locked append), the cores, where each is now (`Places::locate`), `doc comment …` |
 | `docs.rs` | the project's documents: the list git sees, `[docs] exclude`, and `read`, the one path rule (no store, no lock) |
 | `streams.rs` | the work streams: parser, validation, computed view, commands, `next --stream` |
 | `theme/` | `theme …` commands |
@@ -344,6 +348,7 @@ sends no `gap`. Nothing but `POST …/index` reaches the downloader.
 <task_dir>/.gitignore                 managed block: ignore `questions.md`       (commit)
 <task_dir>/_themes/<slug>.toml        theme registry, one file per theme
 <task_dir>/_purged.log                purge propagation log
+<task_dir>/_docs/comments.jsonl       comments on documents — the authority      (commit)
 <root>/.gitattributes                 managed `# >>> ticket` block
 .git/config [merge "ticket"]          per-clone merge driver
 ~/.config/ticket/projects.toml        project registry

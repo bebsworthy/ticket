@@ -59,6 +59,15 @@ pub fn managed_lines(task_dir: &str) -> Vec<String> {
             &format!("{base}{}", crate::consts::PURGED_LOG),
             "merge=union",
         ),
+        // TCK-2gjd: so is the log of the comments on documents.
+        pattern_line(
+            &format!(
+                "{base}{}/{}",
+                crate::consts::DOCS_DIR,
+                crate::doc_comment_log::DOC_COMMENT_LOG
+            ),
+            "merge=union",
+        ),
         // TCK-0135: the field-level merge driver. Only the attribute is
         // committed; the driver itself is per-clone `.git/config`
         // (`project::git_driver`) — a clone without it merges as text.
@@ -115,6 +124,7 @@ mod tests {
                 "docs/tasks/**/assets.jsonl merge=union",
                 "docs/tasks/**/assets/** -merge",
                 "docs/tasks/_purged.log merge=union",
+                "docs/tasks/_docs/comments.jsonl merge=union",
                 "docs/tasks/**/ticket.md merge=ticket"
             ]
         );
@@ -126,6 +136,7 @@ mod tests {
                 "work/**/assets.jsonl merge=union",
                 "work/**/assets/** -merge",
                 "work/_purged.log merge=union",
+                "work/_docs/comments.jsonl merge=union",
                 "work/**/ticket.md merge=ticket"
             ]
         );
@@ -137,6 +148,7 @@ mod tests {
                 "**/assets.jsonl merge=union",
                 "**/assets/** -merge",
                 "_purged.log merge=union",
+                "_docs/comments.jsonl merge=union",
                 "**/ticket.md merge=ticket"
             ]
         );
@@ -148,6 +160,7 @@ mod tests {
                 "\"my tasks/**/assets.jsonl\" merge=union",
                 "\"my tasks/**/assets/**\" -merge",
                 "\"my tasks/_purged.log\" merge=union",
+                "\"my tasks/_docs/comments.jsonl\" merge=union",
                 "\"my tasks/**/ticket.md\" merge=ticket"
             ]
         );

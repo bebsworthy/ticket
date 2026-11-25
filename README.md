@@ -97,6 +97,8 @@ complete):
 - **Catching up:** `ticket changes --since HEAD~5` (a commit, a date, or your
   own last `--mark`): what was created, moved, closed, asked, answered and
   commented. The web UI's `Changes` button is the same list since your last visit.
+- **Comments on documents:** `ticket doc comment list` prints the open comments
+  on the project's markdown files; `doc comment close <cid> --note "…"` when done.
 - **Board order is priority:** `ticket order todo set` (ids on stdin),
   `move <status> --top|--bottom`.
 - **Reasons:** `--reason "…"` on `move`, `update` and `claim` notes why a

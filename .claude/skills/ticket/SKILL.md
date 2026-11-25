@@ -89,6 +89,9 @@ ticket order set
 ticket next
 ticket ready
 ticket changes
+ticket doc comment list
+ticket doc comment close
+ticket doc comment reopen
 ticket stream
 ticket stream set
 ticket stream ready
@@ -242,6 +245,14 @@ Exit codes:
    spec or report; `ticket task <ID>` shows the open count.
    Read them with `ticket task <ID> comment list --status open`, address
    each, then `ticket task <ID> comment close <cid>`.
+   They also comment on the project's documents (its markdown files), on no
+   ticket: `ticket doc comment list` prints the open ones, each with the
+   text it is on and where that is in your checkout now (`drifted`: the
+   text is gone, `file missing`: the file is). No ticket shows them, so look
+   when you start work in a project and when `ticket changes` ends with
+   them. Edit the document, then `ticket doc comment close <cid> --note
+   "what was done"`; the note is one line, and there are no replies. When a
+   comment needs more than an edit, tell the human and leave it open.
 6. Keep status honest: claim (or `move doing`) when you start, `move done` only when
    the acceptance criteria hold, `move canceled` for work that will not
    happen. Write the report before `move done` (**Reporting the work**
@@ -501,7 +512,10 @@ resolve. Asset ids (`a-7k2m9xq`, printed by `asset add`), captions,
 renames and removals travel the same way in `assets.jsonl`; old `a-000012` ids still
 resolve. The theme registry travels as `<task_dir>/_themes/<slug>.toml`
 and purges as `<task_dir>/_purged.log` — commit both with the rest of the
-mirror; never hand-edit `_purged.log`.
+mirror; never hand-edit `_purged.log`. The comments on documents travel as
+`<task_dir>/_docs/comments.jsonl`, the only place they are: commit it, never
+hand-edit it, and when `ticket sync` cannot read it, tell the human (neither
+`--keep-file` nor `--keep-db` settles it).
 
 In a git worktree, tickets resolve to the main checkout's project, and
 mirror files are written there, not on the worktree's branch.

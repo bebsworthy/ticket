@@ -171,7 +171,7 @@ fn block_text_is_spec_verbatim() {
     // The exact managed block (delimiters + body), pinned byte-for-byte.
     let (text, _) = apply_block("").unwrap();
     let expected = "\
-<!-- ticket:skill:begin (v5) -->
+<!-- ticket:skill:begin (v6) -->
 ## Ticket — task tracker
 
 This project uses `ticket` (CLI). Track work there, not in chat:
@@ -180,6 +180,7 @@ This project uses `ticket` (CLI). Track work there, not in chat:
 `ticket task <ID> question add` (a markdown heredoc on stdin; `question
 template` shows the form). Markdown by default, `--json` if you must parse.
 Full help: `ticket --help` and every subcommand.
+People also comment on this project's documents: `ticket doc comment list`.
 Your writes are recorded as `agent:<name> for <your human>`: set
 `TICKET_AGENT=<name>` if you are not detected or share a checkout.
 <!-- ticket:skill:end -->
@@ -206,18 +207,19 @@ Your writes are recorded as `agent:<name> for <your human>`: set
 <!-- ticket:skill:end -->
 ";
 
-/// TCK-tdvj: an installed v4 block is replaced by v5 in place (the
-/// agreed-artifact sentence leaves, the agent identity stays); the bytes
-/// around it survive exactly.
+/// TCK-tdvj, TCK-2gjd: an installed v4 block is replaced by v6 in place (the
+/// agreed-artifact sentence leaves, the agent identity stays, the document
+/// comments come); the bytes around it survive exactly.
 #[test]
-fn v4_block_is_replaced_by_v5_in_place() {
+fn v4_block_is_replaced_by_v6_in_place() {
     let before = "# Notes\n\n";
     let after = "\n## Mine\n";
     let (new, action) = apply_block(&format!("{before}{V4_BLOCK}{after}")).unwrap();
     assert_eq!(action, BlockAction::Replaced);
     let (block, _) = apply_block("").unwrap();
     assert_eq!(new, format!("{before}{block}{after}"));
-    assert!(new.contains("(v5)"));
+    assert!(new.contains("(v6)"));
+    assert!(new.contains("ticket doc comment list"));
     assert!(!new.contains("asset add"));
     assert!(new.contains("TICKET_AGENT"));
 }

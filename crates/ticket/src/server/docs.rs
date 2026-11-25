@@ -16,15 +16,11 @@ use super::api::{
     SharedProject,
 };
 use crate::assets::detect_mime;
-use crate::docs::{self, DocFile, Documents};
+use crate::docs::{self, DocFile, Documents, DOC_TEXT_MAX_BYTES};
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::hashes::file_hash;
 use crate::model::AssetKind;
-
-/// The largest markdown that travels as text; a larger one is a file to
-/// download or look at as source.
-const CONTENT_MAX_BYTES: usize = 1024 * 1024;
 
 /// `GET /api/projects/{code}/docs` — `{available, reason?, task_dir,
 /// files: [{path, title, size, stamp, excluded}]}`, sorted by path.
@@ -127,7 +123,7 @@ fn describe(file: DocFile) -> Value {
     let title = markdown.then(|| docs::title_of(&file.bytes)).flatten();
     data.insert("title".into(), json!(title));
     data.insert("path".into(), json!(file.path));
-    if markdown && file.bytes.len() <= CONTENT_MAX_BYTES {
+    if markdown && file.bytes.len() <= DOC_TEXT_MAX_BYTES {
         if let Ok(content) = String::from_utf8(file.bytes) {
             data.insert("content".into(), json!(content));
         }

@@ -16,7 +16,9 @@ use ticket::cli::{
     self, Cli, CliContext, Commands, DescCommand, LinkCommand, QuestionCommand, ReportCommand,
     SkillCommand, SpecCommand, TaskCommand, TaskIdCommand,
 };
-use ticket::cli::{AssetCommand, CommentCommand, OrderCommand, StreamCommand};
+use ticket::cli::{
+    AssetCommand, CommentCommand, DocCommand, DocCommentCommand, OrderCommand, StreamCommand,
+};
 use ticket::consts::STORAGE_SCHEMA_VERSION;
 use ticket::envelope::{emit, emit_error, Output};
 use ticket::error::TicketError;
@@ -157,6 +159,17 @@ fn run(cli: &Cli, ctx: &mut CliContext) -> Result<Output, TicketError> {
             ticket::task::order::cmd_ready(status, *explain, ctx)
         }
         Commands::Changes { since, mark } => ticket::changes::cmd_changes(since, *mark, ctx),
+        Commands::Doc {
+            command: DocCommand::Comment { command },
+        } => match command {
+            DocCommentCommand::List { path, status, all } => {
+                ticket::doc_comments::cmd_list(path.as_deref(), status, *all, ctx)
+            }
+            DocCommentCommand::Close { cid, note } => {
+                ticket::doc_comments::cmd_close(cid, note.as_deref(), ctx)
+            }
+            DocCommentCommand::Reopen { cid } => ticket::doc_comments::cmd_reopen(cid, ctx),
+        },
         Commands::Stream { command } => match command {
             None => ticket::streams::cmd_stream_show(ctx),
             Some(StreamCommand::Set) => ticket::streams::cmd_stream_set(ctx),
