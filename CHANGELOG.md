@@ -5,6 +5,15 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-k59a — Docs: the project's markdown in the web UI.** A new sidebar
+  entry lists the markdown git sees in the project, as a tree with a filter.
+  Relative links work: to another document, to a heading or an `<a id>`, to a
+  ticket, to a folder, and to any other file git sees (shown read-only, with a
+  download); a link to nothing is marked. Ticket ids are chips, images show,
+  and a change on disk appears by itself. ⌘K finds documents by path and title.
+  `[docs] exclude` in `.ticket/config.toml` hides what you do not want in the
+  tree. Whoever can reach `ticket serve` (see `allowed_hosts`) can now read
+  every git-visible file of a project, not only tickets.
 - **TCK-veh6 — Drag and drop in the list.** Drag a row to sort it in its
   section or into another section to change its status; a line shows where it
   lands, folded and empty sections take a drop, and the list scrolls near its

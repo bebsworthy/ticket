@@ -3,9 +3,9 @@ id: TCK-z6jt
 
 title: 'Project documents in the web UI: browse, comment, edit and create markdown'
 
-status: backlog
+status: doing
 closed:
-status_changed: 2026-11-24T21:40:01Z
+status_changed: 2026-11-25T00:19:32Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 7143424
+rank: 196608
 ---
 
 # Description

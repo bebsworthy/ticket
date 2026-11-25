@@ -27,11 +27,13 @@
 //!   `rev-parse`, `log`, `ls-tree` and [`read_blobs`] for `cat-file`, and
 //!   the actor's `git config --get` ([`crate::actor`]). A read command
 //!   never waits on the mirror lock (SPEC §10).
+//! - The `ls-files` of the project documents ([`crate::docs`], TCK-k59a):
+//!   [`run_plain_bytes`], for the same reason.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::consts::GIT_INDEX_LOCK_WAIT;
@@ -95,7 +97,22 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let output = Command::new("git")
+    let output = run_plain_bytes(cwd, args)?;
+    Ok(GitOutcome {
+        status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// [`run_plain`] with the output as git wrote it, for file names: they need
+/// not be UTF-8, and a lossy copy would not compare byte for byte.
+pub fn run_plain_bytes<I, S>(cwd: &Path, args: I) -> Result<Output, TicketError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    Command::new("git")
         .current_dir(cwd)
         .args(args)
         .env("LC_ALL", "C")
@@ -106,12 +123,7 @@ where
                 ErrorKind::Io,
                 format!("cannot launch git in {}: {err}", cwd.display()),
             )
-        })?;
-    Ok(GitOutcome {
-        status: output.status,
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    })
+        })
 }
 
 /// The contents of the blobs `oids`, in order (`git cat-file --batch`, no

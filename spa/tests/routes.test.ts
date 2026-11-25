@@ -1006,6 +1006,17 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(parseRoute("/TCK/q/q-1/x")).toMatchObject({ name: "notfound", code: "TCK" });
   });
 
+  it("TCK-k59a: everything below /:code/docs is a document's path, each segment decoded", () => {
+    const docs = (path: string) => ({ name: "docs", code: "TCK", path });
+    expect(parseRoute("/TCK/docs")).toEqual(docs(""));
+    expect(parseRoute("/TCK/docs/")).toEqual(docs(""));
+    expect(parseRoute("/TCK/docs/docs/SPEC.md")).toEqual(docs("docs/SPEC.md"));
+    expect(parseRoute("/TCK/docs/a%20b/c%23d%3F.md")).toEqual(docs("a b/c#d?.md"));
+    expect(parseRoute("/TCK/docs/100%.md")).toEqual(docs("100%.md"));
+    expect(canonicalPath("/TCK/docs")).toBeNull();
+    expect(navSection(parseRoute("/TCK/docs/x.md"))).toBe("docs");
+  });
+
   it("/:code/:id aliases the detail route (case-insensitive, any zero padding)", () => {
     expect(parseRoute("/TCK/TCK-0091")).toEqual({ name: "detail", code: "TCK", id: "TCK-0091" });
     expect(parseRoute("/TCK/tck-91")).toEqual({ name: "detail", code: "TCK", id: "TCK-0091" });

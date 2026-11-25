@@ -228,3 +228,54 @@
     inset: -7px -9px -7px -2px;
   }
 }
+
+/* TCK-k59a: project documents (render.ts `page`). The signs are drawn here:
+   the text stays what the file says. */
+.md-render a.md-ext::after {
+  content: " ↗";
+  font-size: 0.85em;
+}
+.md-render a.md-file {
+  font-family: var(--tk-font-mono);
+  font-size: 0.92em;
+}
+.md-render a.md-broken {
+  color: var(--tk-text-muted);
+  cursor: help;
+  text-decoration: underline dashed var(--tk-danger);
+  text-underline-offset: 2px;
+}
+.md-render a.md-broken::after {
+  color: var(--tk-danger);
+  content: " ⚠";
+  font-size: 0.8em;
+}
+.md-render .md-hidden {
+  display: none;
+}
+.md-render .md-front-matter {
+  color: var(--tk-text-muted);
+}
+.md-render .md-footnote {
+  border-left: 3px solid var(--tk-border);
+  font-size: var(--tk-font-size-sm);
+  margin: var(--tk-space-2) 0;
+  padding-left: var(--tk-space-3);
+}
+.md-render .md-footnote::before {
+  color: var(--tk-text-muted);
+  content: "[" attr(data-label) "]";
+  float: left;
+  margin-right: 0.5em;
+}
+.md-render .md-footnote > p:first-child {
+  margin-top: 0;
+}
+.md-render a.md-footnote-ref {
+  font-size: 0.75em;
+  text-decoration: none;
+  vertical-align: super;
+}
+.md-render a.md-footnote-ref::before {
+  content: "[" attr(data-label) "]";
+}

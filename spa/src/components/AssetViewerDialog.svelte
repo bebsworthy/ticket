@@ -166,7 +166,14 @@
           </header>
           <div class="av-body">
             {#key asset.id}
-              <AssetViewer {ticketId} {asset} {assetUrls} {scheme} {view} />
+              <AssetViewer
+                file={asset}
+                {url}
+                contentKey={`${ticketId}/${asset.id}@${asset.sha256}`}
+                {assetUrls}
+                {scheme}
+                {view}
+              />
             {/key}
             {#if assets.length > 1}
               <button

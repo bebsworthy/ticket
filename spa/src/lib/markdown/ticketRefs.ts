@@ -21,7 +21,7 @@ import type { RefRow } from "../../api/refs.ts";
 import { statusColor } from "../statusColor.ts";
 import { codePoints, type RenderedLeaf } from "./anchor.ts";
 
-const SKIP = "code, pre, kbd, a, button, .raw-inline, .raw-html, .unsafe-link";
+const SKIP = "code, pre, kbd, a, button, .raw-inline, .raw-html, .md-hidden, .unsafe-link";
 const CODE = /^[A-Za-z][A-Za-z0-9]*$/;
 
 export interface FoundRef {

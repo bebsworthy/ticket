@@ -37,6 +37,7 @@ pub use api::{
     ASSET_CSP_PDF,
 };
 mod assets;
+mod docs;
 /// The SSE change feed (TCK-0021). `pub(crate)` so the command cores
 /// (`task`, `comments`, `questions`, `theme`, `sync`) can call the
 /// post-commit [`events::emit`] hook — the server-side no-op-that-wakes
@@ -268,21 +269,31 @@ pub fn router(state: AppState) -> axum::Router {
 /// - exact asset hit → bytes + `mime_guess` Content-Type + `Cache-Control`
 ///   ([`cache_control_for`]: hashed names `max-age=31536000, immutable`,
 ///   everything else `public, max-age=300`);
-/// - miss + path without an extension → `index.html` (SPA history-API
-///   fallback) served with `no-cache` — spec-silent, the journal Run 1
-///   probe choice: clients must pick up a fresh SPA shell after a deploy;
+/// - miss + path without an extension, or a document's page
+///   ([`is_document_page`]) → `index.html` (SPA history-API fallback) served
+///   with `no-cache` — spec-silent, the journal Run 1 probe choice: clients
+///   must pick up a fresh SPA shell after a deploy;
 /// - miss + extension → 404.
 async fn static_handler(State(state): State<AppState>, uri: Uri) -> Response {
     let path = uri.path();
     if let Some(asset) = state.assets.get(path) {
         return asset_response(asset.data, &asset.mime, cache_control_for(path));
     }
-    if std::path::Path::new(path).extension().is_none() {
+    if std::path::Path::new(path).extension().is_none() || is_document_page(path) {
         if let Some(asset) = state.assets.get("index.html") {
             return asset_response(asset.data, &asset.mime, "no-cache");
         }
     }
     (StatusCode::NOT_FOUND, "not found").into_response()
+}
+
+/// `/<segment>/docs/…` (TCK-k59a): the page of a project document or file,
+/// whose name has an extension as a rule.
+fn is_document_page(path: &str) -> bool {
+    let mut segments = path.trim_start_matches('/').splitn(3, '/');
+    segments.next().is_some_and(|code| !code.is_empty())
+        && segments.next() == Some("docs")
+        && segments.next().is_some_and(|rest| !rest.is_empty())
 }
 
 /// A 200 asset response with Content-Type and Cache-Control headers.

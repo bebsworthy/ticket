@@ -3,9 +3,9 @@ id: TCK-k59a
 
 title: 'Documents: browse the project''s markdown, with relative links that resolve'
 
-status: todo
-closed:
-status_changed: 2026-11-25T00:16:56Z
+status: done
+closed: 2026-11-25T01:12:58Z
+status_changed: 2026-11-25T01:12:58Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: [TCK-tcvx]
 
 parent: TCK-z6jt
 
-rank: 65536
+rank:
 ---
 
 # Description

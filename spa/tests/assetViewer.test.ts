@@ -89,12 +89,17 @@ function serveText(bodies: Record<string, string | Uint8Array<ArrayBuffer>>): vo
   );
 }
 
+const props = (asset: AssetRow, ...others: AssetRow[]) => ({
+  file: asset,
+  url: urlOf(asset),
+  contentKey: `${ID}/${asset.id}@${asset.sha256}`,
+  assetUrls: urls(asset, ...others),
+});
+
 let cleanup: (() => void) | undefined;
 function view(asset: AssetRow, extra: { view?: "rendered" | "source"; scheme?: "light" | "dark" } = {}) {
   const mounted = mountInto(AssetViewer, {
-    ticketId: ID,
-    asset,
-    assetUrls: urls(asset),
+    ...props(asset),
     scheme: extra.scheme ?? "light",
     ...(extra.view ? { view: extra.view } : {}),
   });
@@ -195,7 +200,7 @@ describe("AssetViewer by kind", () => {
       blocked(view(other));
     }
     cleanup?.();
-    const draft = mountInto(AssetViewer, { ticketId: ID, asset, assetUrls: urls(asset), scheme: "light" as const, text: "<svg/>" });
+    const draft = mountInto(AssetViewer, { ...props(asset), scheme: "light" as const, text: "<svg/>" });
     cleanup = draft.destroy;
     expect(button(draft.target)).toBeNull();
     expect(draft.target.innerHTML).not.toContain("remote=1");
@@ -287,9 +292,7 @@ describe("AssetViewer by kind", () => {
     const image = row("image");
     serveText({ [urlOf(asset)]: "# Title\n\n<script>alert(1)</script>\n\n![shot](assets/file-image.png)\n" });
     const mounted = mountInto(AssetViewer, {
-      ticketId: ID,
-      asset,
-      assetUrls: urls(asset, image),
+      ...props(asset, image),
       scheme: "light",
     });
     cleanup = mounted.destroy;
@@ -311,7 +314,7 @@ describe("AssetViewer by kind", () => {
   it("mermaid: renderDiagram's SVG as a data: <img>; re-themes on a scheme change", async () => {
     const asset = row("mermaid");
     serveText({ [urlOf(asset)]: "graph TD\n  A-->B\n" });
-    const mounted = mountInto(AssetViewer, { ticketId: ID, asset, assetUrls: urls(asset), scheme: "light" });
+    const mounted = mountInto(AssetViewer, { ...props(asset), scheme: "light" });
     cleanup = mounted.destroy;
     const host = mounted.target;
     await settled(() =>
@@ -340,7 +343,7 @@ describe("AssetViewer by kind", () => {
   it("`text` shows an unsaved edit instead of the bytes: HTML in the same sandbox, under the byte route's CSP", async () => {
     const show = (asset: AssetRow, text: string): HTMLElement => {
       cleanup?.();
-      const mounted = mountInto(AssetViewer, { ticketId: ID, asset, assetUrls: urls(asset), scheme: "light" as const, text });
+      const mounted = mountInto(AssetViewer, { ...props(asset), scheme: "light" as const, text });
       cleanup = mounted.destroy;
       return mounted.target;
     };

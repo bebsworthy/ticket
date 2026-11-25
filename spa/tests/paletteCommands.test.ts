@@ -30,11 +30,23 @@ const THEMES = [
   { slug: "storage", name: "Storage", description: "db + mirrors", color: null, tickets: 1 },
 ];
 
+const DOCS = {
+  available: true,
+  task_dir: "docs/tasks",
+  files: [
+    { path: "docs/adr/0002-x.md", title: "Embedding model", size: 1, stamp: "1", excluded: false },
+    { path: "docs/embed.md", title: null, size: 1, stamp: "1", excluded: false },
+    { path: "embed/README.md", title: "Read me", size: 1, stamp: "1", excluded: false },
+    { path: "seeds/embed.md", title: "Embed seed", size: 1, stamp: "1", excluded: true },
+  ],
+};
+
 function apiFetch(input: RequestInfo | URL): Promise<Response> {
   const path = apiUrl(input).pathname;
   if (path === "/api/projects") return Promise.resolve(ok(PROJECTS));
   if (path === "/api/themes") return Promise.resolve(ok(THEMES));
   if (path === "/api/search") return Promise.resolve(ok([]));
+  if (path === "/api/docs") return Promise.resolve(ok(DOCS));
   return Promise.resolve(ok({ unexpected: path }));
 }
 
@@ -234,6 +246,39 @@ describe("palette command registry (TCK-0055)", () => {
 
 // --- the palette component over the registry ------------------------------------------
 
+describe("CommandPalette: the project's documents (TCK-k59a)", () => {
+  const docRows = (target: HTMLElement): string[] =>
+    [...target.querySelectorAll('[data-testid="palette-doc"]')].map((el) => el.textContent?.replace(/\s+/g, " ").trim() ?? "");
+  const asked = (): number =>
+    vi.mocked(fetch).mock.calls.filter(([input]) => apiUrl(input as string).pathname === "/api/docs").length;
+
+  it("matches titles and paths, only with a query; the excluded are not listed", async () => {
+    const target = openPalette();
+    await until(() => expect(commandLabels(target).length).toBeGreaterThan(5));
+    expect(docRows(target)).toEqual([]);
+    expect(asked()).toBe(0);
+    type(target, "embed");
+    await until(() => expect(docRows(target)).toHaveLength(3));
+    expect(docRows(target)).toEqual([
+      "Embedding model docs/adr/0002-x.md",
+      "embed.md docs/embed.md",
+      "Read me embed/README.md",
+    ]);
+    expect(target.querySelector('[data-section="docs"]')?.getAttribute("aria-label")).toBe("Documents");
+    type(target, "embedding");
+    expect(docRows(target)).toHaveLength(1);
+    expect(asked()).toBe(1);
+    target.querySelector<HTMLElement>('[data-testid="palette-doc"]')!.click();
+    expect(router.route).toEqual({ name: "docs", code: "TCK", path: "docs/adr/0002-x.md" });
+    expect(palette.open).toBe(false);
+  });
+
+  it("“Go to docs” is a command", () => {
+    buildPaletteCommands("TCK", {}).find((command) => command.id === "cmd-docs")!.run();
+    expect(location.pathname).toBe("/TCK/docs");
+  });
+});
+
 describe("CommandPalette over the registry (jsdom)", () => {
   it("the substring filter is unchanged: typing narrows by label substring", async () => {
     const target = openPalette();
@@ -246,6 +291,7 @@ describe("CommandPalette over the registry (jsdom)", () => {
       "Go to list",
       "Go to timeline",
       "Go to streams",
+      "Go to docs",
       "Go to themes",
       "Go to questions",
     ]);

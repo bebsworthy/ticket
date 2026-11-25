@@ -224,12 +224,32 @@ export interface LeafAlign {
   verbatim: boolean;
 }
 
+const isBlank = (doc: string, at: number): boolean => doc[at] === " " || doc[at] === "\t";
+
+// Where the source line at `at` has the first of `rest`, the rendered
+// characters from its start: after its indentation and quote signs. A sign of
+// its own, written as such, is the last of them.
+function afterPrefix(doc: string, at: number, end: number, rest: readonly string[]): number {
+  let sign = at;
+  let next = at;
+  for (; next < end && (isBlank(doc, next) || doc[next] === ">"); next += 1) if (doc[next] === ">") sign = next;
+  for (const char of rest) {
+    if (char === ">") return doc[next] === "&" || doc[next] === "\\" ? next : sign;
+    if (char !== " " && char !== "\t") break;
+    if (next > at) next -= 1; // indentation that is shown
+  }
+  return next;
+}
+
 export function alignLeaf(
   doc: string,
   srcStart: number,
   srcEnd: number,
   rendered: string,
   decoded: boolean,
+  /** The parser dropped spaces around its line breaks, and the prefix of a
+   * list item or a quote after them (TCK-k59a: project documents). */
+  wrapped = false,
 ): LeafAlign {
   const rChars = codePoints(rendered);
   const renderCharToSrc = new Int32Array(rChars.length + 1);
@@ -238,6 +258,13 @@ export function alignLeaf(
   let ri = 0; // rendered char index
   while (ri < rChars.length && si < srcEnd) {
     const rc = (rChars[ri] as string).codePointAt(0) as number;
+    if (wrapped) {
+      const from = si;
+      if (rc === 10) while (si < srcEnd && isBlank(doc, si)) si += 1;
+      else if (ri > 0 && rChars[ri - 1] === "\n") si = afterPrefix(doc, si, srcEnd, rChars.slice(ri, ri + 80));
+      if (si !== from) verbatimFlag = false;
+      if (si >= srcEnd) break;
+    }
     const sc = doc.codePointAt(si) as number;
     // Entity disambiguation must WIN over plain equality on decoded
     // leaves: an entity that decodes to its own first char (&amp; and
@@ -273,6 +300,38 @@ export function alignLeaf(
   for (; ri < rChars.length + 1; ri++) renderCharToSrc[ri] = Math.min(si, srcEnd);
   renderCharToSrc[rChars.length] = Math.min(Math.max(si, srcStart), srcEnd);
   return { renderCharToSrc, rChars, verbatim: verbatimFlag };
+}
+
+// alignLeaf for a code block inside a list or a quote (TCK-k59a): each
+// rendered line is the end of its source line, whose beginning (the
+// container's prefix) was dropped. A line that is not (a tab the parser cut
+// in two) maps to the source line's start.
+export function alignLines(doc: string, srcStart: number, srcEnd: number, rendered: string): LeafAlign {
+  const rChars = codePoints(rendered);
+  const renderCharToSrc = new Int32Array(rChars.length + 1);
+  let ri = 0;
+  let at = srcStart;
+  for (const line of rendered.split("\n")) {
+    const newline = doc.indexOf("\n", at);
+    const lineEnd = newline === -1 ? srcEnd : Math.min(newline, srcEnd);
+    const source = doc.slice(at, lineEnd);
+    const found = source.endsWith(line) ? lineEnd - line.length : at;
+    let within = 0;
+    for (const char of line) {
+      renderCharToSrc[ri] = Math.min(found + within, lineEnd);
+      within += char.length;
+      ri += 1;
+    }
+    if (ri < rChars.length) {
+      renderCharToSrc[ri] = lineEnd; // the line break
+      ri += 1;
+    }
+    at = Math.min(lineEnd + 1, srcEnd);
+  }
+  const last = rChars.at(-1);
+  renderCharToSrc[rChars.length] =
+    last === undefined ? srcStart : Math.min((renderCharToSrc[rChars.length - 1] as number) + last.length, srcEnd);
+  return { renderCharToSrc, rChars, verbatim: false };
 }
 
 // Inverse lookup: source u16 offset -> rendered char index (monotone search).

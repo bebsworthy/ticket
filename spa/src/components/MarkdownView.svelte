@@ -24,10 +24,15 @@
   //
   // TCK-ag4w: with `refs` the project's ticket ids in the text become chips
   // (lib/ticketRefs.svelte.ts). Never inside a button (the inbox rows).
-  import { renderDocument } from "../lib/markdown/render.ts";
+  //
+  // TCK-k59a: with `page` the source is a project document. Its links are
+  // real ones: a plain click routes, a fragment too (the page scrolls to it).
+  import { untrack } from "svelte";
+  import { renderDocument, type PageHooks } from "../lib/markdown/render.ts";
   import { hydrateDiagrams } from "../lib/markdown/mermaid.ts";
   import { hydrateAssetEmbeds } from "../lib/markdown/embeds.ts";
   import { theme } from "../lib/theme.svelte.ts";
+  import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { lightboxTarget, type LightboxImage } from "../lib/markdown/lightbox.ts";
   import { useTicketRefs, type TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import type { AssetRow } from "../api/types.ts";
@@ -40,6 +45,8 @@
     onOpenAsset,
     inline = false,
     refs,
+    page,
+    onrendered,
   }: {
     source?: string;
     /** TCK-0099: phrasing-content mode (see the header note). */
@@ -52,6 +59,10 @@
     onOpenAsset?: (aid: string) => void;
     /** TCK-ag4w: show ticket references (see the header note). */
     refs?: TicketRefs;
+    /** TCK-k59a: how a project document's links and images resolve. */
+    page?: PageHooks;
+    /** After each render, with its root. */
+    onrendered?: (root: HTMLElement) => void;
   } = $props();
 
   let host: HTMLElement | undefined = $state();
@@ -67,7 +78,7 @@
     const target = host;
     if (!target) return;
     const scheme = theme.applied;
-    const result = renderDocument(source, document, { assetUrls });
+    const result = renderDocument(source, document, { assetUrls, page });
     let rendered: HTMLElement = result.root;
     const lone = result.root.children.length === 1 ? result.root.firstElementChild : null;
     if (inline && lone?.tagName === "P") {
@@ -80,6 +91,7 @@
     ticketRefs.wrap(result.leaves, target);
     target.replaceChildren(rendered);
     warnings = result.warnings;
+    untrack(() => onrendered?.(rendered));
     const pass = new AbortController();
     const passes = [hydrateDiagrams(rendered, { scheme, signal: pass.signal })];
     if (assets && assetUrls) {
@@ -109,8 +121,20 @@
   });
 
   function onClick(event: MouseEvent): void {
+    if (page && followLink(event)) return;
     const image = lightboxTarget(event.target);
     if (image) lightbox = image;
+  }
+
+  function followLink(event: MouseEvent): boolean {
+    const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>("a.md-page, a.md-fragment");
+    if (!link) return false;
+    if (isPlainClick(event)) {
+      event.preventDefault();
+      const href = link.getAttribute("href") ?? "";
+      router.go(href.startsWith("#") ? location.pathname + href : href);
+    }
+    return true;
   }
 </script>
 

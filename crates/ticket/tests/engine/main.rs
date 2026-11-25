@@ -12,7 +12,7 @@
 //!   `history_log`, `seed_history`;
 //! - `project::` — `core`, `worktree`;
 //! - top level: `parents`, `search`, `assets`, `reanchor`, `skill`,
-//!   `status_notes`, `changes`, and `fuzz` (the stable twin of the cargo-fuzz targets).
+//!   `status_notes`, `changes`, `docs`, and `fuzz` (the stable twin of the cargo-fuzz targets).
 //!
 //! Filter by area: `cargo test --test engine sync::core::`.
 
@@ -22,6 +22,7 @@ mod common;
 mod assets;
 mod changes;
 mod commands;
+mod docs;
 mod fuzz;
 mod mirror;
 mod parents;

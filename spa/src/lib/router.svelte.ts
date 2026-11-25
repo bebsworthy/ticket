@@ -16,6 +16,8 @@
 //                            old /:code/plan is replaced with it
 //   /:code/t/:id          -> ticket detail
 //   /:code/themes         -> themes
+//   /:code/docs[/<path>]  -> the project's documents (TCK-k59a): a folder,
+//                            a document or a file, each segment encoded
 //   /:code/q              -> open-questions inbox
 //   /:code/q/:qid         -> one question, full page (TCK-7v8m)
 //   /:code/<CODE>-<n>     -> alias of /:code/t/<CODE>-<nnnn> (TCK-0100: the
@@ -37,12 +39,14 @@ export type Route =
   | { name: TicketView; code: string }
   | { name: "detail"; code: string; id: string }
   | { name: "themes"; code: string }
+  /** `path` relative to the project root; "" is the root itself. */
+  | { name: "docs"; code: string; path: string }
   | { name: "questions"; code: string }
   | { name: "question"; code: string; qid: string }
   | { name: "notfound"; path: string; code: string | null };
 
 /** The sidebar's destinations inside a project. */
-export type Section = TicketView | "themes" | "questions";
+export type Section = TicketView | "themes" | "docs" | "questions";
 
 /** Where a ticket page was opened from (TCK-jg75): what stays highlighted,
  * and where Esc and the breadcrumb go back to. Carried by the page's
@@ -94,6 +98,7 @@ export function parseRoute(pathname: string): Route {
   if (parts.length === 1) return { name: "board", code };
   const second = safeDecode(parts[1] as string);
   if (second === "themes" && parts.length === 2) return { name: "themes", code };
+  if (second === "docs") return { name: "docs", code, path: parts.slice(2).map(safeDecode).join("/") };
   if (second === "q" && parts.length === 2) return { name: "questions", code };
   if (second === "history" && parts.length === 2) return { name: "timeline", code };
   if (second === "plan" && parts.length === 2) return { name: "streams", code };
@@ -204,7 +209,7 @@ class Router {
   constructor() {
     window.addEventListener("popstate", () => {
       // TCK-0111: a history step that lands on the SAME route (the board's
-      // `?peek=` entry) keeps the route object, so the shell's
+      // `?peek=` entry, a document's `#heading`) keeps the route object, so the shell's
       // `{#key route}` does not remount the view — the view reads its own
       // query state on popstate instead.
       const next = current();
@@ -235,7 +240,8 @@ class Router {
     const params = new URLSearchParams(location.search);
     params.delete("peek");
     const search = params.toString();
-    return { section, url: `${location.pathname}${search ? `?${search}` : ""}` };
+    const hash = section === "docs" ? location.hash : "";
+    return { section, url: `${location.pathname}${search ? `?${search}` : ""}${hash}` };
   }
 
   /** Install/replace the leave guard (null clears — route teardown: what

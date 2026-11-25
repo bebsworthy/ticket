@@ -7,9 +7,10 @@
 </script>
 
 <script lang="ts">
-  // AssetViewer (TCK-97s7) — the preview BODY for one asset, by its
-  // server-assigned `kind` (lib/assetKind.ts). No chrome: the dialog
-  // (AssetViewerDialog) and later embeds host it.
+  // AssetViewer (TCK-97s7) — the preview BODY for one file, by its
+  // server-assigned `kind` (lib/assetKind.ts): a ticket's asset, or a file of
+  // the project (TCK-k59a). No chrome: the dialog (AssetViewerDialog), the
+  // text editor and the file page host it.
   //
   // Security, client side (the server's per-kind CSP is TCK-4wqq's):
   // - No markup from an asset ever enters our DOM. HTML renders in an
@@ -30,7 +31,7 @@
   // fetched, HTML goes into the frame as `srcdoc` under the byte route's CSP
   // and SVG into the <img> as a data URL.
   import { MediaQuery } from "svelte/reactivity";
-  import { assetBytesUrl, assetDownloadUrl, assetRemoteUrl } from "../api/assets.ts";
+  import { assetDownloadUrl, assetRemoteUrl } from "../api/assets.ts";
   import type { AssetRow } from "../api/types.ts";
   import { hasSourceView, humanSize, KIND_META, kindOf } from "../lib/assetKind.ts";
   import {
@@ -48,18 +49,22 @@
   import MarkdownView from "./MarkdownView.svelte";
 
   let {
-    ticketId,
-    asset,
+    file,
+    url,
+    contentKey,
     assetUrls,
     scheme,
     view = "rendered",
     text: given,
   }: {
-    ticketId: string;
-    asset: AssetRow;
-    /** filename → byte-route URL (lib/assetUrls.ts) — markdown previews
-     * resolve their `assets/<file>` references through it too. */
-    assetUrls: Map<string, string>;
+    file: Pick<AssetRow, "filename" | "kind" | "mime" | "size"> & { caption?: string | null };
+    /** Its byte route. */
+    url: string;
+    /** Names this file with these bytes: what "Load remote content" lasts for. */
+    contentKey: string;
+    /** filename → byte-route URL (lib/assetUrls.ts): markdown previews
+     * resolve their `assets/<file>` references through it. */
+    assetUrls?: Map<string, string>;
     scheme: "light" | "dark";
     /** `source` shows html/svg/markdown/mermaid as code. */
     view?: "rendered" | "source";
@@ -69,8 +74,7 @@
 
   type Mode = "image" | "svg" | "html" | "pdf" | "card" | "markdown" | "mermaid" | "json" | "code";
 
-  const kind = $derived(kindOf(asset));
-  const url = $derived(assetUrls.get(asset.filename) ?? assetBytesUrl(ticketId, asset.id));
+  const kind = $derived(kindOf(file));
   const downloadHref = $derived(assetDownloadUrl(url));
   const mode: Mode = $derived.by(() => {
     if (view === "source" && hasSourceView(kind)) return "code";
@@ -82,7 +86,7 @@
       case "markdown":
       case "mermaid":
       case "json":
-        return kind === "markdown" && asset.size > MARKDOWN_LIMIT ? "code" : kind;
+        return kind === "markdown" && file.size > MARKDOWN_LIMIT ? "code" : kind;
       case "text":
         return "code";
       default:
@@ -126,7 +130,7 @@
   /** The code view's text: JSON pretty-printed when whole and valid. */
   const codeText = $derived.by(() => {
     if (text === null) return "";
-    if (mode !== "json" || truncated || asset.size > JSON_PRETTY_LIMIT) return text;
+    if (mode !== "json" || truncated || file.size > JSON_PRETTY_LIMIT) return text;
     try {
       return JSON.stringify(JSON.parse(text), null, 2);
     } catch {
@@ -163,14 +167,13 @@
   }
 
   // Remembered per content: a replaced asset asks again.
-  const remoteKey = $derived(`${ticketId}/${asset.id}@${asset.sha256}`);
   /** Never for unsaved text: typing must not send a request. */
-  const remote = $derived(given === undefined && loadedRemote.has(remoteKey));
+  const remote = $derived(given === undefined && loadedRemote.has(contentKey));
   const frameSrc = $derived(given !== undefined ? undefined : remote ? assetRemoteUrl(url) : url);
 
   let noteEl: HTMLElement | undefined = $state();
   function loadRemote(): void {
-    loadedRemote.add(remoteKey);
+    loadedRemote.add(contentKey);
     // The button goes; the focus stays in the dialog, where ←/→ work.
     noteEl?.focus({ preventScroll: true });
   }
@@ -185,14 +188,14 @@
 {#snippet card(note?: string)}
   <div class="av-card" data-testid="av-card">
     <span class="av-glyph" aria-hidden="true">{KIND_META[kind].glyph}</span>
-    <p class="av-card-name mono">{asset.filename}</p>
-    <p class="av-card-meta">{humanSize(asset.size)} · <span class="mono">{asset.mime}</span></p>
+    <p class="av-card-name mono">{file.filename}</p>
+    <p class="av-card-meta">{humanSize(file.size)} · <span class="mono">{file.mime}</span></p>
     {#if note}<p class="av-card-note">{note}</p>{/if}
     <p class="av-card-actions">
       {#if kind === "pdf"}
         <a class="tk-btn tk-btn-secondary" href={url} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open</a>
       {/if}
-      <a class="tk-btn tk-btn-primary" href={downloadHref} download={asset.filename} referrerpolicy="no-referrer" data-testid="av-card-download">Download</a>
+      <a class="tk-btn tk-btn-primary" href={downloadHref} download={file.filename} referrerpolicy="no-referrer" data-testid="av-card-download">Download</a>
     </p>
   </div>
 {/snippet}
@@ -211,7 +214,7 @@
         aria-pressed={zoomed}
         onclick={() => (zoomed = !zoomed)}
       >
-        <img class="av-img" class:zoomed src={url} alt={asset.caption ?? asset.filename} referrerpolicy="no-referrer" />
+        <img class="av-img" class:zoomed src={url} alt={file.caption ?? file.filename} referrerpolicy="no-referrer" />
       </button>
     </div>
   {:else if mode === "html" || mode === "svg"}
@@ -244,19 +247,19 @@
           srcdoc={given === undefined ? undefined : previewDocument(given)}
           referrerpolicy="no-referrer"
           loading="lazy"
-          title={asset.filename}
+          title={file.filename}
         ></iframe>
       {/key}
     {:else}
       <div class="av-scroll av-checker">
-        <img class="av-img av-svg" src={given === undefined ? url : diagramDataUrl(given)} alt={asset.caption ?? asset.filename} referrerpolicy="no-referrer" />
+        <img class="av-img av-svg" src={given === undefined ? url : diagramDataUrl(given)} alt={file.caption ?? file.filename} referrerpolicy="no-referrer" />
       </div>
     {/if}
   {:else if mode === "pdf"}
     {#if coarse}
       {@render card("This device shows only the first page inline — open or download the PDF.")}
     {:else}
-      <iframe class="av-frame av-pdf" src={url} referrerpolicy="no-referrer" title={asset.filename}></iframe>
+      <iframe class="av-frame av-pdf" src={url} referrerpolicy="no-referrer" title={file.filename}></iframe>
     {/if}
   {:else if mode === "card"}
     {@render card()}
@@ -271,7 +274,7 @@
     </div>
   {:else if mode === "mermaid" && !mermaidTooLong && diagram !== null && "svg" in diagram}
     <div class="av-scroll av-diagram" data-testid="av-diagram">
-      <img class="av-img" src={diagramDataUrl(diagram.svg)} alt={asset.caption ?? "diagram"} decoding="async" />
+      <img class="av-img" src={diagramDataUrl(diagram.svg)} alt={file.caption ?? "diagram"} decoding="async" />
     </div>
   {:else if mode === "mermaid" && !mermaidTooLong && diagram === null}
     <p class="av-loading" data-testid="av-loading">Rendering…</p>

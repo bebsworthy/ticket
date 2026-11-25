@@ -28,12 +28,22 @@
 //     `button.md-remote-img` and make no request until clicked. Mermaid
 //     fences stay tracked code blocks; markdown/mermaid.ts hydrates them
 //     in a post-render pass.
+//
+// TCK-k59a: with `options.page` the source is a project document (a markdown
+// file of the repository), not a ticket text. Only then: links and images go
+// through the page's hooks, headings and raw HTML anchors get ids
+// (`slugs.ts`), comments and bare anchors are hidden (`rawHtml.ts`), front
+// matter is a code block, and reference links and footnotes render. Without
+// it nothing changes.
 
 import { unified } from "unified";
 import remarkParse from "remark-parse";
+import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
-import { canonicalizeDocument, alignLeaf, type RenderedLeaf } from "./anchor.ts";
+import { canonicalizeDocument, alignLeaf, alignLines, type RenderedLeaf } from "./anchor.ts";
 import { extractLeaves, type LeafDesc, type MdnsNode } from "./leaves.ts";
+import { readRawHtml, type RawHtml } from "./rawHtml.ts";
+import { ANCHOR_PREFIX, Slugs } from "./slugs.ts";
 
 export interface RenderResult {
   root: HTMLElement;
@@ -42,10 +52,49 @@ export interface RenderResult {
   warnings: string[];
 }
 
-export function parseCanonical(rawMarkdown: string): { doc: string; tree: MdnsNode } {
+/** The project document parsed last: a render for its ticket chips or another
+ * theme follows the first one, and parsing is most of a long one's time. */
+let lastPage: { raw: string; parsed: { doc: string; tree: MdnsNode } } | null = null;
+
+export function parseCanonical(rawMarkdown: string, page = false): { doc: string; tree: MdnsNode } {
+  if (page && lastPage?.raw === rawMarkdown) return lastPage.parsed;
   const doc = canonicalizeDocument(rawMarkdown);
+  if (page) {
+    const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]).use(remarkGfm);
+    const parsed = { doc, tree: parser.parse(doc) as unknown as MdnsNode };
+    lastPage = { raw: rawMarkdown, parsed };
+    return parsed;
+  }
   const tree = unified().use(remarkParse).use(remarkGfm).parse(doc) as unknown as MdnsNode;
   return { doc, tree };
+}
+
+/** The link and image targets a document names apart (`[b]: ./x.md`); the
+ * first of a name counts. */
+function collectDefinitions(node: MdnsNode, into: Map<string, MdnsNode>): void {
+  if (node.type === "definition") {
+    const name = node.identifier ?? "";
+    if (!into.has(name)) into.set(name, { type: "definition", url: node.url, title: node.title });
+  }
+  for (const child of node.children ?? []) collectDefinitions(child, into);
+}
+
+/** A heading's text as GitHub reads it for its id: no markup, no images. */
+function headingText(node: MdnsNode): string {
+  if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";
+  return (node.children ?? []).map(headingText).join("");
+}
+
+function hasText(node: MdnsNode): boolean {
+  return headingText(node).trim() !== "";
+}
+
+function footnoteName(node: MdnsNode): string {
+  return (node.identifier ?? "").replaceAll(/\s+/g, "-");
+}
+
+function appendBreaks(document: Document, parent: Node, count: number): void {
+  for (let i = 0; i < count; i++) parent.appendChild(document.createElement("br"));
 }
 
 // Is `url` safe to attach as an href? Allow http(s)/mailto and
@@ -147,11 +196,31 @@ export interface RenderDocumentOptions {
    * same map; an unmapped one keeps its href (the label must render).
    */
   assetUrls?: Map<string, string>;
+  /** TCK-k59a: the source is a project document (see the header). */
+  page?: PageHooks;
+}
+
+/** Where a link of a project document leads. */
+export type LinkTarget =
+  /** Out of the app, in a new tab, as a ticket's link. */
+  | { kind: "external"; href: string }
+  /** A page of this app; `file` is one to look at, not to read. */
+  | { kind: "page"; href: string; file?: boolean }
+  /** A place in this document. */
+  | { kind: "fragment"; fragment: string }
+  /** Nowhere; `why` is its title. */
+  | { kind: "broken"; why: string };
+
+export interface PageHooks {
+  resolveLink: (href: string) => LinkTarget;
+  /** The URL that serves an image, or null when there is none. */
+  resolveImage: (src: string) => string | null;
 }
 
 export function renderDocument(rawMarkdown: string, dom: Document, options?: RenderDocumentOptions): RenderResult {
-  const { doc, tree } = parseCanonical(rawMarkdown);
-  const { leaves: leafDescs } = extractLeaves(doc, tree);
+  const page = options?.page;
+  const { doc, tree } = parseCanonical(rawMarkdown, page !== undefined);
+  const { leaves: leafDescs } = extractLeaves(doc, tree, { page: page !== undefined });
   const warnings: string[] = [];
   const document = dom;
   const root = document.createElement("div");
@@ -169,11 +238,99 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
       srcEnd: desc.srcEnd,
       // Only mdast text nodes get parser decoding (escapes + entity
       // references); code/inlineCode/html leaves are verbatim source.
-      align: alignLeaf(doc, desc.srcStart, desc.srcEnd, desc.rendered, desc.kind === "text"),
+      align: desc.lines
+        ? alignLines(doc, desc.srcStart, desc.srcEnd, desc.rendered)
+        : alignLeaf(doc, desc.srcStart, desc.srcEnd, desc.rendered, desc.kind === "text", page !== undefined && desc.kind !== "code"),
       block: blockStack[blockStack.length - 1] ?? root,
     };
     leaves.push(leaf);
     el.appendChild(node);
+  };
+
+  // ---- project documents (TCK-k59a) ---------------------------------------------
+
+  const slugs = new Slugs();
+  const ids = new Set<string>();
+  const definitions = new Map<string, MdnsNode>();
+  if (page) collectDefinitions(tree, definitions);
+  let anchorOpen = false; // a hidden inline `<a>` waits for its `</a>`
+
+  // Once per document: a second element of that name is no target.
+  const takeId = (el: HTMLElement, name: string): void => {
+    if (name === "" || ids.has(name)) return;
+    ids.add(name);
+    el.id = ANCHOR_PREFIX + name;
+  };
+
+  // The scroll targets of a piece of raw HTML: empty elements before it.
+  const renderAnchors = (parent: Node, html: RawHtml): void => {
+    for (const name of html.anchors) {
+      const el = document.createElement("span");
+      el.className = "md-anchor";
+      takeId(el, name);
+      parent.appendChild(el);
+    }
+  };
+
+  const renderPageLink = (parent: Node, hooks: PageHooks, node: MdnsNode): void => {
+    const url = node.url ?? "";
+    const target = safeUrl(url) ? hooks.resolveLink(url) : null;
+    if (target === null) {
+      const span = document.createElement("span");
+      span.className = "unsafe-link";
+      parent.appendChild(span);
+      renderInline(span, node.children);
+      return;
+    }
+    const el = document.createElement("a");
+    if (node.title) el.title = node.title;
+    switch (target.kind) {
+      case "external":
+        el.href = target.href;
+        el.target = "_blank";
+        el.rel = "noopener";
+        // Not around an image: the sign would stand beside the picture.
+        if (remoteHost(target.href) !== null && hasText(node)) el.classList.add("md-ext");
+        break;
+      case "page":
+        el.href = target.href;
+        el.classList.add("md-page");
+        if (target.file) el.classList.add("md-file");
+        break;
+      case "fragment":
+        el.setAttribute("href", `#${target.fragment}`);
+        el.classList.add("md-fragment");
+        break;
+      case "broken":
+        // Without an href: nothing to follow, its text stays.
+        el.classList.add("md-broken");
+        el.title = target.why;
+        el.setAttribute("role", "link");
+        el.setAttribute("aria-disabled", "true");
+        break;
+    }
+    parent.appendChild(el);
+    renderInline(el, node.children);
+  };
+
+  const renderPageImage = (parent: Node, hooks: PageHooks, node: MdnsNode): void => {
+    const src = node.url ?? "";
+    const alt = node.alt ?? "";
+    if (!safeUrl(src)) {
+      warnings.push(`unsafe image scheme skipped: ${src}`);
+      return;
+    }
+    const host = remoteHost(src);
+    if (host !== null && !loadedRemote.has(src)) {
+      parent.appendChild(remotePlaceholder(document, src, alt, host));
+      return;
+    }
+    const url = host === null ? hooks.resolveImage(src) : src;
+    // Without a URL it is an image that fails to load: its alt text.
+    const el = markdownImage(document, url ?? "", alt);
+    if (url === null) el.removeAttribute("src");
+    if (node.title) el.title = node.title;
+    parent.appendChild(el);
   };
 
   // ---- inline -----------------------------------------------------------------
@@ -192,10 +349,16 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
             parent.appendChild(code);
             takeLeaf(desc, code);
           } else if (node.type === "html") {
+            const html = page ? readRawHtml(node.value ?? "", anchorOpen) : null;
             const span = document.createElement("span");
-            span.className = "raw-inline";
+            span.className = html?.hidden ? "md-hidden" : "raw-inline";
+            if (html) {
+              anchorOpen = html.opensAnchor;
+              renderAnchors(parent, html);
+            }
             parent.appendChild(span);
             takeLeaf(desc, span);
+            if (html?.hidden) appendBreaks(document, parent, html.breaks);
           } else {
             takeLeaf(desc, parent);
           }
@@ -220,6 +383,10 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
           break;
         }
         case "link": {
+          if (page) {
+            renderPageLink(parent, page, node);
+            break;
+          }
           let url = node.url ?? "#";
           let asset: string | null = null;
           // TCK-nmah (q-a513ak4): `[spec.pdf](assets/spec.pdf)` rewrites
@@ -257,6 +424,10 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
           break;
         }
         case "image": {
+          if (page) {
+            renderPageImage(parent, page, node);
+            break;
+          }
           let url = node.url ?? "";
           let asset: string | null = null;
           const assetRef = /^assets\/([^/]+)$/.exec(url);
@@ -297,8 +468,24 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
           parent.appendChild(document.createElement("br"));
           break;
         }
-        default:
-          renderInline(parent, node.children);
+        default: {
+          const definition = definitions.get(node.identifier ?? "");
+          if (page && definition && node.type === "linkReference") {
+            renderPageLink(parent, page, { ...definition, children: node.children });
+          } else if (page && definition && node.type === "imageReference") {
+            renderPageImage(parent, page, { ...definition, alt: node.alt });
+          } else if (page && node.type === "footnoteReference") {
+            const el = document.createElement("a");
+            const name = footnoteName(node);
+            el.className = "md-fragment md-footnote-ref";
+            el.setAttribute("href", `#fn-${name}`);
+            el.dataset.label = node.label ?? name;
+            takeId(el, `fnref-${name}`);
+            parent.appendChild(el);
+          } else {
+            renderInline(parent, node.children);
+          }
+        }
       }
     }
   };
@@ -316,6 +503,7 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
         }
         case "heading": {
           const el = document.createElement(`h${Math.min(Math.max(node.depth ?? 1, 1), 6)}`);
+          if (page) takeId(el, slugs.next(headingText(node)));
           parent.appendChild(el);
           withBlock(el, () => renderInline(el, node.children));
           break;
@@ -383,12 +571,44 @@ export function renderDocument(rawMarkdown: string, dom: Document, options?: Ren
           break;
         }
         case "html": {
-          const pre = document.createElement("pre");
-          pre.className = "raw-html";
+          const html = page ? readRawHtml(node.value ?? "") : null;
+          if (html) renderAnchors(parent, html);
+          const pre = document.createElement(html?.hidden ? "div" : "pre");
+          pre.className = html?.hidden ? "md-hidden" : "raw-html";
           parent.appendChild(pre);
           const desc = leafDescs[cursor];
           cursor += 1;
           if (desc) withBlock(pre, () => takeLeaf(desc, pre));
+          if (html?.hidden) appendBreaks(document, parent, html.breaks);
+          break;
+        }
+        // Only in a project document (`page`), as the next two.
+        case "yaml": {
+          const pre = document.createElement("pre");
+          pre.className = "md-front-matter";
+          const code = document.createElement("code");
+          code.className = "language-yaml";
+          pre.appendChild(code);
+          parent.appendChild(pre);
+          const desc = leafDescs[cursor];
+          cursor += 1;
+          if (desc) withBlock(pre, () => takeLeaf(desc, code));
+          break;
+        }
+        case "definition":
+        case "footnoteDefinition": {
+          if (!page) {
+            warnings.push(`unrendered block type: ${node.type}`);
+            break;
+          }
+          if (node.type === "definition") break; // its links have it
+          const el = document.createElement("div");
+          const name = footnoteName(node);
+          el.className = "md-footnote";
+          el.dataset.label = node.label ?? name;
+          takeId(el, `fn-${name}`);
+          parent.appendChild(el);
+          renderBlocks(el, node.children);
           break;
         }
         default:

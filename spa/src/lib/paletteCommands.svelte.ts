@@ -79,6 +79,12 @@ export function buildPaletteCommands(
       run: () => router.go(views.href("streams", projectCode)),
     },
     {
+      id: "cmd-docs",
+      label: "Go to docs",
+      scope: "global",
+      run: () => router.go(`/${projectCode}/docs`),
+    },
+    {
       id: "cmd-themes",
       label: "Go to themes",
       scope: "global",

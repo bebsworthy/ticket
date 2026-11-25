@@ -26,24 +26,31 @@
   // shown only for the query the other rows answer. Without the engine they
   // are word matches, and SimilarityNotice says why.
   //
+  // The project's documents (TCK-k59a) are matched here, by path and title,
+  // over the Docs pages' own list, fetched again by the first letter typed.
+  //
   // The list is `sections`, in order; each is rows of one flat, keyed list
   // that the arrow keys walk. A new kind of result is a section of its own.
   import { untrack } from "svelte";
   import { lookup, type LookupRow } from "../api/lookup.ts";
+  import type { DocEntry, DocList } from "../api/projectDocs.ts";
   import { projectsList, search, themesList } from "../api/registry.ts";
   import { similarSearch, type MeaningData, type MeaningRow } from "../api/similarity.ts";
   import type { ProjectRow, SearchRow, ThemeRow } from "../api/types.ts";
   import { SERVER_Q_MIN } from "../lib/boardFilters.ts";
+  import { docHref, nameOf } from "../lib/docLinks.ts";
   import { help } from "../lib/help.svelte.ts";
   import { buildPaletteCommands, type PaletteCommand } from "../lib/paletteCommands.svelte.ts";
   import { router } from "../lib/router.svelte.ts";
   import { closePalette, palette } from "../lib/palette.svelte.ts";
   import { mayNameIds } from "../lib/paletteLookup.ts";
   import { MEANING_MAX, wantsMeaning } from "../lib/paletteMeaning.ts";
+  import { matchDocs } from "../lib/projectDocs.ts";
+  import { refreshDocList, useDocList } from "../lib/projectDocs.svelte.ts";
   import SimilarityNotice from "./SimilarityNotice.svelte";
   import SnippetText from "./SnippetText.svelte";
   import StatusBadge from "./StatusBadge.svelte";
-  import { projectKey, useQuery } from "../state/queries.svelte.ts";
+  import { projectKey, useQuery, type QueryEntry } from "../state/queries.svelte.ts";
 
   /** The route's project; null on the cross-project inbox (TCK-st5d), where
    * there are commands and ids (TCK-9hkw) but no tickets to search. */
@@ -95,6 +102,7 @@
       chosen = false;
       bodyFallback = false;
       dropMeaning();
+      docsAsked = false;
     }
   });
 
@@ -210,6 +218,26 @@
   // The notice stays while one phrase turns into the next.
   let meaningReason = $derived(wantsMeaning(query) ? (meaning?.data.reason ?? null) : null);
 
+  // --- the documents --------------------------------------------------------------
+
+  const DOC_ROWS = 6;
+  let docList = $state.raw<QueryEntry<DocList> | null>(null);
+  /** Fetched since the palette opened. */
+  let docsAsked = false;
+
+  function askDocs(text: string): void {
+    if (projectCode === null || docsAsked || text.trim() === "") return;
+    docsAsked = true;
+    docList = useDocList(projectCode);
+    if (docList.data !== undefined && !docList.loading) refreshDocList(projectCode);
+  }
+
+  let docs = $derived.by((): DocEntry[] => {
+    const files: unknown = docList?.data?.files;
+    if (!Array.isArray(files)) return [];
+    return matchDocs((files as DocEntry[]).filter((file) => !file.excluded), query).slice(0, DOC_ROWS);
+  });
+
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   function onInput(value: string): void {
     query = value;
@@ -221,11 +249,13 @@
       inflight = runSearch(value);
     }, 160);
     scheduleMeaning(value.trim());
+    askDocs(value);
   }
 
   type Row = { key: string } & (
     | { kind: "id"; hit: LookupRow }
     | { kind: "command"; command: PaletteCommand }
+    | { kind: "doc"; doc: DocEntry }
     | { kind: "text"; row: SearchRow }
     | { kind: "meaning"; row: MeaningRow }
   );
@@ -253,7 +283,13 @@
         id: "commands",
         rows: filteredCommands.map((command): Row => ({ kind: "command", key: `command:${command.id}`, command })),
       },
-      { id: "text", rows: text.map((row): Row => ({ kind: "text", key: `text:${row.id}`, row })) },
+      {
+        id: "docs",
+        label: "Documents",
+        rows: docs.map((doc): Row => ({ kind: "doc", key: `doc:${doc.path}`, doc })),
+      },
+      // Named only below another name: they are what a palette lists.
+      { id: "text", label: docs.length > 0 ? "Tickets" : undefined, rows: text.map((row): Row => ({ kind: "text", key: `text:${row.id}`, row })) },
       { id: "words", label: "By id", rows: words.map(idRow) },
       {
         id: "meaning",
@@ -311,6 +347,8 @@
       router.go(`/${row.hit.project}/${page}/${encodeURIComponent(row.hit.id)}`);
     } else if (row?.kind === "command") {
       row.command.run();
+    } else if (row?.kind === "doc") {
+      router.go(docHref(projectCode ?? "", row.doc.path));
     } else if (row) {
       const { id } = row.row;
       const tab = row.kind === "text" && inReport(row.row) ? "?tab=report" : "";
@@ -386,8 +424,8 @@
               <li role="option" id={optionId(row.key)} class:active={on} aria-selected={on}>
                 <button
                   type="button"
-                  data-testid={row.kind === "command" ? "palette-command" : "palette-result"}
-                  data-id={row.kind === "id" ? row.hit.id : row.kind === "command" ? undefined : row.row.id}
+                  data-testid={row.kind === "command" ? "palette-command" : row.kind === "doc" ? "palette-doc" : "palette-result"}
+                  data-id={row.kind === "id" ? row.hit.id : "row" in row ? row.row.id : undefined}
                   data-match={row.kind === "id" ? "id" : undefined}
                   onpointerenter={() => (activeKey = row.key)}
                   onclick={() => execute(row)}
@@ -404,6 +442,9 @@
                   {:else if row.kind === "command"}
                     <span class="label">{row.command.label}</span>
                     {#if row.command.hint}<span class="hint">{row.command.hint}</span>{/if}
+                  {:else if row.kind === "doc"}
+                    <span class="label doc">{row.doc.title ?? nameOf(row.doc.path)}</span>
+                    <span class="hint doc-path">{row.doc.path}</span>
                   {:else if row.kind === "meaning"}
                     <span class="mono">{row.row.id}</span>
                     <span class="snippet">{row.row.title}</span>
@@ -547,6 +588,20 @@
   }
   .hint {
     white-space: nowrap;
+  }
+  .doc,
+  .doc-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .doc {
+    flex: 1 1 auto;
+  }
+  .doc-path {
+    flex: 0 1 auto;
+    font-family: var(--tk-font-mono);
+    margin-left: auto;
   }
   .project {
     font-family: var(--tk-font-mono);

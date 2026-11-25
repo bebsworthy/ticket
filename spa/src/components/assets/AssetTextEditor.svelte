@@ -12,7 +12,7 @@
   //   (what the decoder leaves for bytes that are not UTF-8: saving would
   //   write it over them). A BOM and CRLF line ends are kept.
   import { Dialog } from "bits-ui";
-  import { assetReplace, assetVersions, staleAssetSha, type AssetVersion } from "../../api/assets.ts";
+  import { assetBytesUrl, assetReplace, assetVersions, staleAssetSha, type AssetVersion } from "../../api/assets.ts";
   import type { AssetRow } from "../../api/types.ts";
   import { actorText } from "../../lib/actor.ts";
   import { humanSize, kindColor, kindShort, KIND_META } from "../../lib/assetKind.ts";
@@ -312,7 +312,15 @@
             {#if previews}
               <div class="preview" data-testid="asset-editor-preview">
                 <p class="lbl">Preview</p>
-                <AssetViewer {ticketId} {asset} {assetUrls} {scheme} view="rendered" text={previewText} />
+                <AssetViewer
+                  file={asset}
+                  url={assetUrls.get(asset.filename) ?? assetBytesUrl(ticketId, asset.id)}
+                  contentKey={`${ticketId}/${asset.id}@${asset.sha256}`}
+                  {assetUrls}
+                  {scheme}
+                  view="rendered"
+                  text={previewText}
+                />
               </div>
             {/if}
           {/if}

@@ -62,7 +62,7 @@ use crate::sync;
 use crate::task::{self, ContentOp, LinkAction, ListQuery};
 use crate::{brief, comments, questions, theme};
 
-use super::{readiness, AppState};
+use super::{docs, readiness, AppState};
 
 /// Where [`api_router`] is mounted (routing-error messages read the
 /// `OriginalUri`, since `nest` rewrites the request `Uri`).
@@ -206,6 +206,9 @@ fn project_router() -> axum::Router<AppState> {
         .route("/tasks/{id}/brief", axum::routing::get(task_brief))
         .route("/tasks/{id}/similar", axum::routing::get(task_similar))
         .route("/refs", axum::routing::get(ticket_refs))
+        .route("/docs", axum::routing::get(docs::list))
+        .route("/docs/file", axum::routing::get(docs::file))
+        .route("/docs/raw", axum::routing::get(docs::raw))
         .route("/themes", axum::routing::get(themes_list).post(theme_add))
         .route(
             "/themes/{slug}",
@@ -254,7 +257,7 @@ fn http_status(kind: ErrorKind) -> StatusCode {
 /// payload the CLI's `--json` mode prints ([`envelope::json_payload`] is
 /// the single source) — 200 normally, **409** when the CLI would exit 2
 /// (drift warnings, a sync audit with remaining conflicts).
-fn output_response(out: &Output) -> Response {
+pub(super) fn output_response(out: &Output) -> Response {
     let payload = envelope::json_payload(out);
     let status = if out.needs_attention_code() {
         StatusCode::CONFLICT
@@ -457,11 +460,11 @@ fn require_empty_body(bytes: &[u8]) -> Result<(), TicketError> {
 // --- query strings -----------------------------------------------------------------
 
 /// A parsed query string (repeatable keys preserved).
-struct Query(Vec<(String, String)>);
+pub(super) struct Query(Vec<(String, String)>);
 
 /// Parse `?a=1&b=2` with percent-decoding (`+` is a space). Malformed
 /// escapes are Invalid — the house envelope, never a raw axum rejection.
-fn parse_query(uri: &Uri) -> Result<Query, TicketError> {
+pub(super) fn parse_query(uri: &Uri) -> Result<Query, TicketError> {
     let mut pairs = Vec::new();
     for piece in (uri.query().unwrap_or_default()).split('&') {
         if piece.is_empty() {
@@ -475,7 +478,7 @@ fn parse_query(uri: &Uri) -> Result<Query, TicketError> {
 
 impl Query {
     /// Unknown parameters are rejected (strict, clap parity — logged).
-    fn known(&self, allowed: &[&str]) -> Result<(), TicketError> {
+    pub(super) fn known(&self, allowed: &[&str]) -> Result<(), TicketError> {
         let unknown: Vec<&str> = self
             .0
             .iter()
@@ -499,7 +502,7 @@ impl Query {
 
     /// One optional value; a repeated key is refused (the repeatable
     /// surfaces — status/theme — use [`Query::many`]).
-    fn one(&self, name: &str) -> Result<Option<String>, TicketError> {
+    pub(super) fn one(&self, name: &str) -> Result<Option<String>, TicketError> {
         let mut hits = self
             .0
             .iter()
@@ -2433,14 +2436,6 @@ async fn serve_asset(
         Ok(flags) => flags,
         Err(err) => return error_response(err),
     };
-    #[derive(Debug)]
-    struct AssetBytes {
-        bytes: Vec<u8>,
-        kind: AssetKind,
-        mime: String,
-        filename: String,
-        sha256: String,
-    }
     let loaded = run_core(project, move |resolved| {
         asset_core::list_with(resolved, &id)?; // ticket liveness + 404 shape
         let id = resolved.store.resolve_ticket_id(&id)?; // TCK-0128 alias
@@ -2478,7 +2473,7 @@ async fn serve_asset(
                 ),
             ));
         }
-        Ok(AssetBytes {
+        Ok(FileBytes {
             bytes,
             kind: asset.kind,
             mime: asset.mime,
@@ -2487,12 +2482,34 @@ async fn serve_asset(
         })
     })
     .await;
-    let asset = match loaded {
-        Ok(asset) => asset,
-        Err(err) => return error_response(err),
-    };
+    match loaded {
+        Ok(asset) => bytes_response(headers, asset, download, remote),
+        Err(err) => error_response(err),
+    }
+}
+
+/// What a byte route serves: an asset's, or a project file's
+/// ([`super::docs`]).
+#[derive(Debug)]
+pub(super) struct FileBytes {
+    pub(super) bytes: Vec<u8>,
+    pub(super) kind: AssetKind,
+    pub(super) mime: String,
+    pub(super) filename: String,
+    /// Of `bytes`: the ETag.
+    pub(super) sha256: String,
+}
+
+/// The one answer of the byte routes: [`asset_response_headers`] and the
+/// ETag, or a 304.
+pub(super) fn bytes_response(
+    headers: &HeaderMap,
+    file: FileBytes,
+    download: bool,
+    remote: bool,
+) -> Response {
     // ETag revalidation BEFORE the body: a match is a header-only 304.
-    let etag = format!("\"{}\"", asset.sha256);
+    let etag = format!("\"{}\"", file.sha256);
     if headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
@@ -2508,11 +2525,11 @@ async fn serve_asset(
             .into_response();
     }
     let mut response_headers =
-        asset_response_headers(asset.kind, &asset.mime, &asset.filename, download, remote);
+        asset_response_headers(file.kind, &file.mime, &file.filename, download, remote);
     if let Ok(value) = HeaderValue::from_str(&etag) {
         response_headers.insert(header::ETAG, value);
     }
-    (StatusCode::OK, response_headers, asset.bytes).into_response()
+    (StatusCode::OK, response_headers, file.bytes).into_response()
 }
 
 /// `PUT /api/projects/{code}/tasks/{id}/assets/{aid}` — the CLI `asset replace` core: the

@@ -7,7 +7,8 @@
   // on the parsed route; `{#key pageKey}` remounts on every navigation (route objects are
   // fresh per change), so per-route query keys are always created with the
   // current params — except between a project's ticket views, whose host
-  // keeps the filter row (TCK-jg75).
+  // keeps the filter row (TCK-jg75), and between its documents, where the
+  // tree stays (TCK-k59a).
   import { isPlainClick, router } from "./lib/router.svelte.ts";
   import { GlobalFeed, ProjectFeed } from "./events/feed.svelte.ts";
   import CommandPalette from "./components/CommandPalette.svelte";
@@ -26,6 +27,7 @@
   import AllQuestions from "./routes/AllQuestions.svelte";
   import QuestionPage from "./routes/QuestionPage.svelte";
   import TicketViews from "./routes/TicketViews.svelte";
+  import ProjectDocs from "./routes/ProjectDocs.svelte";
 
   const route = $derived(router.route);
   // The shell's project: every project route, plus a 404 under a
@@ -40,13 +42,19 @@
   /** The picker (`/`) is the only page without the sidebar. */
   const shell = $derived(route.name !== "root");
   layout.load();
-  /** Same key = same page component: one for all ticket views. */
-  const pageKey = $derived(isTicketView(route.name) ? `views:${code}` : route);
+  /** Same key = same page component: one for all ticket views, one for all
+   * documents. */
+  const pageKey = $derived(
+    isTicketView(route.name) ? `views:${code}` : route.name === "docs" ? `docs:${code}` : route,
+  );
 
   /** Views exactly as tall as the window: they scroll inside. */
   const fills = $derived(route.name === "board" || route.name === "list" || route.name === "timeline");
   /** Views at least as tall as the window: the page scrolls. */
   const stretches = $derived(route.name === "streams" || route.name === "questions" || route.name === "inbox");
+
+  /** Views that use the whole width and have their own paddings. */
+  const bleeds = $derived(route.name === "docs");
 
   const feed = new ProjectFeed();
   const globalFeed = new GlobalFeed();
@@ -131,7 +139,7 @@
     </p>
   {/if}
 
-  <main class="main" class:flexed={fills || stretches}>
+  <main class="main" class:flexed={fills || stretches || bleeds} class:bleeds>
     {#key pageKey}
       {#if route.name === "root"}
         <Root />
@@ -143,6 +151,8 @@
         <Detail code={route.code} id={route.id} {feed} />
       {:else if route.name === "themes"}
         <Themes code={route.code} />
+      {:else if route.name === "docs"}
+        <ProjectDocs code={route.code} path={route.path} />
       {:else if route.name === "questions"}
         <Questions code={route.code} {feed} />
       {:else if route.name === "question"}
@@ -248,6 +258,10 @@
   .main.flexed {
     display: flex;
     flex-direction: column;
+  }
+  .main.bleeds {
+    max-width: none;
+    padding: 0;
   }
   .fill > .main {
     min-height: 0;

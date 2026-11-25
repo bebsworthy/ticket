@@ -40,6 +40,19 @@ pub struct ProjectConfig {
     /// absent = no lease. Written by hand, checked when a claim needs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_ttl: Option<String>,
+    /// The `[docs]` table (TCK-k59a): the project documents in the web UI.
+    /// Written by hand. A table, so it stays the last field (TOML).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<DocsConfig>,
+}
+
+/// `[docs]` of `config.toml` (SPEC §5.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocsConfig {
+    /// Git glob pathspecs of documents the tree leaves out
+    /// ([`crate::docs`]). Not access control.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl ProjectConfig {
@@ -59,6 +72,7 @@ impl ProjectConfig {
             version: STORAGE_SCHEMA_VERSION,
             created_at: now_utc(),
             claim_ttl: None,
+            docs: None,
         }
     }
 

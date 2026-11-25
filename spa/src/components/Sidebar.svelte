@@ -26,6 +26,7 @@
     timeline: "Timeline",
     streams: "Streams",
     questions: "Questions",
+    docs: "Docs",
     themes: "Themes",
   };
 
@@ -170,6 +171,10 @@
         {#each ["board", "list", "timeline", "streams"] as const as view (view)}
           {@render link(view, code, views.href(view, code))}
         {/each}
+      </div>
+      <h2 class:sr={folded} id="nav-project">Project</h2>
+      <div class="group project" role="group" aria-labelledby="nav-project">
+        {@render link("docs", code, `/${code}/docs`)}
       </div>
       <span class="spacer"></span>
       {@render link("themes", code, `/${code}/themes`)}
@@ -391,20 +396,26 @@
   .folded .badge :global(.badge) {
     font-size: 10px;
   }
-  /* A rule either side of Questions, between search and the views. */
+  /* Rules set Questions and the project's pages apart: between search and
+     the views, and after them. */
   .folded nav > .item:first-child {
     margin-bottom: 11px;
     margin-top: 11px;
   }
+  .folded .project > .item:first-child {
+    margin-top: 11px;
+  }
   .folded nav > .item:first-child::before,
-  .folded nav > .item:first-child::after {
+  .folded nav > .item:first-child::after,
+  .folded .project > .item:first-child::before {
     border-top: 1px solid var(--tk-border);
     content: "";
     left: 7px;
     position: absolute;
     right: 7px;
   }
-  .folded nav > .item:first-child::before {
+  .folded nav > .item:first-child::before,
+  .folded .project > .item:first-child::before {
     top: -6px;
   }
   .folded nav > .item:first-child::after {

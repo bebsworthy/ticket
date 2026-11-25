@@ -17,19 +17,24 @@
     timeline: "M2 4h5M5 8h6M9 12h5",
     streams: rect(1.5, 2, 5, 3.6, 1) + rect(9.5, 2, 5, 3.6, 1) + rect(5.5, 10.4, 5, 3.6, 1) + "M4 5.6v2.2h8V5.6M8 7.8v2.6",
     themes: "M2 7.2V2.5h4.7l7 7-4.6 4.6z" + circle(4.9, 5.3, 0.7),
+    docs: "M3.5 2h6l3 3v9h-9zM9.5 2v3h3M5.6 8h4.8M5.6 10.6h4.8",
     help: "M6 6c.2-2 4.2-1.9 4 .4 0 1.4-2 1.4-2 2.9M8 12v.1",
     color: circle(8, 8, 2.6) + "M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6",
     check: "M3.2 8.6l3.1 3 6.4-7.2",
     down: "M4.5 6.5L8 10l3.5-3.5",
+    right: "M6.5 4.5L10 8l-3.5 3.5",
+    left: "M9.5 4.5L6 8l3.5 3.5",
+    download: "M8 2.5v7.5M4.8 7L8 10.2 11.2 7M3 13.2h10",
+    close: "M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>
 
 <script lang="ts">
-  let { name }: { name: IconName } = $props();
+  let { name, size = 16 }: { name: IconName; size?: number } = $props();
 </script>
 
-<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+<svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true" focusable="false">
   {#if name === "timeline"}<path d="M2 14.5V1.5" opacity=".35" />{/if}
   <path d={ICONS[name]} />
 </svg>
