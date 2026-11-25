@@ -3,9 +3,9 @@ id: TCK-f8z6
 
 title: 'R&D: ticket ids are hard to remember'
 
-status: backlog
-closed:
-status_changed: 2026-11-14T18:07:13Z
+status: done
+closed: 2026-11-25T00:19:20Z
+status_changed: 2026-11-25T00:19:20Z
 
 theme: core
 
@@ -15,11 +15,11 @@ created: 2026-11-14T18:07:13Z
 
 blocks: []
 
-related: [TCK-9hkw]
+related: [TCK-22s1, TCK-9hkw, TCK-rzaz, TCK-xm9z]
 
 parent:
 
-rank: 6094848
+rank:
 ---
 
 # Description
