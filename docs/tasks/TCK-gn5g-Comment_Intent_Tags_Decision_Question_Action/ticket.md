@@ -15,7 +15,7 @@ created: 2026-11-14T21:45:52Z
 
 blocks: []
 
-related: [TCK-dnp8]
+related: [TCK-1re7, TCK-dnp8]
 
 parent:
 
@@ -42,3 +42,7 @@ ppm-lite IDEA-039 Comment Decision Chips and Filters (`~/wip/ppm-lite/ideas/IDEA
 
 - **Agent:** "decisions on this ticket" is a quick read before resuming work; less re-arguing settled points.
 - **Human:** can scan what was decided without reading whole threads.
+
+
+## Overlap (2026-11-24)
+TCK-1re7 gives each ticket a report with a Decisions section, so the `decision` tag is mostly redundant. `action` is not covered.

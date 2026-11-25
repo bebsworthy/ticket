@@ -15,7 +15,7 @@ created: 2026-11-14T21:45:52Z
 
 blocks: []
 
-related: [TCK-e19a]
+related: [TCK-1re7, TCK-e19a]
 
 parent:
 
@@ -42,3 +42,7 @@ ppm-lite IDEA-086 Sequential Issue Review Mode (`~/wip/ppm-lite/ideas/IDEA-086-s
 
 - **Human:** a finishable review pass over agent output.
 - **Agent:** reviewed/unreviewed tells it which closes have been accepted.
+
+
+## From TCK-1re7 (2026-11-24, q-0c4cwnn)
+The implementation report ships without a "reviewed" mark; this ticket brings it. Settle here whether the mark is tied to the report's hash (stale when the report changes) and travels through git, so AI reviewers can use it, instead of the per-checkout stamp above.

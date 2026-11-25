@@ -4,9 +4,9 @@ was: TCK-0063
 
 title: Agent priming that survives compaction
 
-status: backlog
+status: idea
 closed:
-status_changed: 2026-08-28T09:14:54Z
+status_changed: 2026-11-24T08:30:34Z
 
 theme: agent-integration
 
@@ -16,11 +16,11 @@ created: 2026-08-28T09:14:53Z
 
 blocks: []
 
-related: [TCK-gabf]
+related: [TCK-gabf, TCK-tdvj]
 
 parent:
 
-rank: 6029312
+rank: 6848512
 ---
 
 # Description

@@ -4,9 +4,9 @@ was: TCK-0079
 
 title: 'Serve access for real devices — opt-in non-loopback bind or documented tunnel recipe'
 
-status: backlog
+status: doing
 closed:
-status_changed: 2026-11-24T04:24:16Z
+status_changed: 2026-11-24T19:43:38Z
 
 theme: core
 
@@ -16,11 +16,11 @@ created: 2026-08-29T12:44:53Z
 
 blocks: []
 
-related: [TCK-s46e, TCK-s5yr]
+related: [TCK-pk5y, TCK-s46e, TCK-s5yr]
 
 parent:
 
-rank: 5931008
+rank: 65536
 ---
 
 # Description

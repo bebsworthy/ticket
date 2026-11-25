@@ -16,7 +16,7 @@ created: 2026-08-28T09:14:53Z
 
 blocks: []
 
-related: [TCK-jvxf, TCK-s19b, TCK-y6yk]
+related: [TCK-1re7, TCK-jvxf, TCK-s19b, TCK-y6yk]
 
 parent:
 
@@ -32,7 +32,7 @@ Spec gains an optional `## Acceptance` checklist rendered with checkboxes on det
 **Contract note**: markdown format change ⇒ MD_FMT_VERSION + goldens move in the same diff; decide review-status vs question-linked gate via docs/QUESTIONS.md first.
 
 ## Merged from TCK-jvxf (backlog review 2026-11-24)
-- Each criterion gets a short stable id (`AC-1`) that tests and the close evidence (TCK-s19b) can reference; a check can warn about an id nothing references.
+- Each criterion gets a short stable id (`AC-1`) that tests and the report (TCK-1re7) can reference; a check can warn about an id nothing references.
 - An optional "Not allowed" group: what must NOT be possible. The skill asks agents to write it.
 
 Source: ppm-lite phase workflow, `~/wip/ppm-lite/skills/phase-execution-workflow/skills/run/SKILL.md`; its gate is `scripts/lib/pw.py verify-traceability`.
