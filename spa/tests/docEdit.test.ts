@@ -384,14 +384,28 @@ describe("leaving a document being edited", () => {
   });
 
   it("a draft from before a change is stale when it comes back", async () => {
-    persistDraft("docs.TCK", PATH, "mine\n", "h:old");
+    persistDraft("docs.TCK", PATH, "mine\n", "# As it was\n");
     await open();
     await until(() => expect(area()?.value).toBe("mine\n"));
     expect(at("external-change")).not.toBeNull();
   });
 
+  it("a draft from before a change of bytes that the text does not show is not", async () => {
+    await editing();
+    type("mine\n");
+    cleanup!();
+    resetQueries();
+    extra = { hash: "h:with CRLF" };
+    await open();
+    await until(() => expect(area()?.value).toBe("mine\n"));
+    expect(at("external-change")).toBeNull();
+    button("editor-save").click();
+    await until(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0].hash).toBe("h:with CRLF");
+  });
+
   it("a draft of a file that cannot be edited now asks nothing", async () => {
-    persistDraft("docs.TCK", PATH, "mine\n", `h:${DOC}`);
+    persistDraft("docs.TCK", PATH, "mine\n", DOC);
     extra = { edit_refused: "it is read-only" };
     await open();
     expect(at("docs-edit-refused")).not.toBeNull();

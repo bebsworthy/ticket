@@ -3,9 +3,9 @@ id: TCK-cjwn
 
 title: 'Ticket editor: a restored draft can silently overwrite a newer text'
 
-status: backlog
-closed:
-status_changed: 2026-11-25T03:58:34Z
+status: done
+closed: 2026-11-25T09:37:12Z
+status_changed: 2026-11-25T09:37:12Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 5068116
+rank:
 ---
 
 # Description

@@ -36,6 +36,7 @@
   const draft = `docs.new.${project}`;
   const pane = new EditorPane<string>(draft, "text");
   pane.onServerContent("");
+  pane.stale = false; // there is no text to save over
   const restored = pane.dirty;
   let at = $state((restored ? loadDraft(draft, "folder") : null) ?? home);
   let name = $state((restored ? loadDraft(draft, "name") : null) ?? "");
@@ -101,7 +102,7 @@
         return;
       }
       // What was typed in the meantime is an edit of the document.
-      if (pane.draft !== sent) persistDraft(`docs.${project}`, created.path, pane.draft, created.hash);
+      if (pane.draft !== sent) persistDraft(`docs.${project}`, created.path, pane.draft, created.content);
       forget();
       router.replace(docHref(project, created.path));
     } catch (cause) {

@@ -14,7 +14,9 @@
 // every save sends the revision the pane loaded (`loadedRevision`), and a
 // ticket changed elsewhere refuses it — the draft is kept, the pane goes
 // `stale`, and a save made while stale is the explicit overwrite (it sends
-// the latest known server revision). SSE events for the
+// the latest known server revision). A stored draft keeps the text it was
+// made from, so one that outlived a change of that text is stale when it is
+// restored (TCK-cjwn). SSE events for the
 // open ticket while a pane is CLEAN silently refetch (the pane adopts the
 // fresh bytes); while DIRTY the draft is NEVER auto-merged — the pane
 // flags `stale` and the route offers "reload sources". The metadata
@@ -31,7 +33,7 @@ export function draftKey(id: string, tab: string): string {
   return `ticket.spa.draft.${id}.${tab}`;
 }
 
-/** Where the revision a draft was made from is, if its pane remembers it. */
+/** Where the text a draft was made from is (TCK-cjwn). */
 const draftBaseKey = (id: string, tab: string): string => `${draftKey(id, tab)}#base`;
 
 function stored(key: string): string | null {
@@ -46,11 +48,15 @@ export function loadDraft(id: string, tab: string): string | null {
   return stored(draftKey(id, tab));
 }
 
-/** `base`: the revision the draft was made from. */
+/** `base`: the text the draft was made from, null when it is not known. */
 export function persistDraft(id: string, tab: string, text: string, base: string | null = null): void {
+  const baseKey = draftBaseKey(id, tab);
   try {
+    // Never a draft beside the base of another: if the storage is full, it has none.
+    const moved = stored(baseKey) !== base;
+    if (moved) localStorage.removeItem(baseKey);
     localStorage.setItem(draftKey(id, tab), text);
-    if (base !== null) localStorage.setItem(draftBaseKey(id, tab), base);
+    if (moved && base !== null) localStorage.setItem(baseKey, base);
   } catch {
     // never lose keystrokes over storage
   }
@@ -124,19 +130,21 @@ export class EditorPane<Tab extends string = ContentTarget> {
   loaded = $state(false);
   /** The revision `base` is of. */
   private baseRevision: string | null = null;
+  /** The text the draft was made from; null: not known. Not its revision,
+   * which also moves with what is not this text (a ticket's status, its
+   * other documents). */
+  private madeFrom: string | null = null;
 
-  /** `keepsBase` (a project document, TCK-pk5y): a stored draft knows which
-   * revision it was made from, so one that outlived a change is stale when
-   * it is restored. */
   constructor(
     readonly id: string,
     readonly tab: Tab,
-    private readonly keepsBase = false,
   ) {
     // Crash guard first: a stored draft survives into the session (the
     // server content becomes its baseline when it lands).
     const draft = loadDraft(id, tab);
-    if (draft !== null) this.draft = draft;
+    if (!draft) return;
+    this.draft = draft;
+    this.madeFrom = stored(draftBaseKey(id, tab));
   }
 
   /** The canonical form of the draft — what the preview renders. */
@@ -161,7 +169,7 @@ export class EditorPane<Tab extends string = ContentTarget> {
   }
 
   private guard(): void {
-    if (this.dirty) persistDraft(this.id, this.tab, this.draft, this.keepsBase ? this.loadedRevision : null);
+    if (this.dirty) persistDraft(this.id, this.tab, this.draft, this.madeFrom);
     else clearDraft(this.id, this.tab);
   }
 
@@ -169,7 +177,8 @@ export class EditorPane<Tab extends string = ContentTarget> {
    * Server content landed (query fetch/refetch). Clean pane → adopt
    * (silent refetch). Dirty pane → NEVER merge: the baseline moves (dirty
    * is now "differs from the latest server bytes") and the stale banner
-   * is sticky until the user saves, reverts, or reloads sources.
+   * is sticky until the user saves, reverts, or reloads sources. A draft
+   * that was there first is stale unless it was made from this content.
    */
   onServerContent(content: string, revision: string | null = null): void {
     if (revision !== null) this.serverRevision = revision;
@@ -179,10 +188,8 @@ export class EditorPane<Tab extends string = ContentTarget> {
       if (this.draft === "") this.draft = content;
       this.loadedRevision = revision;
       this.loaded = true;
-      if (this.keepsBase && this.dirty) {
-        this.loadedRevision = stored(draftBaseKey(this.id, this.tab));
-        this.stale = this.loadedRevision !== revision;
-      }
+      if (this.dirty) this.stale = this.madeFrom !== content;
+      else this.madeFrom = content;
       return;
     }
     const wasDirty = this.dirty;
@@ -191,6 +198,7 @@ export class EditorPane<Tab extends string = ContentTarget> {
     if (wasDirty && this.dirty) return; // the draft is untouched; the banner stays
     if (wasDirty) clearDraft(this.id, this.tab); // the server came to hold it
     else this.draft = content; // clean: silent refetch adopt
+    this.madeFrom = content;
     this.loadedRevision = revision ?? this.loadedRevision;
     this.stale = false; // converged with the server — nothing to warn about
   }
@@ -228,6 +236,7 @@ export class EditorPane<Tab extends string = ContentTarget> {
    * draft's canonical bytes. What was typed since it was sent stays unsaved. */
   markSaved(revision: string | null = null, content: string = this.canonical): void {
     this.base = content;
+    this.madeFrom = content;
     this.stale = false;
     if (revision !== null) {
       this.loadedRevision = revision;
@@ -240,6 +249,7 @@ export class EditorPane<Tab extends string = ContentTarget> {
   /** Revert / reload sources: discard the draft onto the last server bytes. */
   revert(): void {
     this.draft = this.base;
+    this.madeFrom = this.base;
     this.stale = false;
     // Not a newer revision whose content is still on its way.
     this.loadedRevision = this.baseRevision ?? this.serverRevision ?? this.loadedRevision;

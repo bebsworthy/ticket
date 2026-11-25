@@ -5,6 +5,14 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-cjwn — A kept draft never overwrites a newer text unasked.** An unsaved
+  description, spec or report that came back after the ticket's text had changed
+  looked current, and Save replaced the newer text without a word. It is now
+  marked as changed elsewhere, as a document's is; a draft kept before this
+  change is marked too, since what it was made from is not known. A change of
+  the status or of another document does not mark it. Also: Save waits for the
+  ticket's text, what is typed while a save is under way is not lost, and Reload
+  sources keeps the draft when the text cannot be read.
 - **TCK-js4j — Comments on wrapped lines quote what was selected.** In a
   description, spec or report, a selection in a wrapped list or quote line, in
   padded inline code, or in code inside a list or a quote was stored as other

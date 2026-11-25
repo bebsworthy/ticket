@@ -122,7 +122,7 @@
 
   // --- editing -----------------------------------------------------------------------
 
-  const pane = untrack(() => (embedded ? null : new EditorPane<string>(`docs.${project}`, at, true)));
+  const pane = untrack(() => (embedded ? null : new EditorPane<string>(`docs.${project}`, at)));
   let editing = $state(false);
   let saving = $state(false);
   const dirty = $derived(editing && pane !== null && pane.dirty);

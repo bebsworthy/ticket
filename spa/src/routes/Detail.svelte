@@ -55,7 +55,7 @@
     questionsList,
   } from "../api/questions.ts";
   import { themesList, syncAudit } from "../api/registry.ts";
-  import { useQuery, invalidate, projectKey, type QueryEntry } from "../state/queries.svelte.ts";
+  import { useQuery, invalidate, projectKey, refetch, type QueryEntry } from "../state/queries.svelte.ts";
   import { ConflictError, isStaleWrite, staleCurrentRevision } from "../api/envelope.ts";
   import { enqueueWrite } from "../lib/writeQueue.ts";
   import type {
@@ -100,6 +100,7 @@
     type MetaOverrides,
     type MetaValue,
   } from "../lib/editor.svelte.ts";
+  import { canonicalizeDocument } from "../lib/markdown/anchor.ts";
   import {
     blockedLine,
     blockerAction,
@@ -315,12 +316,11 @@
 
   // Server content -> panes: clean pane adopts (silent refetch), dirty
   // pane never merges (the sticky stale banner is the offer to reload).
-  for (const pane of allPanes) {
-    $effect(() => {
-      const data = contents[pane.tab].data;
-      if (data?.content !== undefined) pane.onServerContent(data.content, data.revision ?? null);
-    });
+  function take(pane: EditorPane): void {
+    const data = contents[pane.tab].data;
+    if (data?.content !== undefined) pane.onServerContent(data.content, data.revision ?? null);
   }
+  for (const pane of allPanes) $effect(() => take(pane));
 
   /** TCK-0137: this view's own write moved the ticket `from` → `to`;
    * drafts based on `from` follow (our own write never stales them). */
@@ -610,14 +610,16 @@
   let saving = $state(false);
 
   async function save(pane: EditorPane): Promise<void> {
-    if (saving || !pane.dirty || isDeleted) return;
-    if (!placeholdersConfirmed(pane.draft, pane.base)) return;
+    // TCK-cjwn: not before the text is there that it would replace.
+    if (saving || !pane.dirty || !pane.loaded || isDeleted) return;
+    const sent = pane.draft;
+    if (!placeholdersConfirmed(sent, pane.base)) return;
     saving = true;
     try {
       let data: ContentSetData;
       try {
         data = await enqueueWrite(ticketId, () =>
-          contentSet(ticketId, pane.tab, pane.draft, pane.saveRevision),
+          contentSet(ticketId, pane.tab, sent, pane.saveRevision),
         );
       } catch (error) {
         if (isStaleWrite(error)) {
@@ -641,8 +643,10 @@
       }
       // The other panes' drafts were based on the pre-save revision too.
       rebasePanes(data.old_revision, data.new_revision);
-      pane.markSaved(data.new_revision);
-      editing = false; // D4: a clean save lands back on the read view
+      pane.markSaved(data.new_revision, canonicalizeDocument(sent));
+      // D4: a clean save lands back on the read view; what was typed
+      // meanwhile stays (TCK-cjwn).
+      editing = pane.dirty;
       knownRevs.add(data.new_revision); // suppress our own SSE echo
       toast(formatContentSummary(data));
       if (show.data) {
@@ -661,9 +665,16 @@
     }
   }
 
-  function reloadSources(pane: EditorPane): void {
-    invalidate(`/api/tasks/${ticketId}`);
-    pane.revert(); // base already holds the latest server bytes
+  async function reloadSources(pane: EditorPane): Promise<void> {
+    void invalidate(`/api/tasks/${ticketId}`);
+    await refetch(key(`/api/tasks/${ticketId}/${pane.tab}`));
+    if (gone) return;
+    if (contents[pane.tab].error !== undefined) {
+      toast("the text cannot be read — draft kept");
+      return;
+    }
+    take(pane);
+    pane.revert();
   }
 
   // --- keyboard: ⌘S / Esc / Tab-in-source ----------------------------------------------
@@ -1611,7 +1622,11 @@
                 <EditorActions
                   pane={activePane}
                   {saving}
-                  blocked={isDeleted ? "deleted — restore it to save (the draft is kept)" : undefined}
+                  blocked={isDeleted
+                    ? "deleted — restore it to save (the draft is kept)"
+                    : activePane.loaded
+                      ? undefined
+                      : "not before the saved text is loaded (the draft is kept)"}
                   onsave={() => void save(activePane)}
                   ondone={() => {
                     if (
@@ -1634,7 +1649,7 @@
             {#if activePane.stale}
               <StaleNotice
                 text="Ticket changed externally — your draft is untouched; reload to see"
-                onreload={() => reloadSources(activePane)}
+                onreload={() => void reloadSources(activePane)}
               />
             {/if}
 

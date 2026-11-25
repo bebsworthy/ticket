@@ -391,6 +391,7 @@ describe("a new document", () => {
     persistDraft("docs.new.TCK", "name", "a");
     await opened();
     expect(told()).toBe("There is a document with that name.");
+    expect(at("external-change")).toBeNull(); // there is no text to save over
     delete files["docs/a.md"];
     refreshDocList("TCK");
     await until(() => expect(api.calls.filter((call) => call.path === "/api/docs").length).toBeGreaterThan(1));

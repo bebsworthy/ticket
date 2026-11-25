@@ -15,6 +15,7 @@ import {
   isCurrentMetaPatch,
   layerMeta,
   loadDraft,
+  persistDraft,
   rollbackMetaPatch,
 } from "../src/lib/editor.svelte.ts";
 import type { ContentSetData, Ticket } from "../src/api/types.ts";
@@ -179,36 +180,116 @@ describe("the localStorage crash guard", () => {
     pane.onServerContent("server rebooted with other bytes\n");
     expect(pane.draft).toBe("crash survivor\n");
     expect(pane.dirty).toBe(true);
-    expect(pane.stale).toBe(false); // a local draft is not an external change
+    expect(pane.stale).toBe(true); // what it was made from is not known
   });
 
-  it("a pane that keeps its base: a draft from before a change is stale when restored", () => {
-    const pane = new EditorPane("docs.TCK", "a.md", true);
+  it("a draft from before its text changed is stale when restored", () => {
+    for (const [id, tab] of [["TCK-0001", "desc"], ["TCK-0001", "spec"], ["TCK-0001", "report"], ["docs.TCK", "a.md"]]) {
+      localStorage.clear();
+      const pane = new EditorPane<string>(id!, tab!);
+      pane.onServerContent("base\n", "r1");
+      pane.setDraft("mine\n");
+
+      const same = new EditorPane<string>(id!, tab!);
+      same.onServerContent("base\n", "r1");
+      expect([same.draft, same.stale, same.saveRevision]).toEqual(["mine\n", false, "r1"]);
+
+      const later = new EditorPane<string>(id!, tab!);
+      later.setDraft("mine, early\n"); // before the server's text is there
+      later.onServerContent("theirs\n", "r2");
+      expect([later.draft, later.stale, later.saveRevision]).toEqual(["mine, early\n", true, "r2"]);
+      later.setDraft("mine, again\n");
+      const again = new EditorPane<string>(id!, tab!);
+      again.onServerContent("theirs\n", "r2");
+      expect(again.stale).toBe(true); // it was not saved over
+      again.markSaved("r3");
+      expect(localStorage).toHaveLength(0);
+
+      localStorage.setItem(draftKey(id!, tab!), "of unknown age\n");
+      const unknown = new EditorPane<string>(id!, tab!);
+      unknown.onServerContent("theirs\n", "r3");
+      expect([unknown.stale, unknown.saveRevision]).toEqual([true, "r3"]);
+    }
+  });
+
+  it("the text decides, not the revision", () => {
+    const pane = new EditorPane("TCK-0001", "desc");
     pane.onServerContent("base\n", "r1");
     pane.setDraft("mine\n");
+    pane.onExternalEvent(); // a status, or a comment
+    expect(pane.stale).toBe(true);
 
-    const same = new EditorPane("docs.TCK", "a.md", true);
-    same.onServerContent("base\n", "r1");
-    expect([same.draft, same.stale, same.saveRevision]).toEqual(["mine\n", false, "r1"]);
+    const back = new EditorPane("TCK-0001", "desc");
+    back.onServerContent("base\n", "r2");
+    expect([back.draft, back.dirty, back.stale, back.saveRevision]).toEqual(["mine\n", true, false, "r2"]);
+  });
 
-    const later = new EditorPane("docs.TCK", "a.md", true);
-    later.onServerContent("theirs\n", "r2");
-    expect([later.draft, later.stale, later.saveRevision]).toEqual(["mine\n", true, "r2"]);
-    later.setDraft("mine, again\n");
-    const again = new EditorPane("docs.TCK", "a.md", true);
-    again.onServerContent("theirs\n", "r2");
-    expect(again.stale).toBe(true); // it was not saved over
-    again.markSaved("r3");
+  it("the base follows what the pane adopts, and stays while the server moves under the edits", () => {
+    const pane = new EditorPane("TCK-0001", "desc");
+    const restored = (content: string): boolean => {
+      const next = new EditorPane("TCK-0001", "desc");
+      next.onServerContent(content, "r9");
+      return next.stale;
+    };
+    pane.onServerContent("one\n", "r1");
+    pane.onServerContent("two\n", "r2"); // clean: adopted
+    pane.setDraft("mine\n");
+    expect([restored("two\n"), restored("one\n")]).toEqual([false, true]);
+    pane.onServerContent("three\n", "r3"); // dirty: not adopted
+    pane.setDraft("mine, more\n");
+    expect([restored("two\n"), restored("three\n")]).toEqual([false, true]);
+    pane.revert();
+    pane.setDraft("again\n");
+    expect([restored("three\n"), restored("two\n")]).toEqual([false, true]);
+    pane.markSaved("r4", "saved\n");
+    expect([restored("saved\n"), restored("three\n")]).toEqual([false, true]);
+    pane.onServerContent("again\n", "r5"); // the server came to hold the draft
     expect(localStorage).toHaveLength(0);
+    pane.setDraft("last\n");
+    expect([restored("again\n"), restored("saved\n")]).toEqual([false, true]);
+  });
 
-    localStorage.setItem(draftKey("docs.TCK", "a.md"), "of unknown age\n");
-    const unknown = new EditorPane("docs.TCK", "a.md", true);
-    unknown.onServerContent("theirs\n", "r3");
-    expect([unknown.stale, unknown.saveRevision]).toEqual([true, "r3"]);
+  it("what is typed before the server's text is there was made from nothing known", () => {
+    const pane = new EditorPane("TCK-0001", "desc");
+    pane.setDraft("typed early\n");
+    pane.onServerContent("theirs\n", "r1");
+    expect([pane.draft, pane.stale]).toEqual(["typed early\n", true]);
+
+    persistDraft("TCK-0001", "spec", "", "theirs\n"); // an emptied text is not restored
+    const emptied = new EditorPane("TCK-0001", "spec");
+    emptied.setDraft("typed early\n");
+    emptied.onServerContent("theirs\n", "r1");
+    expect(emptied.stale).toBe(true);
+  });
+
+  it("a full storage leaves no draft beside another's base", () => {
+    const set = Storage.prototype.setItem;
+    const full = (part: string) =>
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+        if (name.endsWith("#base") === (part === "base")) throw new Error("quota exceeded");
+        set.call(this, name, value);
+      });
+    const stale = (content: string): [string, boolean] => {
+      const next = new EditorPane("TCK-0001", "desc");
+      next.onServerContent(content, "r9");
+      return [next.draft, next.stale];
+    };
+    for (const part of ["base", "draft"]) {
+      localStorage.clear();
+      persistDraft("TCK-0001", "desc", "of one\n", "one\n");
+      const failing = full(part);
+      persistDraft("TCK-0001", "desc", "of two\n", "two\n");
+      failing.mockRestore();
+      const draft = part === "base" ? "of two\n" : "of one\n";
+      expect([stale("one\n"), stale("two\n")]).toEqual([
+        [draft, true],
+        [draft, true],
+      ]);
+    }
   });
 
   it("what was typed after a save was sent stays unsaved", () => {
-    const pane = new EditorPane("docs.TCK", "a.md", true);
+    const pane = new EditorPane<string>("docs.TCK", "a.md");
     pane.onServerContent("base\n", "r1");
     pane.setDraft("one\n");
     const sent = pane.canonical;
