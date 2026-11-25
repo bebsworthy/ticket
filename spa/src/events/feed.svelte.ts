@@ -42,8 +42,8 @@
 // sync -> banner + everything visible; gap -> everything visible; stream
 // (TCK-0138) -> /api/streams, which task and link events also refresh (stream
 // states and blockers derive from ticket status and links); task, comment,
-// question and changes -> /api/changes (TCK-sscm); doc_comment -> /api/docs
-// (TCK-qg4r). Board
+// question and changes -> /api/changes (TCK-sscm); the same, asset and
+// doc_comment -> /api/activity (TCK-9trw); doc_comment -> /api/docs (TCK-qg4r). Board
 // badges (TCK-0097: open-question counts + blocker counts ride the
 // `GET /api/tasks` ROWS — the per-card `/api/badges/<id>` show fetches
 // are gone) refresh with the lists: question events add a LIST-only edge
@@ -345,6 +345,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
 
   private readonly projects = new SharedRefetch("/api/projects");
   private readonly changes = new SharedRefetch("/api/changes");
+  private readonly activity = new SharedRefetch("/api/activity");
   private readonly onEvent?: (event: SseEvent) => void;
   // Live-view observers (TCK-0025: the editor's external-change etiquette
   // needs the raw identity events for the open ticket, which invalidation
@@ -414,6 +415,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         // registered project's DB to count: a burst of events shares it.
         this.projects.run();
         this.changes.run();
+        this.activity.run();
         break;
       case "comment":
       case "question":
@@ -432,9 +434,11 @@ export class ProjectFeed extends EventFeed<SseEvent> {
           invalidate("/api/questions");
         }
         this.changes.run();
+        this.activity.run();
         break;
       case "changes":
         this.changes.run();
+        this.activity.run();
         break;
       case "theme":
         invalidate("/api/themes");
@@ -444,6 +448,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         // family invalidation refreshes the panel (and the description's
         // rewritten asset images) without a dedicated query.
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
+        this.activity.run();
         break;
       case "link":
         if (event.ticket) invalidate(`/api/tasks/${event.ticket}`);
@@ -459,6 +464,7 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         break;
       case "doc_comment":
         invalidate("/api/docs");
+        this.activity.run();
         break;
       case "sync":
         this.syncNotice = event.summary ?? { conflicts: 0, missing: 0, extra: 0 };

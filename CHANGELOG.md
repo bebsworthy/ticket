@@ -5,6 +5,11 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-9trw — The project's activity.** A page in the sidebar's Project group
+  that says who did what, newest first and live: new tickets, moves with their
+  reasons, questions and answers, comments, assets, comments on documents. It
+  reads what is recorded already, so the past is there too. Filters by kind and
+  by who (only agents, only me). API: `GET /api/projects/<CODE>/activity`. No CLI.
 - **TCK-tgxb — A document shows the git-ignored files it links to.** Images show
   in the Docs view and links open, whatever the file's type, as long as a
   document that git sees links there; nothing else git ignores is served. Such a

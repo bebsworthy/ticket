@@ -86,6 +86,12 @@ export function buildPaletteCommands(
       run: () => router.go(`/${projectCode}/docs`),
     },
     {
+      id: "cmd-activity",
+      label: "Go to activity",
+      scope: "global",
+      run: () => router.go(`/${projectCode}/activity`),
+    },
+    {
       id: "cmd-themes",
       label: "Go to themes",
       scope: "global",

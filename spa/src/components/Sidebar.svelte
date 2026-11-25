@@ -27,6 +27,7 @@
     streams: "Streams",
     questions: "Questions",
     docs: "Docs",
+    activity: "Activity",
     themes: "Themes",
   };
 
@@ -175,6 +176,7 @@
       <h2 class:sr={folded} id="nav-project">Project</h2>
       <div class="group project" role="group" aria-labelledby="nav-project">
         {@render link("docs", code, `/${code}/docs`)}
+        {@render link("activity", code, `/${code}/activity`)}
       </div>
       <span class="spacer"></span>
       {@render link("themes", code, `/${code}/themes`)}

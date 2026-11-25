@@ -160,6 +160,53 @@ export interface ChangesData {
   comments: { id: string; ticket: string; title: string; text: string; at: string; by?: string }[];
 }
 
+export type ActivityKind =
+  | "created"
+  | "moved"
+  | "question"
+  | "answered"
+  | "resolved"
+  | "comment"
+  | "comment-closed"
+  | "asset"
+  | "doc-comment";
+
+/** One fact of `GET /api/activity` (TCK-9trw). */
+export interface ActivityEntry {
+  at: string;
+  kind: ActivityKind;
+  /** Absent on a comment on a document. */
+  ticket?: string;
+  title?: string;
+  /** The ticket is deleted. */
+  deleted?: true;
+  /** Absent = not recorded. */
+  actor?: string;
+  /** The question, comment or asset; a document's path. */
+  entity?: string;
+  /** The comment or asset is gone. */
+  removed?: true;
+  /** The recorded operation: an asset's add or replace, a document comment's
+   * add or close. */
+  op?: string;
+  text?: string;
+  /** A move's reason, an answer, what a comment was closed with. */
+  note?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface ActivityData {
+  /** Newest first. */
+  rows: ActivityEntry[];
+  /** The cursor of the next page; null = this is the last. */
+  next: string | null;
+  /** Who the server writes as, when it knows. */
+  actor?: string;
+  /** What could not be read. */
+  notes?: string[];
+}
+
 /** TCK-0097: the board-badge inputs every `GET /api/tasks` row carries
  * beside the ticket fields (task/mod.rs list_row_json) — cards render
  * their badges from the row, never a per-card `task show`. */

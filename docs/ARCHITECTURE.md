@@ -148,6 +148,9 @@ Invariants:
   of a commit, what is stamped before a date, or the state a reader saved
   (`change_marks`, database only). Nothing is recorded per change: the facts
   are the status entries, the discussion events and the rows themselves.
+- **Activity** — who did what, newest first (`activity.rs`): the same facts,
+  read per request and never stored. A page finds every fact of the project
+  without its payload, orders them, and reads only its own in full.
 - **Streams** (work streams) — one set per project, database only: named,
   ordered lists of tickets with `after` dependencies, for parallel
   implementers. Advisory: they never change a ticket, link or rank. All
@@ -175,6 +178,7 @@ Rust, `crates/ticket/src/`:
 | `task/` | `task …` commands and `list`; `order.rs` (`order`, `next`, `ready`); `parent.rs` (parent-status rule); `history.rs` (`GET /api/projects/{CODE}/history`); `patch.rs` (`desc\|spec\|report patch`: parses blocks or a diff, applies them to a text) |
 | `comments.rs` · `questions/` · `assets.rs` · `brief.rs` | comment engine and re-anchoring · question loop (`markdown.rs`: the markdown input parser; `images.rs`: local-image upload; `inbox.rs`: the cross-project list behind `GET /api/questions` and `project questions`) · asset commands · agent briefing |
 | `search.rs` · `lookup.rs` | FTS5 search · tickets and questions by the ids in a text (the rules behind `GET /api/lookup`) |
+| `activity.rs` | the project's activity (read only): the status histories and the three logs as entries, one total order, cursors |
 | `changes.rs` | what changed since a point: the baselines, the one `diff`, the marks, the web panel's two calls |
 | `doc_comments.rs` | comments on documents: the log file (read, locked append), the cores, where each is now (`Places::locate`), `doc comment …` |
 | `docs.rs` | the project's documents: the list git sees, `[docs] exclude`, `read_from`, the one path rule (`read` without its exception for ignored files a document links to, `ignored_links` what that opens), `write`, the one place that changes one (compare-and-swap on the hash, temp file and rename), and `create`, the one place that makes one (its own path rule, asked twice; a rename that replaces nothing) (no store, no project lock) |
@@ -192,7 +196,7 @@ Rust, `crates/ticket/src/`:
 | `mirror/lock.rs` · `mirror/git.rs` | cross-process mirror lock · the one way to spawn git (`run` under the lock; `run_plain`, `run_plain_bytes` and `read_blobs` without, for reads) |
 | `mirror/duplicates.rs` · `mirror/board.rs` | two directories with one id · retiring the old `_board.md` |
 | `sync/` | `ticket sync`: audit + heal (`mod.rs`), `--keep-file`/`--keep-db` (`resolve.rs`; an asset's file: `asset_conflicts.rs`) |
-| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `changes.rs` the tickets in one snapshot and the marks; `lookup.rs` tickets and questions by a whole id or its start; `reader.rs` the read-only handle and the change probe of the cross-project routes; `dev_guard.rs` keeps a debug build from migrating its own checkout's tracker |
+| `store/` | all SQL, one file per table family; `schema.rs` holds the migrations; `readiness.rs` the one rule for what can start; `leases.rs` the claim leases; `changes.rs` the tickets in one snapshot and the marks; `activity.rs` what the activity reads; `lookup.rs` tickets and questions by a whole id or its start; `reader.rs` the read-only handle and the change probe of the cross-project routes; `dev_guard.rs` keeps a debug build from migrating its own checkout's tracker |
 | `server/` | `mod.rs` (serve, port, browser open) · `guard.rs` (the `Host`/`Origin` check in front of every route) · `unread.rs` (reads out a body the answer did not wait for) · `allowed_hosts.rs` (the user's extra host names, `~/.config/ticket/serve.toml`) · `api.rs` (`/api/*`: the route table, the `ProjectPath` extractor) · `events.rs` (a project's SSE hub and watcher) · `readiness.rs` (what holds a ticket back, added to the board's, ticket's and streams' answers) · `inbox.rs` (`GET /api/questions`, and reading every project at once) · `lookup.rs` (`GET /api/lookup`) · `docs.rs` (the document and document-comment routes; the project mutex is held to copy where things are and to append to the log, never for git or a document, read or written) · `feed.rs` (`GET /api/events`, the cross-project feed and its one watcher) · `similarity/` (typed queries, the index job, and the background indexing; `engine.rs` with the `embeddings` feature, `none.rs` without) · `assets.rs` (SPA files, the no-SPA placeholder; `crates/ticket/build.rs` stamps the release embed) |
 | `skill/` | `skill install|uninstall`; the shipped `SKILL.md` |
 | `embed/` | feature `embeddings`: model download and pin, chunking, runner, `index`, `similar` |
@@ -204,7 +208,7 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | `src/api/` | typed fetch clients, envelope unwrapping; `projectApiPath` (`envelope.ts`) is the one place that prefixes `/api/projects/<CODE>`, `globalRequest` the one way around it (`/api/questions`, `/api/lookup`) |
 | `src/state/queries.svelte.ts` | the query cache; every project-scoped key goes through `projectKey(code, path)` |
 | `src/events/` | SSE subscription → cache invalidation: `ProjectFeed`, and `GlobalFeed` (every project, open on `/q` only; never both) over one connection lifecycle |
-| `src/routes/` | `Root` (shell, router) · `TicketViews` (the host of `Board` — board and list —, `History` — the timeline — and `Streams`: one filter row, mounted once per project) · `Detail` · `Questions` and `AllQuestions` (one project's rows, every project's: both hand them to `components/QuestionsInbox.svelte`) · `Themes` |
+| `src/routes/` | `Root` (shell, router) · `TicketViews` (the host of `Board` — board and list —, `History` — the timeline — and `Streams`: one filter row, mounted once per project) · `Detail` · `Questions` and `AllQuestions` (one project's rows, every project's: both hand them to `components/QuestionsInbox.svelte`) · `Activity` · `Themes` |
 | `src/lib/` | domain logic: board model and filters, editor, palette, comment doc model, relations, questions, router, themes |
 | shell | `App.svelte` (the sidebar beside a `.column` of banners and `main`, on every route but the picker), `components/Sidebar.svelte` (sidebar, rail, phone row and panel), `ProjectSwitcher.svelte` (the project menu), `ThemeToggle.svelte`, `Icon.svelte`; `lib/layout.svelte.ts` (the fold choice, phone or not, and the room a page has: `layout.under`, `underRem`, `docks`) |
 | list drag | `lib/listDrag.ts` (where a dropped row lands, and the edge scroll; pure). `routes/Board.svelte` owns every drag, the lanes' and the list's, and says what is under the pointer |
@@ -212,6 +216,7 @@ SPA, `spa/` (Svelte 5 + TypeScript + Vite):
 | leaving unsaved text | `Detail` and `ProjectDocs` give `router.setLeaveGuard` the question to ask (or null; it is told the path a move goes to); `router.leave(run)` runs the move or parks it in `router.leaving`, which `components/LeaveDialog.svelte` (one, in `App`) asks about and `router.answer` settles; `router.ask` is the question of a page about itself (the ticket's document tabs, Edit and Done of a project document) |
 | `src/lib/markdown/` | the tracked by-construction markdown renderer (`render.ts`, no innerHTML) and the post-render mermaid pass (`mermaid.ts`, a lazy chunk graph; see docs/build.md; `renderDiagram` renders one diagram for the asset viewer and the embeds) and asset-embed pass (`embeds.ts`: `render.ts` marks what resolves to an asset, the pass adds images, diagrams, cards and chips, no text nodes) |
 | changes | `routes/TicketViews.svelte` owns the one `/api/changes` query and the button; `components/ChangesPanel.svelte` the list and "Mark as seen"; `lib/changes.ts` the lines and what is the reader's own; `lib/changesPanel.svelte.ts` whether it is open, kept over a visit to a ticket |
+| activity | `routes/Activity.svelte` (the filters, how much is shown), `lib/activity.ts` (entries as rows: the sentences, one write as one row, the reader's days; pure), `api/activity.ts` (the newest N entries, over the pages) |
 | ticket references | `lib/markdown/ticketRefs.ts` (which ids count; the pass that turns them into chips on the renderer's leaves, before the comment overlays), `lib/ticketRefs.svelte.ts` (`useTicketRefs`, called by `MarkdownView` and `CommentableDoc`: what the mounted texts name, one `/api/refs` query per project), `components/TicketRefMenu.svelte` (the link menu, one in `App`, opened through `lib/refMenu.svelte.ts`). Hosts pass `refs` down; a text without it has none |
 | palette | `components/CommandPalette.svelte`: one keyed list of rows in `sections` (a new kind of result is a section of its own); `lib/paletteCommands.svelte.ts` the commands, `api/lookup.ts` the ids, `lib/paletteLookup.ts` which queries may hold one |
 | documents | `lib/documents.ts`: the description, the spec and the report, in order, with their names. `Detail` makes everything it needs per document from that list (`perDocument`: the content query, the `EditorPane`, the insert surface, the tab), so a fourth is an entry there |
@@ -391,8 +396,8 @@ rowid (`store/fts.rs` writes both — never write `fts` directly).
   stream claims. Mirror work is serialized across processes by
   the mirror lock (`mirror/lock.rs`, SPEC §10).
 - **Perf budgets:** `crates/ticket/tests/perf.rs` (10k-ticket fixture):
-  show, list, search, clean sync, the HEAD-move check and a fresh-database
-  adopt-all (`perf_adopt_all_under_budget`, 10 s).
+  show, list, search, clean sync, a page of the activity, the HEAD-move check
+  and a fresh-database adopt-all (`perf_adopt_all_under_budget`, 10 s).
 
 ## 6. Tests
 

@@ -23,6 +23,7 @@
   import Root from "./routes/Root.svelte";
   import Detail from "./routes/Detail.svelte";
   import Themes from "./routes/Themes.svelte";
+  import Activity from "./routes/Activity.svelte";
   import Questions from "./routes/Questions.svelte";
   import AllQuestions from "./routes/AllQuestions.svelte";
   import QuestionPage from "./routes/QuestionPage.svelte";
@@ -151,6 +152,8 @@
         <Detail code={route.code} id={route.id} {feed} />
       {:else if route.name === "themes"}
         <Themes code={route.code} />
+      {:else if route.name === "activity"}
+        <Activity code={route.code} />
       {:else if route.name === "docs"}
         <ProjectDocs code={route.code} path={route.path} />
       {:else if route.name === "questions"}

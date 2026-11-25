@@ -1,42 +1,70 @@
-## Goal
+# Proposal
 
-Persisted project activity feed v1 — answer "what changed while I was away" (today SSE is fire-and-forget: an in-memory 1000-entry ring, lazily created, seq numbers only; the mirror is a snapshot, not a history).
+Replaces the plan of August (a table of events written by every store method). Since then the project records most of what that table would hold, so this reads instead of writing. Decided: read what is recorded (q-4ekkabk); no dot on cards (q-trtt2kk).
 
-## Design
+## What changed since the ticket was filed
 
-**Storage** — new append-only `activity` table, schema migration v5 (`store/activity.rs`; append-only rule, `STORAGE_SCHEMA_VERSION` bump in consts.rs; no backfill — starts empty):
+| Wanted | Now |
+|---|---|
+| "What happened while I was away" | `ticket changes` and "Since your last visit" (TCK-sscm) |
+| Status moves with actor and reason | `status_history` (TCK-1s8b), reason notes (TCK-s19b) |
+| Comments, questions, answers, with actor | `discussion_events`, committed as `discussion.jsonl` |
+| Assets | `asset_events`, committed as `assets.jsonl` |
+| Comments on documents | `_docs/comments.jsonl` |
+| Who | actors on all of these |
 
-```sql
-CREATE TABLE activity (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  at TEXT NOT NULL,
-  type TEXT NOT NULL CHECK (type IN ('task','comment','question','theme','link','sync')),
-  kind TEXT NOT NULL,
-  id TEXT NOT NULL DEFAULT '',
-  ticket TEXT,
-  summary TEXT,
-  actor TEXT            -- reserved for TCK-1znc; NULL in v1
-);
-CREATE INDEX idx_activity_ticket ON activity(ticket);
-```
-AUTOINCREMENT over a counters row (counters would surface in list_counters and risk golden/parity surprises).
+In this project, 2026-11-25: 700 status entries (455 with an actor), 302 discussion events (209 with one), 43 asset events. Not recorded anywhere: edits of title, description, spec and report; links; theme, release and assignee changes; board order.
 
-**Appends** — inside the existing BEGIN IMMEDIATE … finish_tx transactions at all 21 store write methods (8 ticket incl. adopt, 4 comment, 4 question, 3 theme, 2 link). Store-level (not core-level) for atomicity and coverage (adopt_ticket has no emit site today). Kind vocabulary mirrors the SSE contract exactly. `update_ticket` writes one `updated` row with a short diff summary ("status todo→doing") by diffing columns — makes the feed renderable without refetches.
+What is left of the ticket is one thing: a chronological list of who did what, to scroll and filter, with no starting point needed.
 
-**API** — `GET /api/activity?limit=&cursor=&type=&ticket=` (project-scoped via X-Ticket-Project; SPA-only endpoint precedent: /api/badges). Keyset pagination on seq (`WHERE seq < ? ORDER BY seq DESC LIMIT ?`, default 100 cap 500). Payload mirrors the SSE Change shape + seq/at. SSE stream untouched; the Activity view subscribes and invalidates `/api/activity` on any event + on gap.
+## 1. The core: `src/activity.rs`
 
-**SPA** — new route `/:code/activity` + nav entry, modeled on the Questions inbox (rows, useQuery+projectKey, ageOf times, type tabs). No actor in v1 (column reserved). Unread dot: client-side localStorage or deferred.
+`activity_with(resolved, &ActivityQuery) -> Output`. One entry per recorded fact, newest first:
 
-**SPEC** — §5.1 table list + append-only/retention sentence; §7 Activity view bullet. No CLI change, no golden churn. Mechanical co-changes: `ticket project --json` schema bumps to 5 (tests assert it); parity twins must produce identical activity rows (exclude `at` from the byte-compare if it flakes).
+`{at, kind, ticket, title, actor?, entity?, text?, from?, to?, note?}`
 
-## Test plan
+| `kind` | From |
+|---|---|
+| `created` | the ticket's `created_at`; actor of its first status entry |
+| `moved` | a status entry: `from`, `to`, the reason note |
+| `comment`, `comment-closed` | `comment.add`, `comment.close`; `text` is a one-line preview |
+| `question`, `answered`, `resolved` | `question.add`; `question.answer` and `question.approve`; `question.resolve` |
+| `asset` | `asset.add`, `asset.replace` |
+| `doc-comment` | the document comment log; `ticket` absent, `entity` the path |
 
-Store: one test per mutation family (exactly one row, right kind/summary), rollback atomicity, seq monotonicity, adopt/purge logged. API: pagination walk, filters, unknown-param 422, project scoping, sse.rs suite green. SPA: routes.test.ts + activity rendering + feed invalidation edge; e2e create→move→comment shows 3 rows newest-first.
+- Reads only. No table, no migration, no mirror change. The past is there on the first day, and every clone shows the same.
+- Entries made in one write (several assets, approvals of one question) are one entry each; the view groups them.
+- A first status entry is not a move of its own: it is the `created` entry.
+- Deleted tickets: their entries stay, marked `deleted`. Purged ones are gone.
+- Order: `(at, ticket, kind, entity)`, all descending, so that pages never repeat or skip.
+- Cursor: that tuple, opaque. A page is 100 entries, at most 500.
 
-## Risks (defaults)
+## 2. Surfaces
 
-Write amplification (one indexed INSERT per mutation) → accept, validate on the RELEASE perf leg. Retention → ship unbounded, lazy FIFO prune (~10k) as follow-up (rowids never reused, cursors stable).
+- `GET /api/projects/{CODE}/activity?ticket=&kind=&actor=&cursor=&limit=`. An unknown parameter is 422, as elsewhere. It is refetched on the events that invalidate `/api/changes`.
+- **Page** `/:code/activity`, in the sidebar's Project group. Rows grouped by day: time, actor, one sentence, the ticket (a ticket link as everywhere). Filters: kind, "only agents / only me", the theme filter of the views does not apply. "Show more" at the end.
+- **CLI**: none in this ticket. `ticket changes --since <date>` answers the agent's question; a per-ticket `activity` is TCK-tawn, on the same core (`ticket=`).
 
-## Sizing
+## 3. Documents
 
-L, full-stack; commit series: schema+store / API / SPA view / docs.
+SPEC §7 (Activity, the route), its version; ARCHITECTURE; CHANGELOG. No CLI, golden, storage or mirror change.
+
+## 4. Tests
+
+- Engine: each kind gives exactly its entries; the order is total; walking pages of 1 gives what one page gives; filters; deleted and purged; a ticket without recorded history (before TCK-0118); clock ties.
+- Server: pagination, 422, parity with the core, project scope.
+- SPA: rows, grouping by day across the time zone, filters, live refresh; e2e: create, move with a reason, comment, answer: four rows, newest first.
+- Perf: a budget for the first page at 10,000 tickets (the fixture has the history).
+
+## Risks
+
+- Building the list reads all logs. Estimated small (about 1,050 rows here) and bounded by SQL on `at` for the discussion and asset tables; status histories are JSON in a column and must all be decoded. The perf test decides whether a narrower query is needed.
+- Actors are missing on older rows. The sentence then has no subject ("moved to done").
+
+## Size
+
+M: one core, one route, one page.
+
+## Out of scope
+
+Recording edits, a dot on cards, agent run events, notifications, per-ticket activity (TCK-tawn), the status brief (TCK-2h35).

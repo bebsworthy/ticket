@@ -180,7 +180,8 @@ the registered projects.
 Board and list (drag or keyboard between and within columns), ticket detail
 with markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents (per project, and `/q` over all of them), themes,
-a status-history timeline, the streams, and a ⌘K command palette that also
+a status-history timeline, the streams, the project's activity (who did what,
+newest first), and a ⌘K command palette that also
 opens any ticket or question of any project by a pasted or partial id. Docs
 shows the project's markdown, as git sees it, with relative links that work,
 comments on it, and the editor to change it or write a new one.

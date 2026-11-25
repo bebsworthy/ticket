@@ -12,13 +12,14 @@
 //!   `history_log`, `seed_history`;
 //! - `project::` — `core`, `worktree`;
 //! - top level: `parents`, `search`, `assets`, `reanchor`, `skill`,
-//!   `status_notes`, `changes`, `docs`, `doc_edit`, `doc_create`, `doc_links`, and `fuzz` (the stable twin of the cargo-fuzz targets).
+//!   `status_notes`, `activity`, `changes`, `docs`, `doc_edit`, `doc_create`, `doc_links`, and `fuzz` (the stable twin of the cargo-fuzz targets).
 //!
 //! Filter by area: `cargo test --test engine sync::core::`.
 
 #[path = "../common/mod.rs"]
 mod common;
 
+mod activity;
 mod assets;
 mod changes;
 mod commands;

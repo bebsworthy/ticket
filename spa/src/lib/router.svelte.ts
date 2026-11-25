@@ -16,6 +16,7 @@
 //                            old /:code/plan is replaced with it
 //   /:code/t/:id          -> ticket detail
 //   /:code/themes         -> themes
+//   /:code/activity       -> who did what, newest first (TCK-9trw)
 //   /:code/docs[/<path>]  -> the project's documents (TCK-k59a): a folder,
 //                            a document or a file, each segment encoded
 //   /:code/q              -> open-questions inbox
@@ -39,6 +40,7 @@ export type Route =
   | { name: TicketView; code: string }
   | { name: "detail"; code: string; id: string }
   | { name: "themes"; code: string }
+  | { name: "activity"; code: string }
   /** `path` relative to the project root; "" is the root itself. */
   | { name: "docs"; code: string; path: string }
   | { name: "questions"; code: string }
@@ -46,7 +48,7 @@ export type Route =
   | { name: "notfound"; path: string; code: string | null };
 
 /** The sidebar's destinations inside a project. */
-export type Section = TicketView | "themes" | "docs" | "questions";
+export type Section = TicketView | "themes" | "activity" | "docs" | "questions";
 
 /** Where a ticket page was opened from (TCK-jg75): what stays highlighted,
  * and where Esc and the breadcrumb go back to. Carried by the page's
@@ -101,6 +103,7 @@ export function parseRoute(pathname: string): Route {
   if (parts.length === 1) return { name: "board", code };
   const second = safeDecode(parts[1] as string);
   if (second === "themes" && parts.length === 2) return { name: "themes", code };
+  if (second === "activity" && parts.length === 2) return { name: "activity", code };
   if (second === "docs") return { name: "docs", code, path: parts.slice(2).map(safeDecode).join("/") };
   if (second === "q" && parts.length === 2) return { name: "questions", code };
   if (second === "history" && parts.length === 2) return { name: "timeline", code };

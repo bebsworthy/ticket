@@ -19,6 +19,7 @@
 // integration-test crates under tests/ don't inherit this attribute.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod activity;
 pub mod actor;
 pub mod asset_log;
 pub mod assets;

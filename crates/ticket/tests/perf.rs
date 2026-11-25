@@ -55,6 +55,8 @@ const SHOW: Duration = Duration::from_millis(50);
 const LIST: Duration = Duration::from_millis(100);
 const SEARCH: Duration = Duration::from_millis(150);
 const SYNC: Duration = Duration::from_millis(2_000);
+/// TCK-9trw: a page of the activity, in the server.
+const ACTIVITY: Duration = Duration::from_millis(100);
 /// TCK-2gjd: placing 20 comments in a 1 MiB document.
 const DOC_COMMENTS: Duration = Duration::from_millis(2_000);
 /// TCK-stcf: a fresh-database adopt-all (`ticket sync` on an empty
@@ -404,6 +406,51 @@ fn perf_list_created_order_under_budget() {
     let (elapsed, code) = timed(&["list", "--sort", "created", "--all"]);
     assert_eq!(code, 0);
     assert_budget("list --sort created", elapsed, LIST);
+}
+
+/// TCK-9trw: a page of the activity is put together from the status history
+/// of every ticket and from the logs, so what it costs is the project's size
+/// and not the page's. The first page, one further down, and the one with the
+/// filter that looks into the events.
+#[test]
+#[ignore]
+fn perf_activity_under_budget() {
+    use ticket::activity::{activity_with, ActivityQuery, ActorFilter, Position};
+    let f = fixture();
+    let reg = Registry::at(&f.registry_file).expect("registry");
+    let resolved = resolve_with(None, &f.root, &reg).expect("fixture resolve");
+    let page = |query: &ActivityQuery| activity_with(&resolved, query).expect("page").data;
+    let first = page(&ActivityQuery::default());
+    assert_eq!(first["rows"].as_array().expect("rows").len(), 100);
+    let cursor = first["next"].as_str().expect("there is more");
+    let queries = [
+        ("activity, first page", ActivityQuery::default()),
+        (
+            "activity, second page",
+            ActivityQuery {
+                after: Some(Position::parse(cursor).expect("cursor")),
+                ..ActivityQuery::default()
+            },
+        ),
+        (
+            "activity, agents only",
+            ActivityQuery {
+                actor: Some(ActorFilter::Agents),
+                ..ActivityQuery::default()
+            },
+        ),
+    ];
+    for (what, query) in queries {
+        let best = (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                page(&query);
+                started.elapsed()
+            })
+            .min()
+            .expect("three runs");
+        assert_budget(what, best, ACTIVITY);
+    }
 }
 
 /// TCK-p3gf: what a board load reads beside its lists — every open

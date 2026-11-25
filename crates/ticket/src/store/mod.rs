@@ -8,6 +8,7 @@
 //! across threads and processes. One connection per process; the server may
 //! add a pool later, serializing writes through a mutex.
 
+mod activity;
 mod aliases;
 mod assets;
 mod changes;
@@ -52,6 +53,7 @@ use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
 use crate::error::{ErrorKind, TicketError};
 use crate::model::{Counter, Theme, Ticket};
 
+pub use activity::{ActivityTicket, EventLog, LoggedEvent};
 pub use aliases::{IdMatches, ReadId, TicketRef, MAX_ID_MATCHES};
 pub use assets::{AssetRename, AssetReplay, MimeOf, NewAsset, NewBytes};
 pub use changes::{ChangeMark, EventNow, TicketNow};

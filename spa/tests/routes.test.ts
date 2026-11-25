@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App.svelte";
 import { canonicalPath, isPlainClick, navSection, parseRoute, router } from "../src/lib/router.svelte.ts";
 import { closePalette, palette, togglePalette } from "../src/lib/palette.svelte.ts";
+import { projectPath } from "../src/lib/ticketViews.svelte.ts";
 import { help } from "../src/lib/help.svelte.ts";
 import { resetQueries } from "../src/state/queries.svelte.ts";
 import { captureDefault, envelopeError, jsonResponse, mountInto, navigate, ok, openMenu, settled, sseStream, apiUrl } from "./helpers.ts";
@@ -1015,6 +1016,15 @@ describe("router: parseRoute / canonicalPath / navSection (TCK-0100)", () => {
     expect(parseRoute("/TCK/docs/100%.md")).toEqual(docs("100%.md"));
     expect(canonicalPath("/TCK/docs")).toBeNull();
     expect(navSection(parseRoute("/TCK/docs/x.md"))).toBe("docs");
+  });
+
+  it("TCK-9trw: /:code/activity, kept by a project switch", () => {
+    expect(parseRoute("/TCK/activity")).toEqual({ name: "activity", code: "TCK" });
+    expect(parseRoute("/TCK/activity/x")).toMatchObject({ name: "notfound", code: "TCK" });
+    expect(canonicalPath("/TCK/activity")).toBeNull();
+    expect(navSection(parseRoute("/TCK/activity"))).toBe("activity");
+    navigate("/TCK/activity?kind=moved");
+    expect(projectPath("ALP")).toBe("/ALP/activity");
   });
 
   it("/:code/:id aliases the detail route (case-insensitive, any zero padding)", () => {

@@ -9,7 +9,7 @@ use rusqlite::{params, Connection};
 use crate::clock::now_utc;
 use crate::discussion::{Event, Op};
 use crate::error::TicketError;
-use crate::model::Ticket;
+use crate::model::{StatusEntry, Ticket};
 use crate::status_notes::{self, StatusNote};
 
 use super::comments::bump_modified_at;
@@ -20,15 +20,23 @@ use super::Store;
 impl Store {
     /// The notes on `ticket`'s status changes, oldest first.
     pub fn status_notes(&self, ticket: &Ticket) -> Result<Vec<StatusNote>, TicketError> {
+        self.status_notes_on(&ticket.id, &status_notes::entries(ticket))
+    }
+
+    /// The notes of one ticket, each on one of `entries`, oldest first.
+    pub fn status_notes_on(
+        &self,
+        ticket: &str,
+        entries: &[StatusEntry],
+    ) -> Result<Vec<StatusNote>, TicketError> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT line FROM discussion_events WHERE ticket = ?1 AND op = 'status.note' \
              ORDER BY at, n, eid",
         )?;
         let lines = stmt
-            .query_map(params![ticket.id], |row| row.get::<_, String>(0))?
+            .query_map(params![ticket], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
-        let events = parse_lines(&ticket.id, &lines)?;
-        Ok(status_notes::join(&events, &status_notes::entries(ticket)))
+        Ok(status_notes::join(&parse_lines(ticket, &lines)?, entries))
     }
 
     /// The notes of every ticket that has any, as events by ticket id (the

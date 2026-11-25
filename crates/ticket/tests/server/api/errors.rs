@@ -128,6 +128,7 @@ const ERROR_ROWS: &[Row] = &[
     row("POST", "/api/projects/NOPE/docs/comments", Some(DOC_COMMENT), 404, NF),
     row("PATCH", "/api/projects/NOPE/docs/comments/c-000001", Some(r#"{"status":"closed"}"#), 404, NF),
     row("DELETE", "/api/projects/NOPE/docs/comments/c-000001", None, 404, NF),
+    row("GET", "/api/projects/NOPE/activity", None, 404, NF),
     row("GET", "/api/projects/NOPE/changes", None, 404, NF),
     row("POST", "/api/projects/NOPE/changes/seen", Some(r#"{"token":"x"}"#), 404, NF),
     row("GET", "/api/projects/NOPE/themes", None, 404, NF),
@@ -222,6 +223,7 @@ const ERROR_ROWS: &[Row] = &[
     row("PUT", "/api/projects/TCK/tasks/TCK-0001/assets/a-000001", Some(""), 422, "invalid"),
     row("PATCH", "/api/projects/TCK/themes/nope", Some(r#"{"name":"X"}"#), 404, NF),
     // --- the cross-project inbox: a strict query ---
+    row("GET", "/api/projects/TCK/activity?since=HEAD", None, 422, "invalid"),
     row("GET", "/api/projects/TCK/changes?since=HEAD", None, 422, "invalid"),
     row("POST", "/api/projects/TCK/changes/seen", Some(r#"{"token":"stale"}"#), 409, "conflict"),
     row("GET", "/api/questions?status=bogus", None, 422, "invalid"),
@@ -303,6 +305,7 @@ const SUCCESS_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/tasks/{id}/chain", "chain_route_walks_the_blocked_path_and_usage_counts_live_refs"),
     ("GET", "/tasks/{id}/brief", "brief_route_returns_the_rendered_brief"),
     ("GET", "/tasks/{id}/similar", "api_twin_answers_200_on_a_fresh_index"),
+    ("GET", "/activity", "the_activity_lists_pages_and_filters_what_was_done"),
     ("GET", "/changes", "the_panel_shows_what_changed_until_it_is_marked_as_seen"),
     (
         "POST",

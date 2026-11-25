@@ -48,6 +48,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::activity::{ActivityQuery, ActorFilter, Kind, Position};
 use crate::assets as asset_core;
 use crate::envelope::{self, Output};
 use crate::error::{ErrorKind, TicketError};
@@ -176,6 +177,7 @@ fn project_router() -> axum::Router<AppState> {
             axum::routing::post(question_reopen),
         )
         .route("/history", axum::routing::get(history_list))
+        .route("/activity", axum::routing::get(activity_list))
         .route("/changes", axum::routing::get(changes_list))
         .route("/changes/seen", axum::routing::post(changes_seen))
         .route("/questions", axum::routing::get(questions_inbox))
@@ -793,6 +795,44 @@ async fn changes_seen(ProjectPath(project): ProjectPath, request: Request) -> Re
         crate::changes::seen_with(resolved, &body.token)
     })
     .await
+}
+
+/// `GET /api/projects/{code}/activity?ticket=&kind=&actor=&cursor=&limit=`
+/// (TCK-9trw) — who did what, newest first
+/// ([`crate::activity::activity_with`]). `kind` may repeat.
+async fn activity_list(ProjectPath(project): ProjectPath, request: Request) -> Response {
+    let query = match parse_query(request.uri()).and_then(|parsed| activity_query(&parsed)) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    respond_with(project, move |resolved| {
+        crate::activity::activity_with(resolved, &query)
+    })
+    .await
+}
+
+fn activity_query(parsed: &Query) -> Result<ActivityQuery, TicketError> {
+    parsed.known(&["ticket", "kind", "actor", "cursor", "limit"])?;
+    let kinds = parsed.many("kind");
+    Ok(ActivityQuery {
+        ticket: parsed.one("ticket")?,
+        kinds: kinds
+            .iter()
+            .map(|word| Kind::parse(word))
+            .collect::<Result<_, _>>()?,
+        actor: parsed
+            .one("actor")?
+            .map(|text| ActorFilter::parse(&text))
+            .transpose()?,
+        after: parsed
+            .one("cursor")?
+            .map(|text| Position::parse(&text))
+            .transpose()?,
+        limit: parsed
+            .one("limit")?
+            .map(|raw| query_uint(&raw, "limit"))
+            .transpose()?,
+    })
 }
 
 /// `GET /api/projects/{code}/history?status=&theme=&release=&parent=&q=` (TCK-0119) — the

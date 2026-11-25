@@ -31,7 +31,7 @@ use crate::doc_comment_log::{
 use crate::docs::{self, DocFile, DOC_TEXT_MAX_BYTES};
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
-use crate::eventlog::{next_stamp, own_lines};
+use crate::eventlog::{next_stamp, own_lines, sort_dedupe};
 use crate::hashes::{canonicalize_document, file_hash};
 use crate::mirror::{self, ConflictRecord};
 use crate::project::resolution::{resolve, ResolvedProject};
@@ -76,6 +76,12 @@ impl Places {
     /// All comments of the project, oldest first.
     pub fn comments(&self) -> Result<Vec<DocComment>, TicketError> {
         Ok(self.read_log()?.comments)
+    }
+
+    /// The log's events, oldest first, and the comments they make.
+    pub fn activity(&self) -> Result<(Vec<Event>, Vec<DocComment>), TicketError> {
+        let log = self.read_log()?;
+        Ok((sort_dedupe(log.events), log.comments))
     }
 
     fn read_log(&self) -> Result<Log, TicketError> {

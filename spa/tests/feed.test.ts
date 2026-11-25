@@ -280,6 +280,25 @@ describe("ProjectFeed: events and the invalidation map", () => {
     }
   });
 
+  it("what can be an entry of it -> the activity (TCK-9trw), a burst as one refetch", async () => {
+    const hello = frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0);
+    const calls = async (types: string[]): Promise<number> => {
+      resetQueries();
+      const activity = probe("TCK|/api/activity?kind=moved");
+      const feed = liveFeed([hello, ...types.map((type, n) => frame(type, { type, ticket: "TCK-0001" }, n + 1))]);
+      feed.start("TCK");
+      await vi.advanceTimersByTimeAsync(20);
+      feed.stop();
+      return activity.calls();
+    };
+    for (const type of ["task", "comment", "question", "asset", "doc_comment", "changes"]) {
+      expect(await calls([type]), type).toBe(2);
+    }
+    expect(await calls(["theme", "link", "stream"])).toBe(1);
+    // The mount, the first event, and one for the two behind it.
+    expect(await calls(["task", "comment", "asset"])).toBe(3);
+  });
+
   it("comment -> only that ticket's family", async () => {
     const show = probe("/api/tasks/TCK-0001");
     const other = probe("/api/tasks/TCK-0002");

@@ -279,6 +279,11 @@ describe("CommandPalette: the project's documents (TCK-k59a)", () => {
   });
 });
 
+it("“Go to activity” is a command (TCK-9trw)", () => {
+  buildPaletteCommands("TCK", {}).find((command) => command.id === "cmd-activity")!.run();
+  expect(location.pathname).toBe("/TCK/activity");
+});
+
 describe("CommandPalette over the registry (jsdom)", () => {
   it("the substring filter is unchanged: typing narrows by label substring", async () => {
     const target = openPalette();
@@ -292,6 +297,7 @@ describe("CommandPalette over the registry (jsdom)", () => {
       "Go to timeline",
       "Go to streams",
       "Go to docs",
+      "Go to activity",
       "Go to themes",
       "Go to questions",
     ]);

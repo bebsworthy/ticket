@@ -4,9 +4,9 @@ was: TCK-0057
 
 title: Project activity feed v1
 
-status: idea
-closed:
-status_changed: 2026-10-29T21:19:34Z
+status: done
+closed: 2026-11-25T20:39:44Z
+status_changed: 2026-11-25T20:39:44Z
 
 theme: core
 
@@ -20,7 +20,7 @@ related: [TCK-1s8b, TCK-1znc, TCK-a1hx, TCK-sscm, TCK-tawn, TCK-y734]
 
 parent:
 
-rank: 6311116
+rank:
 ---
 
 # Description
