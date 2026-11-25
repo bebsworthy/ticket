@@ -32,6 +32,16 @@ export function docHref(code: string, path: string, fragment = ""): string {
   return page.join("/") + (fragment === "" ? "" : `#${fragment}`);
 }
 
+/** The page that makes a document in `folder` (TCK-xrwq). */
+export function newDocHref(code: string, folder: string): string {
+  return `${docHref(code, folder)}?new`;
+}
+
+/** Whether the page with the query `search` makes one. */
+export function makesDoc(search: string): boolean {
+  return new URLSearchParams(search).has("new");
+}
+
 /** The folder of a path; "" is the root. */
 export function folderOf(path: string): string {
   return path.slice(0, Math.max(0, path.lastIndexOf("/")));

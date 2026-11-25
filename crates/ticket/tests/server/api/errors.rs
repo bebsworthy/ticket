@@ -53,6 +53,7 @@ const fn row(
 const NF: &str = "not-found";
 const NA: &str = "method-not-allowed";
 
+const DOC_CREATE: &str = r#"{"path":"a.md","content":"x"}"#;
 const DOC_SAVE: &str = r#"{"path":"a.md","hash":"0","content":"x"}"#;
 const DOC_COMMENT: &str = r#"{"path":"a.md","hash":"0","from":"L1-C1","to":"L1-C2","text":"x"}"#;
 
@@ -121,6 +122,7 @@ const ERROR_ROWS: &[Row] = &[
     row("GET", "/api/projects/NOPE/docs", None, 404, NF),
     row("GET", "/api/projects/NOPE/docs/file?path=README.md", None, 404, NF),
     row("PUT", "/api/projects/NOPE/docs/file", Some(DOC_SAVE), 404, NF),
+    row("POST", "/api/projects/NOPE/docs/file", Some(DOC_CREATE), 404, NF),
     row("GET", "/api/projects/NOPE/docs/raw?path=README.md", None, 404, NF),
     row("GET", "/api/projects/NOPE/docs/comments", None, 404, NF),
     row("POST", "/api/projects/NOPE/docs/comments", Some(DOC_COMMENT), 404, NF),
@@ -181,7 +183,10 @@ const ERROR_ROWS: &[Row] = &[
     row("PUT", "/api/projects/TCK/docs/file", Some(DOC_SAVE), 404, NF),
     row("PUT", "/api/projects/TCK/docs/file", Some(r#"{"path":"a.md","content":"x"}"#), 422, "invalid"),
     row("PUT", "/api/projects/TCK/docs/file", Some(r#"{"path":"a.md","hash":"0","content":"x","force":true}"#), 422, "invalid"),
-    row("POST", "/api/projects/TCK/docs/file", Some(DOC_SAVE), 405, NA),
+    row("POST", "/api/projects/TCK/docs/file", Some(DOC_CREATE), 422, "invalid"),
+    row("POST", "/api/projects/TCK/docs/file", Some(DOC_SAVE), 422, "invalid"),
+    row("POST", "/api/projects/TCK/docs/file", Some(r#"{"path":"a.md"}"#), 422, "invalid"),
+    row("DELETE", "/api/projects/TCK/docs/file", None, 405, NA),
     row("GET", "/api/projects/TCK/docs/raw", None, 422, "invalid"),
     row("GET", "/api/projects/TCK/docs/raw?path=a.md&x=1", None, 422, "invalid"),
     row("GET", "/api/projects/TCK/docs/raw?path=a.md", None, 404, NF),
@@ -308,6 +313,7 @@ const SUCCESS_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/docs", "the_documents_routes_list_describe_and_serve"),
     ("GET", "/docs/file", "the_documents_routes_list_describe_and_serve"),
     ("PUT", "/docs/file", "a_document_is_saved_over_http"),
+    ("POST", "/docs/file", "a_document_is_created_over_http"),
     ("GET", "/docs/raw", "the_documents_routes_list_describe_and_serve"),
     ("GET", "/docs/comments", "comments_are_added_changed_and_removed_over_http"),
     ("POST", "/docs/comments", "comments_are_added_changed_and_removed_over_http"),

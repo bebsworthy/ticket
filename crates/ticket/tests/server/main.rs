@@ -3,7 +3,7 @@
 //! One binary, one module per area:
 //!
 //! - `api::docs` — TCK-k59a's project documents; `api::doc_edit` —
-//!   TCK-pk5y's saves of them.
+//!   TCK-pk5y's saves of them; `api::doc_create` — TCK-xrwq's new ones.
 //! - `api::{tasks, assets, discussion, relations, sync, routing}` — TCK-0020's
 //!   route matrix (CRUD + content + comments + questions + links +
 //!   themes + list + search, the error mapping, strict bodies, project

@@ -10,7 +10,7 @@ export function followPageLink(event: MouseEvent): boolean {
   if (isPlainClick(event)) {
     event.preventDefault();
     const href = link.getAttribute("href") ?? "";
-    router.go(href.startsWith("#") ? location.pathname + href : href);
+    router.go(href.startsWith("#") ? location.pathname + location.search + href : href);
   }
   return true;
 }

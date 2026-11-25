@@ -66,6 +66,11 @@ export function docSave(code: string, body: { path: string; hash: string; conten
   return request("PUT", "/api/docs/file", body, code);
 }
 
+/** Make a document where there is none. */
+export function docCreate(code: string, body: { path: string; content: string }): Promise<DocFile> {
+  return request("POST", "/api/docs/file", body, code);
+}
+
 /** The comments on `path`, whether or not it can be read. */
 export function docComments(code: string, path: string): Promise<{ rows: DocComment[] }> {
   return request("GET", withQuery("/api/docs/comments", { path }), undefined, code);

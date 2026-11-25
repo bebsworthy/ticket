@@ -1,7 +1,7 @@
 //! The project documents over HTTP (TCK-k59a, SPEC §7 "Documents"): three
-//! reads and a write (TCK-pk5y) over [`crate::docs`], which owns the rule of
-//! what may be read and written, and the comments on the documents
-//! (TCK-qg4r, [`crate::doc_comments`]).
+//! reads and two writes (TCK-pk5y, TCK-xrwq) over [`crate::docs`], which owns
+//! the rule of what may be read and written, and the comments on the
+//! documents (TCK-qg4r, [`crate::doc_comments`]).
 //!
 //! A project's mutex is held only to copy what says where things are, and to
 //! write a comment, which reads no document: git, and the reads and writes
@@ -123,6 +123,35 @@ pub(super) async fn save(ProjectPath(project): ProjectPath, request: Request) ->
 struct Save {
     path: String,
     hash: String,
+    content: String,
+}
+
+/// `POST /api/projects/{code}/docs/file` — `{path, content}`: a document
+/// where there is none. Answers [`file`]'s data.
+pub(super) async fn create(ProjectPath(project): ProjectPath, request: Request) -> Response {
+    let body = match read_body(request).await {
+        Ok(bytes) => strict_json::<Create>(&bytes, "the document body"),
+        Err(err) => Err(err),
+    };
+    let Create { path, content } = match body {
+        Ok(body) => body,
+        Err(err) => return error_response(err),
+    };
+    let created = without_lock(project, move |root, task_dir, places| {
+        let file = docs::create(&root, &task_dir, &path, &content)?;
+        Ok(with_comments(file, places))
+    })
+    .await;
+    match created {
+        Ok(data) => output_response(&Output::new("", data)),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    path: String,
     content: String,
 }
 

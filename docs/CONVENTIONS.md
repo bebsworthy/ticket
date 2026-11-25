@@ -198,7 +198,10 @@ discover a new gotcha, add it here under its area.
 - A project document is the human's file (TCK-pk5y): write it with
   `docs::write` only, never with the canonical text (it has lost the file's
   line endings, BOM and end; `doc_text::replace` puts them back) and never
-  over a hash the caller did not load.
+  over a hash the caller did not load. Make one with `docs::create` only
+  (TCK-xrwq): `docs::read`'s rule cannot judge a path git does not know yet.
+  To git a path is a pattern: `ls-files` for what is there
+  (`--literal-pathspecs`), `check-ignore --no-index -- ./path` for what is not.
 - A conflict record is one counted conflict: a pass reports a file once
   (`sync::conflict_count`). Take a conflict path apart with
   `sync::resolve::conflict_place`; an asset's file is one directory deeper.

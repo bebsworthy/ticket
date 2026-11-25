@@ -1,6 +1,6 @@
 <script lang="ts">
   // The project's documents (TCK-k59a, SPEC §7 "Documents"): the markdown git
-  // sees, to read and to edit. One page for `/:code/docs` and everything below it, so
+  // sees, to read and to edit, and a new one (`?new`). One page for `/:code/docs` and everything below it, so
   // the tree keeps its scroll, folds and filter. `path` is a folder of
   // documents, or a file: what the server has for it decides the rest.
   //
@@ -10,7 +10,7 @@
   // (lib/projectDocs.svelte.ts), and the open document when its stamp did.
   import { untrack } from "svelte";
   import type { DocEntry, DocList } from "../api/projectDocs.ts";
-  import { docHref, docIndex, nameOf } from "../lib/docLinks.ts";
+  import { docHref, docIndex, makesDoc, nameOf, newDocHref } from "../lib/docLinks.ts";
   import { noteScroll, scrollToRestore } from "../lib/docScroll.ts";
   import { layout } from "../lib/layout.svelte.ts";
   import { findAnchor } from "../lib/markdown/slugs.ts";
@@ -23,6 +23,7 @@
   import ProjectDocsEmpty from "../components/projectDocs/ProjectDocsEmpty.svelte";
   import ProjectDocsFile from "../components/projectDocs/ProjectDocsFile.svelte";
   import ProjectDocsFolder from "../components/projectDocs/ProjectDocsFolder.svelte";
+  import ProjectDocsNew from "../components/projectDocs/ProjectDocsNew.svelte";
   import ProjectDocsTree from "../components/projectDocs/ProjectDocsTree.svelte";
 
   let { code, path }: { code: string; path: string } = $props();
@@ -36,6 +37,20 @@
       stop();
       trackMounted(list, false);
     };
+  });
+
+  /** The page makes a document, in the folder `path`. */
+  const creating = $derived.by(() => {
+    void router.route;
+    void steps;
+    return makesDoc(location.search);
+  });
+  // A step to or from it is no new route.
+  let steps = $state(0);
+  $effect(() => {
+    const stepped = (): void => void (steps += 1);
+    window.addEventListener("popstate", stepped);
+    return () => window.removeEventListener("popstate", stepped);
   });
 
   /** A comment is being written, or the document edited: it stays on the
@@ -70,9 +85,13 @@
   const folder: DocFolder | null = $derived(
     listed ? null : (folderAt(docTree(inTree), path) ?? folderAt(docTree(files), path)),
   );
-  const crumbs = $derived(foldersOf(path).map((at) => ({ at, page: links.folders.has(at) })));
+  const crumbs = $derived(
+    (creating && path !== "" ? [...foldersOf(path), path] : foldersOf(path)).map((at) => ({ at, page: links.folders.has(at) })),
+  );
+  /** In the tree: what is made there will show. */
+  const growing = $derived(!creating && folder !== null && folderAt(docTree(inTree), path) !== null);
   const meta = $derived(
-    folder && !(narrow && path === "") ? `${folder.files.length} ${folder.files.length === 1 ? "document" : "documents"}` : "",
+    folder && !creating && !(narrow && path === "") ? `${folder.files.length} ${folder.files.length === 1 ? "document" : "documents"}` : "",
   );
 
   function follow(event: MouseEvent, href: string): void {
@@ -89,12 +108,20 @@
 
   $effect(() => {
     router.setLeaveGuard((to) => {
-      const route = to === null ? null : parseRoute(new URL(to, location.origin).pathname);
-      const stays = route?.name === "docs" && route.code === code && route.path === path;
+      const url = to === null ? null : new URL(to, location.origin);
+      const route = url && parseRoute(url.pathname);
+      const here = route?.name === "docs" && route.code === code && route.path === path;
+      const stays = here && makesDoc(url?.search ?? "") === creating;
       if (stays) return null;
       const questions: string[] = [];
       if (drafting) questions.push("This comment is not saved — leave and lose it?");
-      if (dirty) questions.push("This document has unsaved edits — leave? (kept as a draft)");
+      if (dirty) {
+        questions.push(
+          creating
+            ? "This document is not created yet — leave? (kept as a draft)"
+            : "This document has unsaved edits — leave? (kept as a draft)",
+        );
+      }
       return questions.length > 0 ? questions.join("\n") : null;
     });
     return () => router.setLeaveGuard(null);
@@ -176,7 +203,7 @@
 {#snippet head()}
   <div class="head">
     <nav class="crumbs" aria-label="Path" data-testid="docs-crumbs">
-      {#if path === ""}
+      {#if path === "" && !creating}
         <b>Docs</b>
       {:else}
         {#if !narrow}
@@ -185,10 +212,16 @@
         {#each crumbs as { at, page } (at)}
           {#if page}<a href={docHref(project, at)} onclick={(event) => follow(event, docHref(project, at))}>{nameOf(at)}</a
             >{:else}<span>{nameOf(at)}</span>{/if}<i>/</i>
-        {/each}<b>{nameOf(path)}</b>
+        {/each}<b>{creating ? "New document" : nameOf(path)}</b>
       {/if}
     </nav>
     {#if meta}<span class="meta" data-testid="docs-count">{meta}</span>{/if}
+    {#if growing}
+      {@const href = newDocHref(project, path)}
+      <a class="new" {href} data-testid="docs-new-here" onclick={(event) => follow(event, href)}>
+        <Icon name="plus" size={12} />New document
+      </a>
+    {/if}
   </div>
 {/snippet}
 
@@ -197,7 +230,7 @@
     {#if !narrow}
       <aside class="side"><ProjectDocsTree code={project} files={inTree} {counts} {others} current={path} bind:filter /></aside>
     {/if}
-    {#if narrow && path === "" && !unsaved}
+    {#if narrow && path === "" && !unsaved && !creating}
       <div class="page plain">
         <ProjectDocsTree code={project} files={inTree} {counts} {others} current={path} bind:filter big />
       </div>
@@ -214,8 +247,17 @@
             The comments on the documents cannot be read: {list.data.comments_error}
           </p>
         {/if}
-        {#key path}
-          {#if folder}
+        {#key `${creating}:${path}`}
+          {#if creating}
+            <ProjectDocsNew
+              code={project}
+              folder={path}
+              index={links}
+              {tight}
+              onDirty={(unsaved) => (dirty = unsaved)}
+              onToast={toast}
+            />
+          {:else if folder}
             <ProjectDocsFolder
               code={project}
               {folder}
@@ -323,6 +365,25 @@
   }
   .crumbs b {
     color: var(--tk-text);
+  }
+  .meta:not(:last-child) {
+    margin-left: auto;
+  }
+  .new {
+    align-items: center;
+    color: var(--tk-accent);
+    display: flex;
+    gap: 4px;
+    text-decoration: none;
+  }
+  .new:hover {
+    text-decoration: underline;
+  }
+  @media (pointer: coarse) {
+    .new {
+      margin: -12px 0;
+      padding: 12px 0;
+    }
   }
   .back {
     align-items: center;

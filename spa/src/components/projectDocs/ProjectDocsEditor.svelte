@@ -1,8 +1,9 @@
 <script lang="ts">
   // One document being edited (TCK-pk5y): the ticket editor's source and
   // preview, over the file's text. The comments are to be read here, not
-  // written: the first key typed would lose one being written.
-  import { untrack } from "svelte";
+  // written: the first key typed would lose one being written. Also of a
+  // document that is not there yet (TCK-xrwq).
+  import { untrack, type Snippet } from "svelte";
   import type { DocComment } from "../../api/projectDocs.ts";
   import { documentComments } from "../../lib/commentSubject.ts";
   import type { DocIndex } from "../../lib/docLinks.ts";
@@ -19,6 +20,7 @@
     path,
     pane,
     saving,
+    blocked,
     gone,
     comments,
     index,
@@ -27,11 +29,14 @@
     ondone,
     onreload,
     onToast,
+    children,
   }: {
     code: string;
     path: string;
     pane: EditorPane<string>;
     saving: boolean;
+    /** Why nothing can be saved. */
+    blocked?: string;
     /** There is no text to edit any more. */
     gone: boolean;
     comments: DocComment[];
@@ -41,8 +46,10 @@
     tight: boolean;
     onsave: () => void;
     ondone: () => void;
-    onreload: () => void;
+    onreload?: () => void;
     onToast: (text: string) => void;
+    /** Above the actions. */
+    children?: Snippet;
   } = $props();
 
   const subject = $derived(documentComments(code, path));
@@ -65,8 +72,9 @@
 </script>
 
 <div class="editor" class:tight data-testid="docs-editor" data-path={path}>
+  {@render children?.()}
   <div class="toolbar" data-testid="doc-toolbar">
-    <EditorActions {pane} {saving} {onsave} {ondone}>
+    <EditorActions {pane} {saving} {blocked} {onsave} {ondone}>
       {#if dense}<span class="plain" data-testid="editor-no-preview">No preview: too many table cells</span>{/if}
     </EditorActions>
   </div>
@@ -88,6 +96,7 @@
     {comments}
     showResolved={false}
     locked={pane.dirty || rendered !== text}
+    uncommented={children !== undefined}
     readonly
     {refs}
     {onToast}

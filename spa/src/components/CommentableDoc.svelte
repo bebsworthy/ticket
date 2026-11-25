@@ -75,6 +75,7 @@
     showRemoved = false,
     showResolved = true,
     locked = false,
+    uncommented = false,
     readonly = false,
     assetUrls,
     assets,
@@ -110,6 +111,8 @@
     showResolved?: boolean;
     /** Dirty editor pane: suspend overlays + commenting (see header note). */
     locked?: boolean;
+    /** Nothing that could have comments yet (TCK-xrwq): no word about them. */
+    uncommented?: boolean;
     /** TCK-c04z: a deleted ticket — threads readable, no comment writes. */
     readonly?: boolean;
     /** TCK-0088: filename → byte-route URL for `assets/<name>` image refs. */
@@ -621,7 +624,7 @@
       {warnings.length} rendering warning(s): {warnings.join("; ")}
     </p>
   {/if}
-  {#if locked}
+  {#if locked && !uncommented}
     <p class="locked" data-testid="comments-locked">
       Save (or revert) to comment — highlights return once the preview matches the stored document
     </p>

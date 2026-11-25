@@ -5,6 +5,13 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-xrwq — Create a document in the web UI.** "New document" on the Docs
+  pages and in ⌘K: choose a folder and a name, write, save. The file is created
+  by the first save, in the working tree, with the folders it needs; nothing is
+  committed and nothing is replaced. A name is refused, with the reason, where
+  the document would not show: what git ignores, the tickets' folder, outside
+  the project, a name that is taken. **Whoever can reach `ticket serve` can now
+  also create markdown files, those that agents follow included.**
 - **TCK-pk5y — Edit a document in the web UI.** Edit on a document's page opens
   the ticket editor on the project's markdown file and saves it to the working
   tree: source and preview, drafts, ⌘S. Nothing is committed. A file that

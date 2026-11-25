@@ -241,6 +241,8 @@ fn origin_is_not_checked_on_reads() {
 
 /// A save over [`seeded`]'s document, which would succeed.
 const DOC_SAVE: &[u8] = br#"{"path":"AGENTS.md","hash":"e04800e639ab3ee5a6081695707caf5110db9b845692831c362e863d91695938","content":"Planted.\n"}"#;
+/// A document that could be created.
+const DOC_CREATE: &[u8] = br#"{"path":"CLAUDE.md","content":"Planted.\n"}"#;
 const DOC_FILE: &str = "/api/projects/TCK/docs/file";
 const DOC_TEXT: &str = "# Read me\n";
 
@@ -353,6 +355,7 @@ fn foreign_origin_writes_are_refused_and_write_nothing() {
     let before = dump(&server);
     let mut all = writes(&id, &asset);
     all.push(("PUT", DOC_FILE.to_string(), "text/plain", DOC_SAVE));
+    all.push(("POST", DOC_FILE.to_string(), "text/plain", DOC_CREATE));
     for (method, path, content_type, body) in all {
         for origin in [
             "http://evil.example",
@@ -401,12 +404,17 @@ fn foreign_origin_writes_are_refused_and_write_nothing() {
     assert_eq!(after.1, before.1, "mirror");
     let document = || std::fs::read_to_string(server.root.join("AGENTS.md")).expect("read");
     assert_eq!(document(), DOC_TEXT);
+    let planted = server.root.join("CLAUDE.md");
+    assert!(!planted.exists());
     // Only the headers kept it from being written.
     if require_git() {
         let headers = [("Host", host.as_str()), ("Origin", own.as_str())];
         let reply = request_exact(server.port, "PUT", DOC_FILE, &headers, Some(DOC_SAVE));
         assert_eq!(reply.status, 200, "{}", reply.body_str());
         assert_eq!(document(), "Planted.\n");
+        let reply = request_exact(server.port, "POST", DOC_FILE, &headers, Some(DOC_CREATE));
+        assert_eq!(reply.status, 200, "{}", reply.body_str());
+        assert!(planted.exists());
     }
 }
 

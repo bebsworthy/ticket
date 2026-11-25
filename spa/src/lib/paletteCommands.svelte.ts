@@ -20,6 +20,7 @@ import { boardCommands, requestBoardCommand } from "./boardCommands.svelte.ts";
 import { requestParentPicker } from "./relationsCommands.svelte.ts";
 import { copyText } from "./clipboard.ts";
 import { requestRestore } from "./detailCommands.svelte.ts";
+import { newDocHref } from "./docLinks.ts";
 import { help } from "./help.svelte.ts";
 import { router } from "./router.svelte.ts";
 import { isLaneView } from "./lastView.ts";
@@ -102,6 +103,12 @@ export function buildPaletteCommands(
       hint: "opens on the board",
       scope: "global",
       run: () => newTicketIn(projectCode),
+    },
+    {
+      id: "cmd-new-doc",
+      label: "New document",
+      scope: "global",
+      run: () => router.go(newDocHref(projectCode, "")),
     },
     {
       id: "cmd-all-questions",

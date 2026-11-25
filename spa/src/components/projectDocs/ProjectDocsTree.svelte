@@ -5,8 +5,8 @@
   // open comments (TCK-qg4r); a folded folder has that of what it hides.
   import { untrack } from "svelte";
   import type { DocEntry } from "../../api/projectDocs.ts";
-  import { docHref, nameOf } from "../../lib/docLinks.ts";
-  import { docTree, folderAt, folderCounts, marked, matchDocs, type DocFolder } from "../../lib/projectDocs.ts";
+  import { docHref, nameOf, newDocHref } from "../../lib/docLinks.ts";
+  import { docTree, folderAt, folderCounts, marked, matchDocs, nearestFolder, type DocFolder } from "../../lib/projectDocs.ts";
   import { OpenFolders } from "../../lib/projectDocs.svelte.ts";
   import { isPlainClick, router } from "../../lib/router.svelte.ts";
   import Icon from "../Icon.svelte";
@@ -36,6 +36,8 @@
   const tree = $derived(docTree(files));
   const sums = $derived(folderCounts(files, counts));
   const found = $derived(filter.trim() === "" ? null : matchDocs(files, filter));
+  /** A new document goes where the page is. */
+  const add = $derived(newDocHref(code, nearestFolder(tree, current)));
   const open = new OpenFolders(untrack(() => code));
 
   let rows: HTMLElement | undefined = $state();
@@ -116,29 +118,34 @@
 {/snippet}
 
 <div class="tree" class:big data-testid="docs-tree">
-  <div class="filter" class:on={filter !== ""}>
-    <Icon name="search" size={14} />
-    <input
-      type="text"
-      aria-label="Filter documents by name or title"
-      placeholder="Filter by name or title"
-      autocomplete="off"
-      spellcheck="false"
-      data-testid="docs-filter"
-      bind:this={input}
-      bind:value={filter}
-      onkeydown={(event) => {
-        if (event.key !== "Escape" || filter === "") return;
-        event.preventDefault();
-        event.stopPropagation();
-        clear();
-      }}
-    />
-    {#if filter !== ""}
-      <button type="button" class="clear" aria-label="Clear the filter" title="Clear (Esc)" data-testid="docs-filter-clear" onclick={clear}>
-        <Icon name="close" size={12} />
-      </button>
-    {/if}
+  <div class="top">
+    <div class="filter" class:on={filter !== ""}>
+      <Icon name="search" size={14} />
+      <input
+        type="text"
+        aria-label="Filter documents by name or title"
+        placeholder="Filter by name or title"
+        autocomplete="off"
+        spellcheck="false"
+        data-testid="docs-filter"
+        bind:this={input}
+        bind:value={filter}
+        onkeydown={(event) => {
+          if (event.key !== "Escape" || filter === "") return;
+          event.preventDefault();
+          event.stopPropagation();
+          clear();
+        }}
+      />
+      {#if filter !== ""}
+        <button type="button" class="clear" aria-label="Clear the filter" title="Clear (Esc)" data-testid="docs-filter-clear" onclick={clear}>
+          <Icon name="close" size={12} />
+        </button>
+      {/if}
+    </div>
+    <a class="add" href={add} aria-label="New document" title="New document" data-testid="docs-add" onclick={(event) => follow(event, add)}>
+      <Icon name="plus" size={14} />
+    </a>
   </div>
   <nav class="rows" aria-label="Documents" bind:this={rows}>
     {#if found === null}
@@ -208,6 +215,12 @@
     min-height: 0;
     padding: 12px 0 0;
   }
+  .top {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    margin: 0 12px;
+  }
   .filter {
     align-items: center;
     background: var(--tk-surface);
@@ -215,11 +228,25 @@
     border-radius: var(--tk-radius);
     color: var(--tk-text-muted);
     display: flex;
-    flex: none;
+    flex: 1;
     gap: 8px;
-    margin: 0 12px;
     min-height: 28px;
+    min-width: 0;
     padding: 0 4px 0 10px;
+  }
+  .add {
+    align-items: center;
+    border: 1px solid var(--tk-border);
+    border-radius: var(--tk-radius);
+    color: var(--tk-text-muted);
+    display: flex;
+    flex: none;
+    justify-content: center;
+    width: 28px;
+  }
+  .add:hover {
+    border-color: var(--tk-accent);
+    color: var(--tk-text);
   }
   .filter.on,
   .filter:focus-within {
@@ -388,6 +415,12 @@
   }
   .big .filter {
     min-height: 34px;
+  }
+  .big .top {
+    min-height: 40px;
+  }
+  .big .add {
+    width: 40px;
   }
   .big .rows {
     overflow: visible;

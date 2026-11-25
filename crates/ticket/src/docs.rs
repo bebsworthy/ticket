@@ -1,6 +1,6 @@
-//! The project documents (TCK-k59a, TCK-pk5y, SPEC §7 "Documents"): which
-//! files of the project may be read, the list of its markdown, and the one
-//! function that writes one.
+//! The project documents (TCK-k59a, TCK-pk5y, TCK-xrwq, SPEC §7
+//! "Documents"): which files of the project may be read, the list of its
+//! markdown, and the two functions that write one.
 //!
 //! The files on disk are the authority. Nothing of them is stored.
 //!
@@ -11,10 +11,12 @@
 //! - [`read`] is the **one** answer to "may this path be read, and what is
 //!   in it" (the path rule below). Every read goes through it.
 //! - [`write`] replaces the text of a document, if it still is the one the
-//!   caller has. No git command that changes anything is run.
+//!   caller has.
+//! - [`create`] makes a new one, where the list will show it.
 //!
-//! None needs the store: they take a root and a task dir, and no caller may
-//! hold a project's mutex across them.
+//! No git command that changes the project's repository is run. None needs
+//! the store: they take a root and a task dir, and no caller may hold a
+//! project's mutex across them.
 //!
 //! ## The path rule
 //!
@@ -34,23 +36,33 @@
 //! A path refused by 1 to 4 gets one and the same answer, so that nobody
 //! learns whether an ignored file exists. Git is asked first for the same
 //! reason: a path that git does not list is never looked up on disk.
+//!
+//! ## A path that is not there yet
+//!
+//! [`create`] has rules of its own ([`name_refusal`], [`reserved_for_new`],
+//! [`way`], [`excluded`]), since neither git nor the disk knows the path.
+//! They are asked twice, before anything is made and right before the file
+//! gets its name, and [`open`] has the last word. Git is asked whether it
+//! ignores a path, folder by folder, before that is looked up on disk: an
+//! ignored file that is there and one that is not get the same answer.
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 use serde_json::json;
+use tempfile::NamedTempFile;
 
 use crate::assets::human_size;
 use crate::consts::{ASSET_MAX_BYTES, TICKET_DIR_NAME};
 use crate::doc_text;
 use crate::error::{ErrorKind, TicketError};
-use crate::hashes::file_hash;
+use crate::hashes::{canonicalize_document, file_hash};
 use crate::mirror::git::run_plain_bytes;
 use crate::project::config::read_config;
 use crate::store::FileId;
@@ -65,6 +77,14 @@ pub const DOC_TEXT_MAX_BYTES: usize = 1024 * 1024;
 
 /// How much of a document [`title_of`] looks at.
 const TITLE_WINDOW: usize = 8 * 1024;
+
+/// The longest path and the longest name in it that [`create`] takes, in
+/// bytes: what file systems take.
+const PATH_MAX_BYTES: usize = 1024;
+const NAME_MAX_BYTES: usize = 255;
+
+/// Held from the last look at a document to its replacement or removal.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// `git ls-files`: tracked, and untracked but not ignored; NUL-terminated.
 const LS_FILES: &[&str] = &["ls-files", "-co", "--exclude-standard", "-z", "--"];
@@ -256,20 +276,9 @@ pub fn write(
         })?;
 
     let folder = file.parent().unwrap_or(root);
-    // Neither a document nor, for longer than this takes, a file git lists.
-    let mut temp = tempfile::Builder::new()
-        .prefix(".ticket-doc-")
-        .suffix(".tmp")
-        .tempfile_in(folder)
-        .map_err(|err| failed("create a temp file for", err))?;
-    temp.write_all(new.as_bytes())
-        .and_then(|()| temp.as_file().sync_all())
-        .map_err(|err| failed("write", err))?;
+    let temp = complete_file(folder, new.as_bytes(), None).map_err(|err| failed("write", err))?;
     let (place, meta) = {
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let _one = ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _one = one_at_a_time();
         let place = locate(root, task_dir, path).ok_or_else(not_readable)?;
         let now = take(root, task_dir, path, place)?;
         if now.place.file != *file {
@@ -288,10 +297,91 @@ pub fn write(
         let meta = saved.metadata().map_err(|err| failed("read", err))?;
         (now.place, meta)
     };
-    // Best effort: not every file system syncs a folder.
-    let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    sync_folder(folder);
     let bytes = new.into_bytes();
     Ok(Opened { place, meta, bytes }.describe(path))
+}
+
+/// Make a document at `path` with the canonical text of `content`.
+///
+/// - Where nothing is, and where [`list`] will show it: the rules are the
+///   module docs'. A path that is taken is a conflict; the other refusals
+///   say why. Missing folders are made.
+/// - Nothing is left of what is refused or fails: no file, no folder.
+/// - The file is complete when it appears. Its mode is the umask's.
+/// - Of two at once for one path one succeeds: the rename replaces nothing.
+pub fn create(
+    root: &Path,
+    task_dir: &Path,
+    path: &str,
+    content: &str,
+) -> Result<DocFile, TicketError> {
+    let refused = |why: &str| Err(not_creatable(path, why));
+    let failed = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            not_creatable(path, "its folder cannot be written to")
+        }
+        std::io::ErrorKind::NotFound => not_creatable(path, MOVED),
+        std::io::ErrorKind::InvalidFilename => not_creatable(path, "its path is too long"),
+        _ => TicketError::new(ErrorKind::Io, format!("cannot create {path}: {err}")),
+    };
+    if let Some(why) = name_refusal(path) {
+        return refused(why);
+    }
+    if reserved_for_new(root, task_dir, Path::new(path)) {
+        return refused(RESERVED);
+    }
+    let text = canonicalize_document(content);
+    if text.len() > DOC_TEXT_MAX_BYTES {
+        return refused("it would be over 1 MiB");
+    }
+    let Way {
+        mut folder,
+        missing,
+        name,
+        taken,
+    } = way(root, task_dir, path)?;
+    if taken {
+        return Err(exists(path));
+    }
+    if excluded(root, path)? {
+        return refused("[docs] exclude in .ticket/config.toml hides it from the documents");
+    }
+
+    // Dropped last, when the temp file is gone.
+    let mut made = Made(Vec::new());
+    for segment in missing {
+        folder.push(segment);
+        made.folder(&folder).map_err(failed)?;
+    }
+    let temp = complete_file(&folder, text.as_bytes(), Some(0o666)).map_err(failed)?;
+    // Once more: the temp file is where it was said to be, and that is where
+    // a document may be. (Whether the name is free the rename knows best.)
+    let now = way(root, task_dir, path)?;
+    if !now.missing.is_empty() || folder.canonicalize().ok().as_ref() != Some(&now.folder) {
+        return refused(MOVED);
+    }
+    let file = now.folder.join(name);
+    let saved = temp
+        .persist_noclobber(&file)
+        .map_err(|err| match err.error.kind() {
+            std::io::ErrorKind::AlreadyExists => exists(path),
+            _ => failed(err.error),
+        })?;
+    let Ok(found) = open(root, task_dir, path) else {
+        let _one = one_at_a_time();
+        let ours = saved.metadata().ok();
+        let ours = ours.as_ref().and_then(FileId::from_metadata);
+        if ours.is_some() && FileId::of(&file) == ours {
+            let _ = std::fs::remove_file(&file);
+        }
+        return refused("git does not list it under that name");
+    };
+    for made in std::mem::take(&mut made.0) {
+        made.parent().map(sync_folder);
+    }
+    sync_folder(&now.folder);
+    Ok(found.describe(path))
 }
 
 /// The first `# ` heading in the first 8 KiB, outside front matter and code
@@ -375,6 +465,263 @@ fn reserved(root: &Path, task_dir: &Path, rel: &Path) -> bool {
     }
     root.join(rel).starts_with(task_dir)
 }
+
+// --- a path that is not there yet --------------------------------------------
+
+const MOVED: &str = "its folder changed meanwhile";
+const RESERVED: &str = "the tickets' folder, .ticket and .git have no documents";
+
+fn not_creatable(path: &str, why: &str) -> TicketError {
+    TicketError::new(
+        ErrorKind::Invalid,
+        format!("{path} cannot be created here: {why}"),
+    )
+}
+
+/// The refusal of a path where something is already.
+fn exists(path: &str) -> TicketError {
+    TicketError::new(ErrorKind::Conflict, format!("{path} exists already"))
+        .with_details(json!({ "reason": "document_exists", "path": path }))
+}
+
+/// Why no new document may have this path, whatever is on disk (the web UI
+/// says the same: `lib/newDoc.ts`). What a checkout on another system could
+/// not have is refused as well.
+fn name_refusal(path: &str) -> Option<&'static str> {
+    if !plain_relative(path) {
+        return Some("that is not a path inside the project");
+    }
+    if path.chars().any(char::is_control) {
+        return Some("there is a control character in it");
+    }
+    if path.len() > PATH_MAX_BYTES || path.split('/').any(|name| name.len() > NAME_MAX_BYTES) {
+        return Some("it is too long");
+    }
+    if path.split('/').any(|name| name.trim() != name) {
+        return Some("a name in it starts or ends with a space");
+    }
+    if path.split('/').any(|name| name.ends_with('.')) {
+        return Some("a name in it ends with a dot");
+    }
+    if !is_markdown(path) {
+        return Some("its name does not end in .md or .markdown");
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.rfind('.') == Some(0) {
+        return Some("it has no name before its ending");
+    }
+    None
+}
+
+/// Rule 2 for a new path: the task dir in any case too, since it may not be
+/// there yet to be recognized by.
+fn reserved_for_new(root: &Path, task_dir: &Path, rel: &Path) -> bool {
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    reserved(root, task_dir, rel)
+        || task_dir
+            .strip_prefix(root)
+            .is_ok_and(|task_dir| lower(rel).starts_with(lower(task_dir)))
+}
+
+/// Where a new document goes.
+struct Way<'a> {
+    /// The last folder on the way that is there; canonical.
+    folder: PathBuf,
+    /// Those to be made in it, in order.
+    missing: Vec<&'a str>,
+    name: &'a str,
+    /// Something is there.
+    taken: bool,
+}
+
+/// The way to the new `path`. Refused when git ignores it, or when a folder
+/// on the way is none git looks into.
+fn way<'a>(root: &Path, task_dir: &Path, path: &'a str) -> Result<Way<'a>, TicketError> {
+    let refused = |why: &str| not_creatable(path, why);
+    let not_ignored = |asked: &str| match ignored(root, asked) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(refused("git ignores it, so it would not show")),
+        Err(why) => Err(refused(&why)),
+    };
+    let look = |at: &Path| match std::fs::symlink_metadata(at) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(refused(&format!("it cannot be looked up ({err})"))),
+    };
+
+    let mut folder = root.to_path_buf();
+    let mut missing: Vec<&str> = Vec::new();
+    for (end, _) in path.match_indices('/') {
+        let asked = &path[..end];
+        let segment = asked.rsplit('/').next().unwrap_or(asked);
+        if !missing.is_empty() {
+            missing.push(segment);
+            continue;
+        }
+        not_ignored(asked)?;
+        let next = folder.join(segment);
+        let Some(meta) = look(&next)? else {
+            missing.push(segment);
+            continue;
+        };
+        if meta.is_symlink() {
+            // Git has the link, and nothing behind it.
+            return Err(refused(&format!("{asked} is a link")));
+        }
+        if !meta.is_dir() {
+            return Err(refused(&format!("{asked} is a file")));
+        }
+        let real = next
+            .canonicalize()
+            .map_err(|err| refused(&format!("it cannot be looked up ({err})")))?;
+        let rel = real.strip_prefix(root).ok();
+        let Some(rel) = rel.filter(|_| real.parent() == Some(&folder)) else {
+            return Err(refused(MOVED));
+        };
+        if reserved_for_new(root, task_dir, rel) {
+            return Err(refused(RESERVED));
+        }
+        // Another Unicode form is git's and `open`'s to judge.
+        let spelled = real.file_name().unwrap_or_default().to_string_lossy();
+        if spelled != segment && spelled.to_lowercase() == segment.to_lowercase() {
+            return Err(refused(&format!("{asked} is called {spelled}")));
+        }
+        if look(&real.join(".git"))?.is_some() {
+            return Err(refused(&format!("{asked} is a git repository of its own")));
+        }
+        folder = real;
+    }
+    not_ignored(path)?;
+    if let Some(why) = submodule_refusal(root, path) {
+        return Err(refused(&why));
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    Ok(Way {
+        taken: missing.is_empty() && look(&folder.join(name))?.is_some(),
+        folder,
+        missing,
+        name,
+    })
+}
+
+/// Whether a rule of git's ignores `path`, be it there or not, or why git
+/// cannot say. Tracked files are no exception: `*` in a name would stand for
+/// all of them.
+fn ignored(root: &Path, path: &str) -> Result<bool, String> {
+    check_ignore(root, &["--no-index"], path)
+}
+
+/// Why no file of this repository can be at `path`: a submodule is there,
+/// checked out or not. Only git's index knows.
+fn submodule_refusal(root: &Path, path: &str) -> Option<String> {
+    check_ignore(root, &[], path).err()
+}
+
+fn check_ignore(root: &Path, options: &[&str], path: &str) -> Result<bool, String> {
+    // As `./…`, nothing in it is magic or an option.
+    let path = format!("./{path}");
+    let args = ["check-ignore", "-q"].iter().chain(options);
+    let args = args.copied().chain(["--", path.as_str()]);
+    let out = run_plain_bytes(root, args).map_err(|err| launch_reason(&err))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ if String::from_utf8_lossy(&out.stderr).contains(" is in submodule ") => {
+            Err("it is in a submodule, a git repository of its own".to_string())
+        }
+        _ => Err(git_reason(&out.stderr)),
+    }
+}
+
+/// Whether `[docs] exclude` would hide `path`. Git matches files only, so it
+/// is asked about one in a repository of its own, elsewhere.
+fn excluded(root: &Path, path: &str) -> Result<bool, TicketError> {
+    let patterns = exclude_patterns(root)?;
+    if patterns.is_empty() {
+        return Ok(false);
+    }
+    let failed = |why: String| {
+        TicketError::new(
+            ErrorKind::Io,
+            format!("cannot try [docs] exclude on {path}: {why}"),
+        )
+    };
+    let scratch = tempfile::tempdir().map_err(|err| failed(err.to_string()))?;
+    let at = scratch.path();
+    let out = run_plain_bytes(at, ["init", "-q", "--template="])?;
+    if !out.status.success() {
+        return Err(failed(git_reason(&out.stderr)));
+    }
+    // Nothing is ignored here, whatever the user ignores everywhere.
+    for (file, text) in [(".git/info/exclude", "!*\n"), (path, "")] {
+        let file = at.join(file);
+        let folder = file.parent().unwrap_or(at);
+        std::fs::create_dir_all(folder)
+            .and_then(|()| std::fs::write(&file, text))
+            .map_err(|err| failed(err.to_string()))?;
+    }
+    let shown = not_excluded(at, &patterns)?;
+    Ok(shown.is_some_and(|shown| shown.is_empty()))
+}
+
+/// The folders [`create`] made, removed again unless it succeeds. One that
+/// something was put into stays, and so does what a link now leads to.
+struct Made(Vec<PathBuf>);
+
+impl Made {
+    fn folder(&mut self, at: &Path) -> std::io::Result<()> {
+        match std::fs::create_dir(at) {
+            Ok(()) => self.0.push(at.to_path_buf()),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        for folder in self.0.iter().rev() {
+            if folder.canonicalize().is_ok_and(|real| real == *folder) {
+                let _ = std::fs::remove_dir(folder);
+            }
+        }
+    }
+}
+
+// --- putting a file in place -------------------------------------------------
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A file with `bytes` in `folder`, complete on disk, to be renamed: neither
+/// a document nor, for longer than that takes, a file git lists. `mode` is
+/// before the umask; else it is the owner's alone.
+fn complete_file(folder: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".ticket-doc-").suffix(".tmp");
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut temp = builder.tempfile_in(folder)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+/// Best effort: not every file system syncs a folder.
+fn sync_folder(folder: &Path) {
+    let _ = File::open(folder).and_then(|folder| folder.sync_all());
+}
+
+// --- the file at a path ------------------------------------------------------
 
 /// Where a path that passed rule 1 leads.
 struct Place {
@@ -592,15 +939,18 @@ fn ls_files<'a>(
     if out.status.success() {
         return Ok(Listing::Names(split_names(&out.stdout)));
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    Ok(Listing::Refused(
-        if stderr.contains("not a git repository") {
-            "this project is not in a git repository".to_string()
-        } else {
-            let line = stderr.lines().next().unwrap_or("no message").trim();
-            format!("git failed: {line}")
-        },
-    ))
+    Ok(Listing::Refused(git_reason(&out.stderr)))
+}
+
+/// Why git failed, for a human.
+fn git_reason(stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    if stderr.contains("not a git repository") {
+        "this project is not in a git repository".to_string()
+    } else {
+        let line = stderr.lines().next().unwrap_or("no message").trim();
+        format!("git failed: {line}")
+    }
 }
 
 fn split_names(stdout: &[u8]) -> BTreeSet<Vec<u8>> {

@@ -46,6 +46,13 @@ export function folderAt(root: DocFolder, path: string): DocFolder | null {
   return at ?? null;
 }
 
+/** The folder nearest to `path` that the tree has: it, or one it is in. */
+export function nearestFolder(root: DocFolder, path: string): string {
+  let at = path;
+  while (folderAt(root, at) === null) at = folderOf(at);
+  return at;
+}
+
 /** The folders a path is in, outermost first. */
 export function foldersOf(path: string): string[] {
   const found: string[] = [];
