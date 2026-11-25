@@ -346,6 +346,15 @@ describe("attachFiles", () => {
     uploaded(sent[0]!, row("a.png", "image"));
     await settled(() => expect(shown(area)).toBe("![a.png](assets/a.png)\n\nmore |text"));
   });
+
+  it("… also when they are elsewhere by then: what they insert next does not replace it (TCK-pksg)", async () => {
+    const area = textarea("See |");
+    attachFiles([file("a.json")], area, surfaceOf(area)); // the caret is at its end
+    document.body.append(document.createElement("input"));
+    document.querySelector("input")!.focus();
+    uploaded(sent[0]!, row("a.json", "other"));
+    await settled(() => expect(shown(area)).toBe("See [a.json](assets/a.json)|"));
+  });
 });
 
 describe("placeholdersConfirmed", () => {

@@ -3,9 +3,9 @@ id: TCK-pksg
 
 title: 'Flaky e2e: asset-embeds comment composer picker and paste'
 
-status: backlog
-closed:
-status_changed: 2026-11-24T23:28:40Z
+status: done
+closed: 2026-11-25T10:11:54Z
+status_changed: 2026-11-25T10:11:54Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent:
 
-rank: 7602176
+rank:
 ---
 
 # Description

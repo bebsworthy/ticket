@@ -357,6 +357,9 @@ discover a new gotcha, add it here under its area.
   undoes a key pressed in between, and the close one takes the focus out of
   an open menu. Let the first open through, and the close only when the menu
   is closing (`ProjectSwitcher.svelte`).
+  A popover's does too: a prop of its content that reads a fetched row takes
+  the focus from whoever types in it, at every refetch. Read such a prop from
+  a `$derived` string (`CommentableDoc.svelte`).
 - A Bits dialog misses the first tap outside on a touch screen: its overlay
   closes it on `click` too (`Sidebar.svelte`).
 - A Bits menu trigger opens on a touch's `pointerup`; the tap's `click` then

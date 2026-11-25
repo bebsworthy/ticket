@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-pksg — A live update leaves a comment being edited alone.** While a
+  comment's edit was open, every change on its ticket or document moved the
+  focus to the thread's dismiss button: what was typed next went nowhere, and
+  Enter closed the thread with the edit. Also, when a pasted or dropped file
+  was in while the focus was elsewhere, the caret after it became a selection
+  of its reference, which the next text or asset inserted replaced.
 - **TCK-cjwn — A kept draft never overwrites a newer text unasked.** An unsaved
   description, spec or report that came back after the ticket's text had changed
   looked current, and Save replaced the newer text without a word. It is now

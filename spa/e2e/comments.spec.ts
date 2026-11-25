@@ -33,9 +33,11 @@
 //      screen leaves it alone, the reader's selection included.
 //  (k) TCK-js4j: a selection in a wrapped bullet, quote or code block is
 //      stored as the text that was selected, and marks it.
+//  (l) TCK-pksg: a live event leaves the focus and the caret of a comment
+//      being edited where they are.
 
 import { expect, test } from "@playwright/test";
-import { useProject } from "./fixture.ts";
+import { nextFrames, useProject } from "./fixture.ts";
 import { selectInPreview } from "./helpers.ts";
 
 // --- test-side char arithmetic (code points = Rust chars; independent of
@@ -713,5 +715,29 @@ test.describe("anchored comments (spawned server, hermetic temp project)", () =>
     expect(rows.map((row) => [row.text, row.src_text, row.drifted])).toEqual(
       selections.map((text) => [`on ${text}`, text, false]),
     );
+  });
+
+  test("(l) TCK-pksg: a live event keeps the focus and the caret of a comment being edited", async ({ page }) => {
+    const id = JSON.parse(cli(["task", "new", "Focus host", "--status", "todo"], { json: true })).data.id as string;
+    cli(["task", id, "desc", "set"], { input: "A commented line.\n" });
+    cli(["task", id, "comment", "add", "--target", "desc", "--from", "L1-C3", "--to", "L1-C12"], { input: "Why?" });
+    await page.goto(`${p.base}/CMT/t/${id}`);
+    await page.getByTestId("comment-marker").click();
+    await page.getByTestId("thread-edit").click();
+    const area = page.getByTestId("thread-edit-text");
+    await area.fill("one three");
+    await area.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(4, 4));
+
+    // A comment on this document, then a move: each brings the thread again.
+    cli(["task", id, "comment", "add", "--target", "desc", "--from", "L1-C1", "--to", "L1-C2"], { input: "Which?" });
+    await expect(page.getByTestId("comment-marker")).toHaveCount(2);
+    await nextFrames(page); // a panel takes the focus a frame later
+    await expect(area).toBeFocused();
+    cli(["task", id, "move", "doing"]);
+    await expect(page.getByTestId("header-status")).toHaveValue("doing");
+    await nextFrames(page);
+    await expect(area).toBeFocused();
+    await page.keyboard.type("two ");
+    await expect(area).toHaveValue("one two three");
   });
 });

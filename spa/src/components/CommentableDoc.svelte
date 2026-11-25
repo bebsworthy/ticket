@@ -430,6 +430,11 @@
     return open ? (pool.find((row) => row.id === open.id) ?? null) : null;
   });
 
+  // A string: a refetch brings the same id in a new row, and a changed prop
+  // mounts the panel's focus scope again, which takes the focus from whoever
+  // writes in it (TCK-pksg).
+  const threadId = $derived(threadRow?.id);
+
   // A comment being written would be lost with this component.
   const unsaved = $derived(
     (composer !== null && composer.text.trim() !== "") ||
@@ -751,7 +756,7 @@
         customAnchor={panelAnchor(clampX(thread.x), clampY(thread.y, 360))}
         onInteractOutside={(event) => event.preventDefault()}
         data-testid="comment-thread"
-        data-comment-id={threadRow.id}
+        data-comment-id={threadId}
         role="dialog"
         aria-label="comment thread"
       >

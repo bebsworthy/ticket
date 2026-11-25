@@ -187,15 +187,17 @@ function replaceInDraft(surface: InsertSurface, placeholder: string, text: strin
     surface.write(value.slice(0, at) + text + value.slice(end));
     return;
   }
-  if (document.activeElement !== area) {
-    area.setRangeText(text, at, end, "preserve");
-    surface.write(area.value);
-    return;
-  }
   const { selectionStart, selectionEnd, scrollTop } = area;
   const moved = (offset: number): number =>
     offset <= at ? offset : offset >= end ? offset + text.length - placeholder.length : at + text.length;
-  replaceRange(area, at, end, text, (next) => surface.write(next));
+  if (document.activeElement === area) {
+    replaceRange(area, at, end, text, (next) => surface.write(next));
+  } else {
+    // Not "preserve": a caret at the placeholder's end would become a
+    // selection of the whole reference, which the next insertion replaces.
+    area.setRangeText(text, at, end);
+    surface.write(area.value);
+  }
   area.setSelectionRange(moved(selectionStart), moved(selectionEnd));
   area.scrollTop = scrollTop;
 }
