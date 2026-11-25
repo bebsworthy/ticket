@@ -292,12 +292,10 @@ export interface ContentSetData {
 
 // --- comments -------------------------------------------------------------------------
 
-/** A comment as `comment_json` renders it (SPEC §4.2 `from`/`to` view). */
-export interface CommentView {
+/** A comment, on a ticket or on a project document (SPEC §4.2, §4.8). */
+export interface CommentRow {
   id: string;
   date: string;
-  target: ContentTarget;
-  target_revision: string;
   from: string;
   to: string;
   src_text: string;
@@ -305,6 +303,19 @@ export interface CommentView {
   status: "open" | "closed";
   drifted: boolean;
   deleted_at?: string;
+  // Of a document's comment only (TCK-qg4r):
+  /** Its document cannot be read. */
+  file_missing?: boolean;
+  closed_at?: string;
+  closed_by?: string;
+  /** What it was closed with. */
+  note?: string;
+}
+
+/** A ticket's comment as `comment_json` renders it. */
+export interface CommentView extends CommentRow {
+  target: ContentTarget;
+  target_revision: string;
 }
 
 /** `GET /api/tasks/{id}/comments` data. */

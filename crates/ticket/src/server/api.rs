@@ -209,6 +209,14 @@ fn project_router() -> axum::Router<AppState> {
         .route("/docs", axum::routing::get(docs::list))
         .route("/docs/file", axum::routing::get(docs::file))
         .route("/docs/raw", axum::routing::get(docs::raw))
+        .route(
+            "/docs/comments",
+            axum::routing::get(docs::comments).post(docs::comment_add),
+        )
+        .route(
+            "/docs/comments/{cid}",
+            axum::routing::patch(docs::comment_patch).delete(docs::comment_delete),
+        )
         .route("/themes", axum::routing::get(themes_list).post(theme_add))
         .route(
             "/themes/{slug}",
@@ -411,7 +419,7 @@ where
 
 /// Read the request body (bounded by [`MAX_BODY`]); every failure takes
 /// the house envelope, never axum's raw rejection shape.
-async fn read_body(request: Request) -> Result<Vec<u8>, TicketError> {
+pub(super) async fn read_body(request: Request) -> Result<Vec<u8>, TicketError> {
     axum::body::to_bytes(request.into_body(), MAX_BODY)
         .await
         .map(|bytes| bytes.to_vec())
@@ -427,7 +435,10 @@ async fn read_body(request: Request) -> Result<Vec<u8>, TicketError> {
 /// the message names what was expected). API-only surfaces — where a CLI
 /// twin exists the handler routes the raw body through the core instead,
 /// so the CLI's own message table answers.
-fn strict_json<T: serde::de::DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, TicketError> {
+pub(super) fn strict_json<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    what: &str,
+) -> Result<T, TicketError> {
     let text = std::str::from_utf8(bytes).map_err(|err| {
         TicketError::new(
             ErrorKind::Invalid,
@@ -446,7 +457,7 @@ fn strict_json<T: serde::de::DeserializeOwned>(bytes: &[u8], what: &str) -> Resu
 
 /// Bodies that carry no fields at all (restore, question resolve/reopen, plain
 /// DELETE): empty or `{}` passes, anything else is refused (strict).
-fn require_empty_body(bytes: &[u8]) -> Result<(), TicketError> {
+pub(super) fn require_empty_body(bytes: &[u8]) -> Result<(), TicketError> {
     let text = String::from_utf8_lossy(bytes);
     if text.trim().is_empty() || text.trim() == "{}" {
         return Ok(());
@@ -1528,44 +1539,47 @@ async fn comment_patch(
         Ok(bytes) => bytes,
         Err(err) => return error_response(err),
     };
-    let body = match strict_json::<CommentPatchBody>(&bytes, "the comment patch body") {
-        Ok(body) => body,
+    let asked = match CommentChange::parse(&bytes) {
+        Ok(asked) => asked,
         Err(err) => return error_response(err),
     };
-    match (body.text, body.status) {
-        (Some(text), None) => {
-            respond_with(project, move |resolved| {
-                comments::edit_with(resolved, &id, &cid, &text)
-            })
-            .await
+    respond_with(project, move |resolved| match asked {
+        CommentChange::Text(text) => comments::edit_with(resolved, &id, &cid, &text),
+        CommentChange::Close => comments::set_status_with(resolved, &id, &cid, false),
+        CommentChange::Reopen => comments::set_status_with(resolved, &id, &cid, true),
+    })
+    .await
+}
+
+/// What a PATCH asks of a comment, on a ticket or a document: exactly one
+/// of `{text}` and `{status}`.
+pub(super) enum CommentChange {
+    Text(String),
+    Close,
+    Reopen,
+}
+
+impl CommentChange {
+    pub(super) fn parse(bytes: &[u8]) -> Result<CommentChange, TicketError> {
+        let body = strict_json::<CommentPatchBody>(bytes, "the comment patch body")?;
+        match (body.text, body.status.as_deref()) {
+            (Some(text), None) => Ok(CommentChange::Text(text)),
+            (None, Some("open")) => Ok(CommentChange::Reopen),
+            (None, Some("closed")) => Ok(CommentChange::Close),
+            (None, Some(other)) => Err(TicketError::new(
+                ErrorKind::Invalid,
+                format!(
+                    "invalid status {other:?}: must be one of open|closed (status is the \
+                     comment's open/closed toggle)"
+                ),
+            )
+            .with_details(json!({ "status": other, "valid": ["open", "closed"] }))),
+            _ => Err(TicketError::new(
+                ErrorKind::Invalid,
+                "provide exactly one of {text,status} — {text} edits the comment, \
+                 {status:\"open\"|\"closed\"} reopens or closes it",
+            )),
         }
-        (None, Some(status)) => {
-            let reopen = match status.as_str() {
-                "open" => true,
-                "closed" => false,
-                other => {
-                    return error_response(
-                        TicketError::new(
-                            ErrorKind::Invalid,
-                            format!(
-                                "invalid status {other:?}: must be one of open|closed (status is \
-                             the comment's open/closed toggle)"
-                            ),
-                        )
-                        .with_details(json!({ "status": other, "valid": ["open", "closed"] })),
-                    )
-                }
-            };
-            respond_with(project, move |resolved| {
-                comments::set_status_with(resolved, &id, &cid, reopen)
-            })
-            .await
-        }
-        _ => error_response(TicketError::new(
-            ErrorKind::Invalid,
-            "provide exactly one of {text,status} — {text} edits the comment, \
-             {status:\"open\"|\"closed\"} reopens or closes it",
-        )),
     }
 }
 

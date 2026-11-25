@@ -53,6 +53,8 @@ const fn row(
 const NF: &str = "not-found";
 const NA: &str = "method-not-allowed";
 
+const DOC_COMMENT: &str = r#"{"path":"a.md","hash":"0","from":"L1-C1","to":"L1-C2","text":"x"}"#;
+
 /// The table. Every row is an error, so none of them may write.
 #[rustfmt::skip]
 const ERROR_ROWS: &[Row] = &[
@@ -118,6 +120,10 @@ const ERROR_ROWS: &[Row] = &[
     row("GET", "/api/projects/NOPE/docs", None, 404, NF),
     row("GET", "/api/projects/NOPE/docs/file?path=README.md", None, 404, NF),
     row("GET", "/api/projects/NOPE/docs/raw?path=README.md", None, 404, NF),
+    row("GET", "/api/projects/NOPE/docs/comments", None, 404, NF),
+    row("POST", "/api/projects/NOPE/docs/comments", Some(DOC_COMMENT), 404, NF),
+    row("PATCH", "/api/projects/NOPE/docs/comments/c-000001", Some(r#"{"status":"closed"}"#), 404, NF),
+    row("DELETE", "/api/projects/NOPE/docs/comments/c-000001", None, 404, NF),
     row("GET", "/api/projects/NOPE/changes", None, 404, NF),
     row("POST", "/api/projects/NOPE/changes/seen", Some(r#"{"token":"x"}"#), 404, NF),
     row("GET", "/api/projects/NOPE/themes", None, 404, NF),
@@ -173,6 +179,16 @@ const ERROR_ROWS: &[Row] = &[
     row("GET", "/api/projects/TCK/docs/raw", None, 422, "invalid"),
     row("GET", "/api/projects/TCK/docs/raw?path=a.md&x=1", None, 422, "invalid"),
     row("GET", "/api/projects/TCK/docs/raw?path=a.md", None, 404, NF),
+    row("GET", "/api/projects/TCK/docs/comments?status=open", None, 422, "invalid"),
+    row("GET", "/api/projects/TCK/docs/comments?path=a.md", None, 404, NF),
+    row("POST", "/api/projects/TCK/docs/comments", Some(DOC_COMMENT), 404, NF),
+    row("POST", "/api/projects/TCK/docs/comments", Some(r#"{"path":"a.md"}"#), 422, "invalid"),
+    row("PATCH", "/api/projects/TCK/docs/comments/c-000001", Some(r#"{"text":"x","status":"open"}"#), 422, "invalid"),
+    row("PATCH", "/api/projects/TCK/docs/comments/c-000001", Some(r#"{"status":"done"}"#), 422, "invalid"),
+    row("PATCH", "/api/projects/TCK/docs/comments/c-000001", Some(r#"{"text":"x"}"#), 404, NF),
+    row("DELETE", "/api/projects/TCK/docs/comments/c-000001", Some("x"), 422, "invalid"),
+    row("DELETE", "/api/projects/TCK/docs/comments/c-000001", None, 404, NF),
+    row("GET", "/api/projects/TCK/docs/comments/c-000001", None, 405, NA),
     // --- similarity: strict queries, and a body-less build ---
     row("GET", "/api/projects/TCK/similar", None, 422, "invalid"),
     row("GET", "/api/projects/TCK/similar?q=%20", None, 422, "invalid"),
@@ -286,6 +302,10 @@ const SUCCESS_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/docs", "the_documents_routes_list_describe_and_serve"),
     ("GET", "/docs/file", "the_documents_routes_list_describe_and_serve"),
     ("GET", "/docs/raw", "the_documents_routes_list_describe_and_serve"),
+    ("GET", "/docs/comments", "comments_are_added_changed_and_removed_over_http"),
+    ("POST", "/docs/comments", "comments_are_added_changed_and_removed_over_http"),
+    ("PATCH", "/docs/comments/{cid}", "comments_are_added_changed_and_removed_over_http"),
+    ("DELETE", "/docs/comments/{cid}", "comments_are_added_changed_and_removed_over_http"),
     ("GET", "/themes", "links_themes_list_and_search"),
     ("POST", "/themes", "links_themes_list_and_search"),
     ("PATCH", "/themes/{slug}", "links_themes_list_and_search"),

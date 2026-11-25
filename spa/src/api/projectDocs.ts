@@ -2,7 +2,7 @@
 // file a document links to. Read-only; the files on disk are the authority.
 
 import { projectApiPath, request, withQuery } from "./envelope.ts";
-import type { AssetKind } from "./types.ts";
+import type { AssetKind, CommentRow } from "./types.ts";
 
 export interface DocEntry {
   /** Relative to the project root. */
@@ -23,6 +23,16 @@ export interface DocList {
   /** The tickets' folder, relative to the root. */
   task_dir: string;
   files: DocEntry[];
+  /** The open comments per path, in the list or not (TCK-qg4r). */
+  comments: Record<string, number>;
+  /** Why there are none: their log cannot be read. */
+  comments_error?: string;
+}
+
+export interface DocComment extends CommentRow {
+  path: string;
+  file_missing: boolean;
+  actor?: string;
 }
 
 export interface DocFile {
@@ -33,8 +43,11 @@ export interface DocFile {
   size: number;
   stamp: string;
   hash: string;
-  /** Only of UTF-8 markdown up to 1 MiB. */
+  /** Only of UTF-8 markdown up to 1 MiB: the canonical text. */
   content?: string;
+  /** Only of markdown: where they are in what this answers. */
+  comments?: DocComment[];
+  comments_error?: string;
 }
 
 export function docsList(code: string): Promise<DocList> {
@@ -43,6 +56,31 @@ export function docsList(code: string): Promise<DocList> {
 
 export function docFile(code: string, path: string): Promise<DocFile> {
   return request("GET", withQuery("/api/docs/file", { path }), undefined, code);
+}
+
+/** The comments on `path`, whether or not it can be read. */
+export function docComments(code: string, path: string): Promise<{ rows: DocComment[] }> {
+  return request("GET", withQuery("/api/docs/comments", { path }), undefined, code);
+}
+
+/** `hash` is that of the file the span was selected in. */
+export function docCommentAdd(
+  code: string,
+  body: { path: string; hash: string; from: string; to: string; text: string },
+): Promise<DocComment> {
+  return request("POST", "/api/docs/comments", body, code);
+}
+
+export function docCommentChange(
+  code: string,
+  cid: string,
+  change: { text: string } | { status: "open" | "closed" },
+): Promise<DocComment> {
+  return request("PATCH", `/api/docs/comments/${encodeURIComponent(cid)}`, change, code);
+}
+
+export function docCommentDelete(code: string, cid: string): Promise<DocComment> {
+  return request("DELETE", `/api/docs/comments/${encodeURIComponent(cid)}`, undefined, code);
 }
 
 /** The URL of a file's bytes (the asset byte routes' rules). */

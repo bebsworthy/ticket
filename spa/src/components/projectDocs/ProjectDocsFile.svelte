@@ -2,16 +2,20 @@
   // One file (TCK-k59a): markdown as a document, anything else in the asset
   // viewer, read-only. Created anew for each path. `embedded`: a folder's
   // README, shown only if it is a document.
+  //
+  // A document that is gone, or that cannot be shown, still shows the comments
+  // on it (TCK-qg4r). While one is being written, what is shown stays a
+  // document that can be commented on.
   import { untrack } from "svelte";
   import { assetDownloadUrl } from "../../api/assets.ts";
   import { ApiError } from "../../api/envelope.ts";
-  import { docFile, docRawUrl, type DocEntry, type DocFile } from "../../api/projectDocs.ts";
+  import { docComments, docFile, docRawUrl, type DocComment, type DocEntry, type DocFile } from "../../api/projectDocs.ts";
   import { humanSize, kindShort } from "../../lib/assetKind.ts";
   import { docHref, isMarkdownPath, nameOf, type DocIndex } from "../../lib/docLinks.ts";
   import { tooManyCells } from "../../lib/projectDocs.ts";
   import { isPlainClick, router } from "../../lib/router.svelte.ts";
   import { theme } from "../../lib/theme.svelte.ts";
-  import { projectKey, refetch, useQuery } from "../../state/queries.svelte.ts";
+  import { projectKey, refetch, trackMounted, useQuery } from "../../state/queries.svelte.ts";
   import Icon from "../Icon.svelte";
   import ProjectDocsEmpty from "./ProjectDocsEmpty.svelte";
   import ProjectDocsMarkdown from "./ProjectDocsMarkdown.svelte";
@@ -22,6 +26,8 @@
     listed,
     index,
     onrendered,
+    onDraft,
+    onToast,
     embedded = false,
   }: {
     code: string;
@@ -30,13 +36,35 @@
     listed: DocEntry | undefined;
     index: DocIndex;
     onrendered: (root: HTMLElement) => void;
+    onDraft: (unsaved: boolean) => void;
+    onToast: (text: string) => void;
     embedded?: boolean;
   } = $props();
 
   // Captured once (see the header).
   const [project, at] = untrack(() => [code, path] as const);
   const key = projectKey(project, `/api/docs/file?path=${at}`);
-  const file = useQuery<DocFile>(key, () => docFile(project, at));
+  /** A document that is gone, which still has comments. */
+  type Gone = { gone: true; comments: DocComment[] };
+  const isGone = (value: DocFile | Gone): value is Gone => "gone" in value;
+
+  async function load(): Promise<DocFile | Gone> {
+    try {
+      return await docFile(project, at);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 404) {
+        const left = await docComments(project, at).catch(() => null);
+        if (left !== null && left.rows.length > 0) return { gone: true, comments: left.rows };
+      }
+      throw cause;
+    }
+  }
+  const file = useQuery<DocFile | Gone>(key, load);
+  // A comment was written, here or elsewhere.
+  $effect(() => {
+    trackMounted(file, true);
+    return () => trackMounted(file, false);
+  });
 
   // Shown at once when it was seen before, and then as it is now; again each
   // time the list says that it changed, came or went.
@@ -52,17 +80,27 @@
     if (file.error instanceof ApiError && file.error.status === 404) return "missing";
     return file.error !== undefined && file.data === undefined ? "failed" : null;
   });
-  const shown = $derived(problem === null ? file.data : undefined);
+  const current = $derived(problem === null ? file.data : undefined);
+  let drafting = $state(false);
+  let commentable: DocFile | undefined;
+  const shown = $derived.by(() => {
+    if (current && !isGone(current) && current.content !== undefined && current.comments_error === undefined) {
+      return (commentable = current);
+    }
+    return drafting && commentable ? commentable : current;
+  });
+  const present = $derived(shown && !isGone(shown) ? shown : undefined);
   /** A chunk of its own, as everywhere: most pages show no asset. */
   const viewer = () => import("../AssetViewer.svelte");
-  const dense = $derived(shown?.content !== undefined && tooManyCells(shown.content));
+  const content = $derived(present?.content);
+  const dense = $derived(content !== undefined && tooManyCells(content));
   const raw = $derived(docRawUrl(project, at));
 
   /** Why a file is not shown as a document. */
   const note = $derived.by(() => {
-    if (!shown || !isMarkdownPath(at)) return "Read-only file, not in the tree";
+    if (!present || !isMarkdownPath(at)) return "Read-only file, not in the tree";
     if (dense) return "Too many table cells to show as a document";
-    return shown.size > 1024 * 1024 ? `Too large to show as a document (${humanSize(shown.size)})` : "Not UTF-8 text";
+    return present.size > 1024 * 1024 ? `Too large to show as a document (${humanSize(present.size)})` : "Not UTF-8 text";
   });
 
   function toAll(event: MouseEvent): void {
@@ -72,31 +110,58 @@
   }
 </script>
 
-{#if shown?.content !== undefined && !dense}
-  <ProjectDocsMarkdown {code} path={at} source={shown.content} {index} {onrendered} />
-{:else if embedded}
-  <!-- The folder's list is enough. -->
-{:else if shown}
-  {@const row = { filename: nameOf(at), kind: shown.kind, mime: shown.mime, size: shown.size }}
-  <div class="bar" data-testid="docs-file-bar">
-    <span class="kind">{kindShort(row)}</span>
-    <span class="note">{note}</span>
-    <a class="tk-btn tk-btn-secondary" href={assetDownloadUrl(raw)} download={row.filename} referrerpolicy="no-referrer" data-testid="docs-download">
-      <Icon name="download" size={14} />Download
-    </a>
-  </div>
-  <div class="viewer">
-    {#await viewer() then { default: AssetViewer }}
-      {#key shown.hash}
-        <AssetViewer file={row} url={raw} contentKey={`docs:${project}/${at}@${shown.hash}`} scheme={theme.applied} view={isMarkdownPath(at) ? "source" : "rendered"} />
-      {/key}
-    {/await}
-  </div>
-{:else if problem === "missing"}
+{#snippet missing()}
   <ProjectDocsEmpty title="Not found" testid="docs-missing">
     <p><code>{at}</code> is not a file git sees in this project.</p>
     <a class="tk-btn tk-btn-secondary" href={docHref(project, "")} onclick={toAll}>All documents</a>
   </ProjectDocsEmpty>
+{/snippet}
+
+{#if embedded && content === undefined}
+  <!-- The folder's list is enough. -->
+{:else if shown}
+  {#if present === undefined}
+    {@render missing()}
+  {:else if content === undefined || dense}
+    <div class="bar" data-testid="docs-file-bar">
+      <span class="kind">{kindShort({ filename: nameOf(at), kind: present.kind })}</span>
+      <span class="note">{note}</span>
+      <a class="tk-btn tk-btn-secondary" href={assetDownloadUrl(raw)} download={nameOf(at)} referrerpolicy="no-referrer" data-testid="docs-download">
+        <Icon name="download" size={14} />Download
+      </a>
+    </div>
+  {/if}
+  {#if isMarkdownPath(at)}
+    <!-- The same one while the file comes and goes: a comment's draft is in it. -->
+    <ProjectDocsMarkdown
+      {code}
+      path={at}
+      {content}
+      revision={present?.hash}
+      comments={shown.comments ?? []}
+      readonly={present?.comments_error !== undefined}
+      plain={dense}
+      {index}
+      {onrendered}
+      onDraft={(unsaved) => {
+        drafting = unsaved;
+        onDraft(unsaved);
+      }}
+      {onToast}
+    />
+  {/if}
+  {#if present && content === undefined}
+    {@const row = { filename: nameOf(at), kind: present.kind, mime: present.mime, size: present.size }}
+    <div class="viewer">
+      {#await viewer() then { default: AssetViewer }}
+        {#key present.hash}
+          <AssetViewer file={row} url={raw} contentKey={`docs:${project}/${at}@${present.hash}`} scheme={theme.applied} view={isMarkdownPath(at) ? "source" : "rendered"} />
+        {/key}
+      {/await}
+    </div>
+  {/if}
+{:else if problem === "missing"}
+  {@render missing()}
 {:else if problem === "failed"}
   <ProjectDocsEmpty title="Could not load this file" testid="docs-failed">
     <p>{file.error instanceof Error ? file.error.message : String(file.error)}</p>

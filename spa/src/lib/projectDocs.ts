@@ -53,6 +53,28 @@ export function foldersOf(path: string): string[] {
   return found;
 }
 
+/** The open comments in each folder, at any depth, of what the tree shows. */
+export function folderCounts(files: readonly DocEntry[], counts: Record<string, number>): Map<string, number> {
+  const sums = new Map<string, number>();
+  for (const { path } of files) {
+    const own = counts[path] ?? 0;
+    if (own > 0) for (const at of foldersOf(path)) sums.set(at, (sums.get(at) ?? 0) + own);
+  }
+  return sums;
+}
+
+/** What has open comments and is not in the tree: `missing`, or left out. */
+export function othersCommented(
+  files: readonly DocEntry[],
+  counts: Record<string, number>,
+): { path: string; missing: boolean }[] {
+  const listed = new Map(files.map((file) => [file.path, file]));
+  return Object.keys(counts)
+    .filter((path) => listed.get(path)?.excluded !== false)
+    .sort(byName)
+    .map((path) => ({ path, missing: !listed.has(path) }));
+}
+
 /** What the folder's page shows above its list. */
 export function frontPage(files: readonly DocEntry[]): DocEntry | null {
   const named = (name: string): DocEntry | undefined =>

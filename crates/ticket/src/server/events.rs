@@ -77,6 +77,10 @@
 //!   watcher can scan; [`EventHub::announce`]'s 25 ms grace stays the
 //!   safety net for the commit↦emit race of writers outside the lock
 //!   (DB-only stream and claim writes).
+//! - **Comments on documents** (TCK-qg4r) are in no table, so nothing of the
+//!   above sees them: each tick also looks at their log's file
+//!   ([`DocLogWatch`]). It is the one source of `doc_comment`, for the
+//!   server's own writes too.
 //! - **Event ids** are monotonic `counters` rows (`event`, INSERT OR
 //!   IGNORE at first use — no schema migration; ids persist across
 //!   restarts so `Last-Event-ID` resume stays meaningful). The SSE writer
@@ -85,7 +89,7 @@
 //! ## Wire contract
 //!
 //! `text/event-stream` + `Cache-Control: no-cache`; named events
-//! (`event: task|comment|question|theme|link|asset|stream|changes|sync|hello|gap`) each carry
+//! (`event: task|comment|question|theme|link|asset|stream|changes|doc_comment|sync|hello|gap`) each carry
 //! an `id:` (the monotonic seq) and a JSON `data:` payload of identity,
 //! never content — clients refetch the resource via normal GETs, which
 //! makes gap-recovery trivial:
@@ -99,6 +103,7 @@
 //! {"type":"asset","id":"a-7k2m9xq","ticket":"TCK-0042","kind":"replaced","rev":"<sha256>"}
 //! {"type":"stream","kind":"changed"}          // TCK-0138, id-less
 //! {"type":"changes","kind":"seen"}            // TCK-sscm, id-less
+//! {"type":"doc_comment","kind":"changed"}     // TCK-qg4r, id-less
 //! {"type":"sync","summary":{"conflicts":1,"missing":0,"extra":0}}
 //! ```
 //!
@@ -155,9 +160,11 @@ use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
 
 use crate::consts::{TICKET_DB_FILE, TICKET_DIR_NAME};
+use crate::doc_comments::Places;
 use crate::error::{ErrorKind, TicketError};
 use crate::model::Ticket;
 use crate::project::resolution::ResolvedProject;
+use crate::store::FileId;
 
 use super::AppState;
 
@@ -236,6 +243,9 @@ pub(crate) enum ChangeType {
     /// TCK-sscm: a reader of the change list marked it as seen. Id-less:
     /// the client refetches `/api/changes`.
     Changes,
+    /// TCK-qg4r: the log of the comments on documents moved. Id-less: the
+    /// client refetches what it shows of them.
+    DocComment,
     Sync,
     /// The watcher observed a commit it could not attribute to any
     /// ticket/child/theme/link delta (TCK-0073: a cross-process round
@@ -258,6 +268,7 @@ impl ChangeType {
             ChangeType::Asset => "asset",
             ChangeType::Stream => "stream",
             ChangeType::Changes => "changes",
+            ChangeType::DocComment => "doc_comment",
             ChangeType::Sync => "sync",
             ChangeType::Gap => "gap",
         }
@@ -403,6 +414,18 @@ impl Change {
         Change {
             ty: ChangeType::Changes,
             kind: "seen",
+            id: String::new(),
+            ticket: None,
+            rev: None,
+            summary: None,
+        }
+    }
+
+    /// The log of the comments on documents moved (TCK-qg4r).
+    fn doc_comment() -> Self {
+        Change {
+            ty: ChangeType::DocComment,
+            kind: "changed",
             id: String::new(),
             ticket: None,
             rev: None,
@@ -556,7 +579,11 @@ pub(crate) fn emit(resolved: &ResolvedProject, change: Change) {
 /// Requires [`install_registry`] (the server's boot) — the CLI never
 /// reaches this, and a server that somehow skipped the boot step gets a
 /// house 500, never a panic.
-fn ensure_hub(root: &Path, project: Option<MirrorWatch>) -> Result<Arc<EventHub>, TicketError> {
+fn ensure_hub(
+    root: &Path,
+    project: Option<MirrorWatch>,
+    doc_log: Option<DocLogWatch>,
+) -> Result<Arc<EventHub>, TicketError> {
     let empty = Mutex::new(HashMap::new());
     let registry = HUBS.get().unwrap_or(&empty);
     let mut map = registry
@@ -567,6 +594,7 @@ fn ensure_hub(root: &Path, project: Option<MirrorWatch>) -> Result<Arc<EventHub>
     }
     let mut hub = EventHub::new(root)?;
     hub.mirror = project;
+    hub.doc_log = doc_log;
     let hub = Arc::new(hub);
     map.insert(root.to_path_buf(), Arc::clone(&hub));
     spawn_watcher(Arc::clone(&hub));
@@ -599,6 +627,8 @@ pub(crate) struct EventHub {
     /// TCK-0134: the project's mirror probe — `None` in unit tests that
     /// build a bare hub.
     mirror: Option<MirrorWatch>,
+    /// TCK-qg4r: the log of the comments on documents, likewise.
+    doc_log: Option<DocLogWatch>,
     /// The project root — whose cross-process mirror lock the watcher
     /// try-acquires around every scan (see [`EventHub::poll_external_changes`]).
     root: PathBuf,
@@ -648,6 +678,44 @@ impl MirrorWatch {
             last: Mutex::new(start),
         }
     }
+}
+
+/// The watcher's view of the log of the comments on documents (TCK-qg4r):
+/// the file says by itself whether it moved, so a look takes no lock and
+/// reads nothing.
+pub(crate) struct DocLogWatch {
+    path: PathBuf,
+    last: Mutex<DocLogPrint>,
+}
+
+/// The file's identity and its time and size; `None` without a file. A
+/// write replaces the file, so the identity moves even within one tick of
+/// the clock.
+type DocLogPrint = Option<(Option<FileId>, String)>;
+
+impl DocLogWatch {
+    /// Watch the file at `path`, starting from what is there now.
+    fn new(path: &Path) -> Self {
+        DocLogWatch {
+            path: path.to_path_buf(),
+            last: Mutex::new(doc_log_print(path)),
+        }
+    }
+
+    /// Did the file move since the last look?
+    fn moved(&self) -> bool {
+        let now = doc_log_print(&self.path);
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::replace(&mut *last, now.clone()) != now
+    }
+}
+
+fn doc_log_print(path: &Path) -> DocLogPrint {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((FileId::from_metadata(&meta), crate::docs::stamp(&meta)))
 }
 
 struct HubInner {
@@ -788,6 +856,7 @@ impl EventHub {
         let (sender, _) = broadcast::channel(BROADCAST_CAPACITY);
         Ok(EventHub {
             mirror: None,
+            doc_log: None,
             root: root.to_path_buf(),
             boot_seq,
             sender,
@@ -930,6 +999,9 @@ impl EventHub {
     /// with its in-process twins already in the ring. Capped at
     /// [`WATCH_MAX_DEFER`] consecutive busy ticks.
     fn poll_external_changes(&self) {
+        if self.doc_log.as_ref().is_some_and(DocLogWatch::moved) {
+            self.emit(Change::doc_comment());
+        }
         // TCK-0134: the mirror probe first — its imports commit before the
         // data_version read below, so this same tick announces them.
         let mirror_ran = self.watch_mirror();
@@ -2445,7 +2517,7 @@ pub(super) async fn events_endpoint(
     super::api::ProjectPath(project): super::api::ProjectPath,
     headers: HeaderMap,
 ) -> Response {
-    let (root, shortcode, start) = {
+    let (root, shortcode, start, doc_log) = {
         let resolved = project
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2453,9 +2525,13 @@ pub(super) async fn events_endpoint(
             resolved.root.clone(),
             resolved.shortcode.clone(),
             crate::mirror::checkout::probe(&resolved),
+            Places::of(&resolved)
+                .ok()
+                .map(|places| DocLogWatch::new(places.log())),
         )
     };
-    let hub = match ensure_hub(&root, Some(MirrorWatch::new(Arc::clone(&project), start))) {
+    let mirror = MirrorWatch::new(Arc::clone(&project), start);
+    let hub = match ensure_hub(&root, Some(mirror), doc_log) {
         Ok(hub) => hub,
         Err(err) => return super::api::error_response(err),
     };

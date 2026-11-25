@@ -31,14 +31,20 @@ export function questionCard(page: Page, qid: string): Locator {
  * preview (read view first, then the split preview — TCK-0035 D4: the
  * same CommentableDoc hosts both) and fire `selectionchange`. Waits for
  * the text: a page just opened has not rendered it yet. */
-export async function selectInPreview(page: Page, needle: string): Promise<void> {
-  await expect(
-    page.locator('[data-testid="editor-read"] .cdoc-host, [data-testid="editor-preview"] .cdoc-host'),
-  ).toContainText(needle);
-  await page.evaluate((needle) => {
-    const host =
-      document.querySelector('[data-testid="editor-read"] .cdoc-host') ??
-      document.querySelector('[data-testid="editor-preview"] .cdoc-host');
+export function selectInPreview(page: Page, needle: string): Promise<void> {
+  return selectIn(page, ['[data-testid="editor-read"]', '[data-testid="editor-preview"]'], needle);
+}
+
+/** The same in the project document on the page (TCK-qg4r). */
+export function selectInDocument(page: Page, needle: string): Promise<void> {
+  return selectIn(page, ['[data-testid="docs-document"]'], needle);
+}
+
+async function selectIn(page: Page, places: string[], needle: string): Promise<void> {
+  const hosts = places.map((place) => `${place} .cdoc-host`);
+  await expect(page.locator(hosts.join(", "))).toContainText(needle);
+  await page.evaluate(([hosts, needle]) => {
+    const host = hosts.map((each) => document.querySelector(each)).find((found) => found);
     if (!host) throw new Error("no preview host");
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
     let node: Node | null = null;
@@ -54,7 +60,7 @@ export async function selectInPreview(page: Page, needle: string): Promise<void>
     sel?.removeAllRanges();
     sel?.addRange(range);
     document.dispatchEvent(new Event("selectionchange"));
-  }, needle);
+  }, [hosts, needle] as const);
 }
 
 /** Pointer-drag `from` onto `to`: press at the card's center, then move

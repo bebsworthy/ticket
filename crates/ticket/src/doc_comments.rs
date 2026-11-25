@@ -16,7 +16,7 @@
 //!   it. The mutations read no document.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -28,7 +28,7 @@ use crate::discussion;
 use crate::doc_comment_log::{
     fold, is_document_path, parse_log, DocComment, Event, Op, DOC_COMMENT_LOG,
 };
-use crate::docs::{self, DOC_TEXT_MAX_BYTES};
+use crate::docs::{self, DocFile, DOC_TEXT_MAX_BYTES};
 use crate::envelope::Output;
 use crate::error::{ErrorKind, TicketError};
 use crate::eventlog::{next_stamp, own_lines};
@@ -115,20 +115,33 @@ impl Places {
             .map(|comment| {
                 let document = documents.entry(comment.path.clone()).or_insert_with(|| {
                     let file = docs::read(&self.root, &self.task_dir, &comment.path).ok()?;
-                    Some(SearchDoc::new(&String::from_utf8_lossy(&file.bytes)))
+                    Some(search_doc(&file))
                 });
-                let place = match document {
-                    None => Place::FileMissing,
-                    Some(document) => {
-                        match document.find_recorded(&comment.src, comment.from, comment.to) {
-                            Some(found) => Place::At(found.from, found.to),
-                            None => Place::Drifted,
-                        }
-                    }
-                };
-                Located { comment, place }
+                Located::of(comment, document.as_ref())
             })
             .collect()
+    }
+
+    /// The comments on `file` that are not removed, located in what was
+    /// read of it, by position. Runs no git.
+    pub fn on_file(&self, file: &DocFile) -> Result<Vec<Located>, TicketError> {
+        let mut comments = self.comments()?;
+        comments.retain(|one| one.path == file.path && one.deleted_at.is_none());
+        if comments.is_empty() {
+            return Ok(Vec::new());
+        }
+        let document = search_doc(file);
+        let mut located: Vec<Located> = comments
+            .into_iter()
+            .map(|comment| Located::of(comment, Some(&document)))
+            .collect();
+        located.sort_by_key(Located::span);
+        Ok(located)
+    }
+
+    /// The log's file.
+    pub fn log(&self) -> &Path {
+        &self.log
     }
 
     /// The document at `path`, to comment on.
@@ -149,15 +162,21 @@ impl Places {
         let Ok(text) = String::from_utf8(file.bytes) else {
             return invalid("it is not UTF-8 text");
         };
+        let hash = file_hash(text.as_bytes());
         let text = canonicalize_document(&text);
         if text.is_empty() {
             return invalid("it is empty");
         }
         Ok(Document {
             path: file.path,
+            hash,
             text,
         })
     }
+}
+
+fn search_doc(file: &DocFile) -> SearchDoc {
+    SearchDoc::new(&String::from_utf8_lossy(&file.bytes))
 }
 
 /// What to do about a log that cannot be read: there is no database side.
@@ -186,8 +205,32 @@ struct Log {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
     path: String,
+    /// Of the file's bytes.
+    hash: String,
     /// The canonical text: what positions are in.
     text: String,
+}
+
+impl Document {
+    /// Is this still the text with the hash `selected`, in which a span was
+    /// selected? Positions in another text are somewhere else in this one.
+    pub fn require_hash(&self, selected: &str) -> Result<(), TicketError> {
+        if self.hash == selected {
+            return Ok(());
+        }
+        Err(TicketError::new(
+            ErrorKind::Conflict,
+            format!(
+                "{} changed since the text was selected — select it again",
+                self.path
+            ),
+        )
+        .with_details(json!({
+            "reason": "document_changed",
+            "path": self.path,
+            "hash": self.hash,
+        })))
+    }
 }
 
 /// A comment and where it is now.
@@ -207,6 +250,20 @@ pub enum Place {
 }
 
 impl Located {
+    /// `comment` in its document; `None` for one that may not be read.
+    fn of(comment: DocComment, document: Option<&SearchDoc>) -> Located {
+        let place = match document {
+            None => Place::FileMissing,
+            Some(document) => {
+                match document.find_recorded(&comment.src, comment.from, comment.to) {
+                    Some(found) => Place::At(found.from, found.to),
+                    None => Place::Drifted,
+                }
+            }
+        };
+        Located { comment, place }
+    }
+
     /// Where the comment is; where it was put, when that is not known.
     pub fn span(&self) -> (Anchor, Anchor) {
         match self.place {
@@ -590,12 +647,17 @@ pub fn list_with(
     let rows = list_at(&Places::of(resolved)?, path, status, all)?;
     Ok(Output::new(
         render::doc_comment_list(&rows, path, status),
-        json!({
-            "rows": rows.iter().map(Located::json).collect::<Vec<_>>(),
-            "total": rows.len(),
-            "shown": rows.len(),
-        }),
+        rows_json(&rows),
     ))
+}
+
+/// A list of comments as JSON.
+pub fn rows_json(rows: &[Located]) -> Value {
+    json!({
+        "rows": rows.iter().map(Located::json).collect::<Vec<_>>(),
+        "total": rows.len(),
+        "shown": rows.len(),
+    })
 }
 
 /// The one line of a mutation, and the row.

@@ -13,8 +13,14 @@
 //                        "(drifted)" chip in the popover — never hidden
 //   removed (soft)    -> visible ONLY under the show-removed toggle
 
-import { applyDriftNotice, parseAnchor, RenderContext, type Anchor, type RenderedLeaf } from "./markdown/anchor.ts";
-import type { CommentView, ContentTarget } from "../api/types.ts";
+import {
+  applyDriftNotice,
+  parseAnchor,
+  RenderContext,
+  type Anchor,
+  type RenderedLeaf,
+} from "./markdown/anchor.ts";
+import type { CommentRow, CommentView, ContentTarget } from "../api/types.ts";
 import { DOCUMENTS } from "./documents.ts";
 
 /** A selection's anchor triple — `selectionToAnchor`'s shape. */
@@ -40,16 +46,16 @@ export function buildCommentBody(
  * a logged deviation), so a tombstone exists only in the tab that removed
  * it; other tabs just see the comment disappear.
  */
-export function visibleComments(
-  rows: CommentView[],
-  tombstones: CommentView[],
+export function visibleComments<Row extends CommentRow>(
+  rows: Row[],
+  tombstones: Row[],
   showRemoved: boolean,
   showResolved = true,
-): CommentView[] {
+): Row[] {
   // TCK-0099: the comments filter's resolved level — a closed (resolved)
   // row hides unless the filter reveals it; removed rows ride their own
   // toggle (the filter's top level implies both).
-  const keep = (row: CommentView): boolean => showResolved || row.status !== "closed";
+  const keep = (row: CommentRow): boolean => showResolved || row.status !== "closed";
   if (!showRemoved) return rows.filter(keep);
   const live = new Set(rows.map((row) => row.id));
   return [...rows, ...tombstones.filter((row) => !live.has(row.id))].filter(keep);
@@ -78,7 +84,7 @@ export function filterFlags(filter: CommentFilter): { showResolved: boolean; sho
  * (trimmed, capped at 80 chars), never the anchor coordinates; a
  * resolved / drifted / removed state rides as a suffix.
  */
-export function commentTooltip(comment: CommentView): string {
+export function commentTooltip(comment: CommentRow): string {
   const first = comment.text.split("\n").map((line) => line.trim()).find((line) => line.length > 0) ?? "";
   const chars = [...first];
   let tip = chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : first;
@@ -116,7 +122,7 @@ export function commentThreads(rows: CommentView[]): CommentView[] {
  * The open-comment count — the store's `ticket_counts` rule
  * (`status = 'open' AND deleted_at IS NULL`) over the visible rows.
  */
-export function openCommentCount(rows: CommentView[]): number {
+export function openCommentCount(rows: CommentRow[]): number {
   return rows.filter((row) => row.status === "open" && !row.deleted_at).length;
 }
 
@@ -130,7 +136,7 @@ export function openCommentCount(rows: CommentView[]): number {
  * unparseable stored anchor sorts last rather than throwing (the plan
  * degrades it to drifted elsewhere; here it just sinks).
  */
-export function threadOrder(rows: CommentView[]): CommentView[] {
+export function threadOrder<Row extends CommentRow>(rows: Row[]): Row[] {
   const key = (raw: string): Anchor => {
     try {
       return parseAnchor(raw);
@@ -148,8 +154,18 @@ export function threadOrder(rows: CommentView[]): CommentView[] {
 }
 
 /** The first open thread's id in document order — `undefined` when none. */
-export function firstThread(rows: CommentView[]): string | undefined {
+export function firstThread(rows: CommentRow[]): string | undefined {
   return threadOrder(rows)[0]?.id;
+}
+
+/** Whether `span`, selected in the text `then`, is the same place in the
+ * text `now`: nothing up to the end of its last line changed (TCK-qg4r).
+ * Anything else could be another place that reads the same. */
+export function sameSpan(then: string, now: string, span: AnchorSpan): boolean {
+  if (then === now) return true;
+  const { line } = parseAnchor(span.to);
+  const upTo = (doc: string): string => doc.split("\n", line).join("\n");
+  return upTo(then) === upTo(now);
 }
 
 // --- overlay planning -----------------------------------------------------------------
@@ -159,7 +175,7 @@ export type OverlayKind = "anchored" | "drifted";
 /** One comment's overlay plan: anchored → highlight pieces over the
  * rendered leaves; drifted → a marker WITHOUT a span. */
 export interface OverlayItem {
-  comment: CommentView;
+  comment: CommentRow;
   kind: OverlayKind;
   pieces: Array<{ leaf: RenderedLeaf; rStart: number; rEnd: number }>;
 }
@@ -169,7 +185,7 @@ export interface OverlayItem {
  * leaves are pristine — application then splits text nodes). A corrupt
  * stored anchor degrades to the drifted rendering: visible, never hidden.
  */
-export function planOverlays(ctx: RenderContext, rows: CommentView[]): OverlayItem[] {
+export function planOverlays(ctx: RenderContext, rows: CommentRow[]): OverlayItem[] {
   const items: OverlayItem[] = [];
   for (const comment of rows) {
     if (comment.drifted) {
@@ -249,14 +265,14 @@ export function u16ForChars(text: string, charCount: number): number {
   return u;
 }
 
-function markClasses(comment: CommentView): string {
+function markClasses(comment: CommentRow): string {
   let cls = "cmt-mark";
   if (comment.status === "closed") cls += " closed";
   if (comment.deleted_at) cls += " removed";
   return cls;
 }
 
-function makeMark(dom: Document, comment: CommentView): HTMLElement {
+function makeMark(dom: Document, comment: CommentRow): HTMLElement {
   const mark = dom.createElement("mark");
   mark.className = markClasses(comment);
   mark.dataset.commentId = comment.id;
@@ -265,7 +281,7 @@ function makeMark(dom: Document, comment: CommentView): HTMLElement {
   return mark;
 }
 
-function makeMarker(dom: Document, comment: CommentView): HTMLElement {
+function makeMarker(dom: Document, comment: CommentRow): HTMLElement {
   const marker = dom.createElement("sup");
   let cls = "cmt-marker";
   if (comment.drifted) cls += " drifted";
@@ -303,9 +319,23 @@ function makeMarker(dom: Document, comment: CommentView): HTMLElement {
  * align map. Selection mapping MUST use the returned context — this is
  * the composition the spike never exercised (its demo applied one
  * highlight at a time onto a fresh render).
+ *
+ * TCK-qg4r: with `root` (a project document's) no comment is without a
+ * marker: one whose span shows no text (it is in an HTML comment now) has
+ * it beside the block there, and where there is no block, at the end.
  */
-export function applyOverlays(ctx: RenderContext, dom: Document, rows: CommentView[]): RenderContext {
+export function applyOverlays(
+  ctx: RenderContext,
+  dom: Document,
+  rows: CommentRow[],
+  root?: HTMLElement,
+): RenderContext {
   const items = planOverlays(ctx, rows);
+  if (root) {
+    for (const item of items) {
+      if (!item.pieces.some((piece) => piece.rEnd > piece.rStart)) item.kind = "drifted";
+    }
+  }
   // The presence band first — it reads the PRISTINE leaves' blocks, and
   // classList on block elements is untouched by the splitText/wrap pass.
   const banded = new Set<Element>();
@@ -322,13 +352,14 @@ export function applyOverlays(ctx: RenderContext, dom: Document, rows: CommentVi
   }
   for (const item of items) {
     if (item.kind !== "drifted") continue;
-    applyDriftNotice(
+    const placed = applyDriftNotice(
       ctx,
       () => makeMarker(dom, item.comment),
       item.comment.from,
       item.comment.to,
       item.comment.id,
     );
+    if (placed === null) root?.append(makeMarker(dom, item.comment));
   }
   const segments = planSegments(items);
   const firstSegment = new Map<string, LeafSegment>();

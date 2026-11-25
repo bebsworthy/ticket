@@ -120,6 +120,9 @@
   import ToastReason from "../components/ToastReason.svelte";
   import AnswerText from "../components/AnswerText.svelte";
   import CommentableDoc from "../components/CommentableDoc.svelte";
+  import CommentFilterSelect from "../components/CommentFilterSelect.svelte";
+  import CommentRows from "../components/CommentRows.svelte";
+  import ThreadsChip from "../components/ThreadsChip.svelte";
   import RelationsPanel from "../components/RelationsPanel.svelte";
   import AssetsPanel from "../components/assets/AssetsPanel.svelte";
   import AssetActions from "../components/assets/AssetActions.svelte";
@@ -833,14 +836,6 @@
       : [],
   );
 
-  /** One excerpt line for a thread row's quoted anchor (whitespace runs
-   * collapse; long anchors cap at 120 chars). */
-  function excerpt(text: string): string {
-    const flat = text.replace(/\s+/g, " ").trim();
-    const chars = [...flat];
-    return chars.length > 120 ? `${chars.slice(0, 119).join("")}…` : flat;
-  }
-
   /** A Comments-tab row click: switch to the thread's document, then open
    * its popover on the anchor (the threads chip's jump, TCK-0061). A
    * dirty pane has no overlays (the lock), so it says so instead. */
@@ -861,7 +856,6 @@
   }
   const paneThreads = $derived(openCommentCount(paneRows));
   const firstThreadId = $derived(firstThread(paneRows));
-  const threadsNoun = $derived(paneThreads === 1 ? "thread" : "threads");
 
   // TCK-0052: the empty pane's invitation — trim() so whitespace-only
   // counts as empty, and the lines chip hides with it (a "1 lines" chip
@@ -1586,22 +1580,7 @@
         </div>
 
         {#snippet commentFilterControl()}
-          <!-- TCK-0099: the comments filter (was the ambiguous "Show
-               removed" checkbox — which only ever revealed this session's
-               removed tombstones): cumulative levels, one shared state. -->
-          <label class="filter tk-field-label">
-            <span class="sr">Comments</span>
-            <select
-              data-testid="comment-filter"
-              aria-label="comments filter"
-              value={commentFilter}
-              onchange={(event) => (commentFilter = event.currentTarget.value as CommentFilter)}
-            >
-              {#each COMMENT_FILTERS as option (option.value)}
-                <option value={option.value}>{option.label}</option>
-              {/each}
-            </select>
-          </label>
+          <CommentFilterSelect bind:value={commentFilter} />
         {/snippet}
 
         {#if activePane}
@@ -1643,17 +1622,13 @@
                      first thread (read view only — the edit session's
                      preview is locked while dirty, so no chip there). -->
                 {#if !paneEmpty && paneThreads > 0}
-                  <button
-                    type="button"
-                    class="chipbtn"
-                    data-testid="threads-count"
-                    title="{paneThreads} {threadsNoun} on this {activePane.tab} — click to open the first"
-                    onclick={() => {
+                  <ThreadsChip
+                    count={paneThreads}
+                    what={activePane.tab}
+                    onopen={() => {
                       if (firstThreadId) docview?.openThreadFor(firstThreadId);
                     }}
-                  >
-                    {paneThreads} {threadsNoun}
-                  </button>
+                  />
                 {/if}
               {:else}
                 <button
@@ -1817,39 +1792,16 @@
                     : "No comments yet — select text in the description, spec or report to comment."}
               </p>
             {:else}
-              <ul class="threads">
-                {#each threadRows as row (row.id)}
-                  <!-- The quoted anchor IS the jump (a button — the body is
-                       rendered markdown, which may carry links, so the
-                       whole row can't be one). -->
-                  <li
-                    class="thread-row"
-                    class:closed={row.status === "closed"}
-                    class:removed={!!row.deleted_at}
-                    data-testid="comment-row"
-                    data-comment-id={row.id}
-                    data-status={row.status}
-                  >
-                    <p class="thread-meta">
-                      <span class="thread-doc">{docTitle(row.target)}</span>
-                      <span class="thread-status" data-status={row.status}>{row.status === "closed" ? "resolved" : row.status}</span>
-                      {#if row.drifted}<span class="thread-flag">drifted</span>{/if}
-                      {#if row.deleted_at}<span class="thread-flag">removed</span>{/if}
-                      <span class="thread-age" title={absoluteStamp(row.date)}>{ageAgo(row.date)}</span>
-                    </p>
-                    <button
-                      type="button"
-                      class="thread-quote"
-                      data-testid="comment-row-open"
-                      title="show this thread in the {DOC_NAMES[row.target]}"
-                      onclick={() => jumpToComment(row)}
-                    >{excerpt(row.src_text)}</button>
-                    <div class="thread-body" data-testid="comment-row-text">
-                      <MarkdownView source={row.text} {assetUrls} assets={assetRows} onOpenAsset={openAsset} {refs} />
-                    </div>
-                  </li>
-                {/each}
-              </ul>
+              <CommentRows
+                rows={threadRows}
+                heading={(row) => docTitle(row.target)}
+                openTitle={(row) => `show this thread in the ${DOC_NAMES[row.target]}`}
+                onopen={jumpToComment}
+                {assetUrls}
+                assets={assetRows}
+                onOpenAsset={openAsset}
+                {refs}
+              />
             {/if}
           </section>
         {:else}
@@ -2742,26 +2694,7 @@
     top: 0;
     z-index: 20;
   }
-  .filter {
-    margin-left: auto;
-  }
   /* TCK-0101: the toolbar's actions are .tk-btn variants (tokens.css). */
-  /* TCK-0061: the read view's per-pane thread chip — the house chip idiom
-     (border + radius + sm font) on a button, hover accent like .fact. */
-  .toolbar .chipbtn {
-    background: none;
-    border: 1px solid var(--tk-border);
-    border-radius: var(--tk-radius);
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 0 var(--tk-space-2);
-  }
-  .toolbar .chipbtn:hover {
-    border-color: var(--tk-accent);
-    color: var(--tk-accent);
-  }
   .docview {
     background: var(--tk-doc);
     border: 1px solid var(--tk-border);
@@ -2807,79 +2740,6 @@
     color: var(--tk-text-muted);
     font-size: var(--tk-font-size-sm);
     margin: 0;
-  }
-  .threads {
-    display: flex;
-    flex-direction: column;
-    gap: var(--tk-space-2);
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .thread-row {
-    background: color-mix(in srgb, var(--tk-surface) 65%, transparent);
-    border: 1px solid var(--tk-border);
-    border-left: 3px solid var(--tk-comment);
-    border-radius: var(--tk-radius);
-    display: flex;
-    flex-direction: column;
-    gap: var(--tk-space-1);
-    padding: var(--tk-space-2) var(--tk-space-3);
-  }
-  .thread-row.closed {
-    border-left-color: var(--tk-border);
-  }
-  .thread-row.closed .thread-body,
-  .thread-row.removed .thread-body {
-    color: var(--tk-text-muted);
-  }
-  .thread-row.removed .thread-quote {
-    text-decoration: line-through;
-  }
-  .thread-meta {
-    align-items: baseline;
-    color: var(--tk-text-muted);
-    display: flex;
-    font-size: var(--tk-font-size-sm);
-    gap: var(--tk-space-2);
-    margin: 0;
-  }
-  .thread-doc {
-    color: var(--tk-text);
-  }
-  .thread-status[data-status="open"] {
-    color: var(--tk-status-doing-ink);
-  }
-  .thread-flag {
-    color: var(--tk-danger);
-  }
-  .thread-age {
-    margin-left: auto;
-  }
-  .thread-quote {
-    background: none;
-    border: none;
-    border-left: 3px solid var(--tk-border);
-    color: var(--tk-text-muted);
-    cursor: pointer;
-    font: inherit;
-    font-size: var(--tk-font-size-sm);
-    padding: 0 0 0 var(--tk-space-2);
-    text-align: left;
-  }
-  .thread-quote:hover,
-  .thread-quote:focus-visible {
-    border-left-color: var(--tk-accent);
-    color: var(--tk-accent);
-  }
-  .thread-body {
-    font-size: var(--tk-font-size-sm);
-  }
-  .thread-body :global(.md-render > :first-child) {
-    margin-top: 0;
-  }
-  .thread-body :global(.md-render > :last-child) {
-    margin-bottom: 0;
   }
   /* --- the Questions tab (TCK-0027) --- */
   .questions {

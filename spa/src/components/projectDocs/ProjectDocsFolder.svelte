@@ -10,13 +10,20 @@
   let {
     code,
     folder,
+    find,
     index,
     onrendered,
+    onDraft,
+    onToast,
   }: {
     code: string;
     folder: DocFolder;
+    /** A document's row in the list as it is now. */
+    find: (path: string) => DocEntry | undefined;
     index: DocIndex;
     onrendered: (root: HTMLElement) => void;
+    onDraft: (unsaved: boolean) => void;
+    onToast: (text: string) => void;
   } = $props();
 
   const front: DocEntry | null = $derived(frontPage(folder.files));
@@ -44,7 +51,7 @@
 
 {#if front}
   {#key front.path}
-    <ProjectDocsFile {code} path={front.path} listed={front} {index} {onrendered} embedded />
+    <ProjectDocsFile {code} path={front.path} listed={find(front.path)} {index} {onrendered} {onDraft} {onToast} embedded />
   {/key}
 {/if}
 <ul class:after={front !== null} data-testid="docs-folder" data-path={folder.path}>

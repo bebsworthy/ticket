@@ -26,9 +26,18 @@
   // TCK-c04z: `readonly` (a soft-deleted ticket) keeps the overlays and
   // threads readable but offers no write: no selection action, no
   // composer, no thread actions.
+  //
+  // TCK-qg4r: a `subject` says whose text this is; without one it is the
+  // document `target` of the ticket `id`. A project document brings `page`
+  // (its links and images resolve), `plain` (its source, when it cannot be
+  // rendered) and `revision`: its file changes under the reader, so a span
+  // is added to the text it was selected in and to no other. When the text
+  // moved, the draft stays and the span must be selected again.
+  import { untrack } from "svelte";
   import MarkdownView from "./MarkdownView.svelte";
   import { Popover } from "bits-ui";
-  import { renderDocument } from "../lib/markdown/render.ts";
+  import { renderDocument, type PageHooks } from "../lib/markdown/render.ts";
+  import CloseNote from "./CloseNote.svelte";
   import AssetPicker from "./AssetPicker.svelte";
   import { hydrateAssetEmbeds } from "../lib/markdown/embeds.ts";
   import { acceptFiles, placeholdersConfirmed, type InsertSurface } from "../lib/textInsert.ts";
@@ -38,25 +47,29 @@
   import Lightbox from "./Lightbox.svelte";
   import { RenderContext } from "../lib/markdown/anchor.ts";
   import { absoluteStamp, ageAgo } from "../lib/questions.ts";
+  import { renderSource } from "../lib/markdown/source.ts";
+  import { followPageLink } from "../lib/markdown/pageLinks.ts";
   import { steady } from "../lib/steady.ts";
   import { useTicketRefs, type TicketRefs } from "../lib/ticketRefs.svelte.ts";
   import {
     applyOverlays,
-    buildCommentBody,
+    sameSpan,
     visibleComments,
     type AnchorSpan,
   } from "../lib/commentDoc.ts";
-  import { DOC_NAMES } from "../lib/documents.ts";
-  import { commentAdd, commentDelete, commentEdit, commentSetStatus } from "../api/comments.ts";
+  import { textChanged, ticketComments, type CommentSubject } from "../lib/commentSubject.ts";
   import { getActiveProject } from "../api/project.ts";
-  import { invalidate } from "../state/queries.svelte.ts";
-  import type { AssetRow, CommentView, ContentTarget } from "../api/types.ts";
+  import type { AssetRow, CommentRow, ContentTarget } from "../api/types.ts";
 
   let {
-    id,
+    id = "",
     code = getActiveProject(),
-    target,
+    target = "desc",
+    subject: given,
     content = "",
+    revision = "",
+    page,
+    plain = false,
     comments = [],
     tombstones = [],
     showRemoved = false,
@@ -68,20 +81,30 @@
     onOpenAsset,
     refs,
     onToast = (_text: string) => {},
-    onRemoved = (_comment: CommentView) => {},
+    onRemoved = (_comment: CommentRow) => {},
+    onDraft = (_unsaved: boolean) => {},
+    onrendered,
   }: {
     /** The ticket id — comment mutations post against it. */
-    id: string;
+    id?: string;
     /** Its project. */
     code?: string | null;
     /** Which document this instance renders. */
-    target: ContentTarget;
+    target?: ContentTarget;
+    /** Instead of `id` and `target`: whose text this is. */
+    subject?: CommentSubject;
     /** The CANONICAL content to render (what a save lands). */
     content?: string;
+    /** What the server knows `content` by; a project document's hash. */
+    revision?: string;
+    /** A project document: how its links and images resolve. */
+    page?: PageHooks;
+    /** Show the source, a line at a time. */
+    plain?: boolean;
     /** The server's visible comment rows (every document; filtered here). */
-    comments?: CommentView[];
+    comments?: CommentRow[];
     /** This session's removal tombstones (visible only under the toggle). */
-    tombstones?: CommentView[];
+    tombstones?: CommentRow[];
     showRemoved?: boolean;
     /** TCK-0099: the comments filter's resolved level (closed rows). */
     showResolved?: boolean;
@@ -98,20 +121,29 @@
     /** TCK-ag4w: show ticket references, here and in the threads. */
     refs?: TicketRefs;
     onToast?: (text: string) => void;
-    onRemoved?: (comment: CommentView) => void;
+    /** A method, so that a caller may say which kind of row it gets. */
+    onRemoved?(comment: CommentRow): void;
+    /** Whether a comment is being written that would be lost. */
+    onDraft?: (unsaved: boolean) => void;
+    /** After each render, with its root. */
+    onrendered?: (root: HTMLElement) => void;
   } = $props();
+
+  const subject = $derived(given ?? ticketComments(id, target));
 
   // --- render + overlays ---------------------------------------------------------------
 
   let host: HTMLElement | undefined = $state();
   let warnings = $state<string[]>([]);
-  // The live RenderContext for selection mapping — null while locked.
+  // The live RenderContext for selection mapping — null while locked — and
+  // the revision of the text it is of.
   let ctx: RenderContext | null = null;
+  let ctxRevision = "";
 
   // A dirty pane is the editor preview: an id still being typed is not asked
   // for.
   const ticketRefs = useTicketRefs(
-    () => refs,
+    () => (plain ? undefined : refs),
     () => content,
     () => (locked ? 300 : 0),
   );
@@ -121,8 +153,8 @@
       locked
         ? []
         : visibleComments(
-            comments.filter((row) => row.target === target),
-            tombstones.filter((row) => row.target === target),
+            comments.filter((row) => subject.owns(row)),
+            tombstones.filter((row) => subject.owns(row)),
             showRemoved,
             showResolved,
           ),
@@ -136,16 +168,25 @@
     if (!hostEl) return;
     const rows = overlayRows;
     const scheme = theme.applied;
-    const result = renderDocument(content, document, { assetUrls });
+    const result = plain ? renderSource(content, document) : renderDocument(content, document, { assetUrls, page });
     // TCK-ag4w: the chips BEFORE the overlays, so a comment across an id
     // marks the pieces the chip left.
     void ticketRefs.key;
-    const context = new RenderContext(result.doc, ticketRefs.wrap(result.leaves, hostEl));
+    const leaves = ticketRefs.wrap(result.leaves, hostEl);
+    // What a project document hides (an HTML comment) is nothing to select
+    // or to mark.
+    const shown = page ? leaves.filter((leaf) => !leaf.node.parentElement?.closest(".md-hidden")) : leaves;
+    const context = new RenderContext(result.doc, shown);
     hostEl.replaceChildren(result.root);
     warnings = result.warnings;
     // Overlays split text nodes, so selection mapping MUST use the
     // post-overlay context applyOverlays returns (re-registered pieces).
-    ctx = locked ? null : applyOverlays(context, document, rows);
+    ctx = locked ? null : applyOverlays(context, document, rows, page ? result.root : undefined);
+    // Untracked: another revision of the same text is no new render.
+    untrack(() => {
+      ctxRevision = revision;
+      onrendered?.(result.root);
+    });
     // TCK-hg07: mermaid fences hydrate AFTER the overlays, and so do the
     // asset embeds of TCK-xfx1 (the passes add no text nodes, so the leaf
     // map above stays valid). This effect re-runs on every comment change —
@@ -208,13 +249,20 @@
 
   // --- selection → floating action -------------------------------------------------------
 
-  let action = $state<{ x: number; y: number; top: number; span: AnchorSpan } | null>(null);
+  /** A span, and the text it was selected in. */
+  interface Place {
+    span: AnchorSpan;
+    doc: string;
+    revision: string;
+  }
+
+  let action = $state<(Place & { x: number; y: number; top: number }) | null>(null);
 
   $effect(() => {
     const handler = (): void => {
       const hostEl = host;
       const context = ctx;
-      if (!hostEl || !context || locked || readonly || composer || thread) {
+      if (!hostEl || !context || locked || readonly || (composer && !outdated) || thread) {
         action = null;
         return;
       }
@@ -246,7 +294,7 @@
         typeof range.getBoundingClientRect === "function"
           ? range.getBoundingClientRect()
           : { left: 0, top: 0, bottom: 0 };
-      action = { x: rect.left, y: rect.bottom + 8, top: rect.top, span };
+      action = { x: rect.left, y: rect.bottom + 8, top: rect.top, span, doc: context.doc, revision: ctxRevision };
     };
     document.addEventListener("selectionchange", handler);
     return () => document.removeEventListener("selectionchange", handler);
@@ -266,34 +314,56 @@
 
   // --- the composer -----------------------------------------------------------------------
 
-  let composer = $state<{ span: AnchorSpan; x: number; y: number; text: string; saving: boolean } | null>(
-    null,
+  let composer = $state<
+    | (Place & {
+        x: number;
+        y: number;
+        text: string;
+        saving: boolean;
+        /** The revision the server no longer has. */
+        refused: string | null;
+      })
+    | null
+  >(null);
+
+  // The text moved on since the span was selected, and the span with it.
+  const outdated = $derived(
+    composer !== null &&
+      (composer.refused === revision ||
+        (composer.revision !== revision && !sameSpan(composer.doc, content, composer.span))),
   );
 
   function openComposer(): void {
     if (!action || locked || readonly) return;
+    const { span, doc, revision } = action;
     // (x, y) is the pre-clamped anchor point the Popover is placed from —
     // composerY keeps the flip-above-the-selection semantics (TCK-0069).
-    composer = { span: action.span, x: clampX(action.x), y: composerY(action), text: "", saving: false };
+    const at = { x: clampX(action.x), y: composerY(action) };
+    composer = { span, doc, revision, ...at, text: composer?.text ?? "", saving: false, refused: null };
     action = null;
     document.getSelection()?.removeAllRanges();
   }
 
   async function saveComposer(): Promise<void> {
-    if (!composer || composer.saving || locked || readonly) return;
+    if (!composer || composer.saving || locked || readonly || outdated) return;
     const text = composer.text;
     if (text.trim().length === 0) return; // the server refuses empty text; keep composing
     if (!placeholdersConfirmed(text)) return;
     composer.saving = true;
+    const sent = revision;
     try {
-      const created = await commentAdd(id, buildCommentBody(target, composer.span, text));
+      const created = await subject.add(composer.span, text, sent);
       // The mismatch hint rides the JSON payload (extraction wins) — surfaced, never silent.
-      const warning = (created as CommentView & { warning?: string }).warning;
-      if (warning) onToast(warning);
+      if (created.warning) onToast(created.warning);
       composer = null;
-      invalidate(`/api/tasks/${id}`); // the refetched row IS the authority (range may be corrected)
+      subject.changed(); // the refetched row IS the authority (range may be corrected)
     } catch (error) {
-      onToast(`comment failed: ${(error as Error).message}`);
+      if (textChanged(error)) {
+        if (composer) composer.refused = sent;
+        subject.changed();
+      } else {
+        onToast(`comment failed: ${(error as Error).message}`);
+      }
       // The composer may have been closed while the request was in flight.
       if (composer) composer.saving = false;
     }
@@ -303,12 +373,14 @@
   // the composer (the thread's edit) it started in: reopened on another
   // selection, it is another draft.
   let composerArea = $state<HTMLTextAreaElement | null>(null);
-  function composerSurface(): InsertSurface {
+  function composerSurface(): InsertSurface | null {
+    const ticket = subject.ticket;
+    if (ticket === null) return null;
     const span = composer?.span;
     const own = (): boolean => composer !== null && composer.span === span;
     return {
       code,
-      ticket: id,
+      ticket,
       read: () => (composer !== null && own() ? composer.text : null),
       write: (text) => {
         if (composer !== null && own()) composer.text = text;
@@ -318,12 +390,14 @@
   }
 
   let editArea = $state<HTMLTextAreaElement | null>(null);
-  function editSurface(): InsertSurface {
+  function editSurface(): InsertSurface | null {
+    const ticket = subject.ticket;
+    if (ticket === null) return null;
     const comment = thread?.id;
     const own = (): boolean => editing && thread?.id === comment;
     return {
       code,
-      ticket: id,
+      ticket,
       read: () => (own() ? editText : null),
       write: (text) => {
         if (own()) editText = text;
@@ -345,15 +419,24 @@
   });
 
   const pool = $derived([
-    ...comments.filter((row) => row.target === target),
-    ...tombstones.filter((row) => row.target === target),
+    ...comments.filter((row) => subject.owns(row)),
+    ...tombstones.filter((row) => subject.owns(row)),
   ]);
   const threadRow = $derived.by(() => {
     const open = thread;
     return open ? (pool.find((row) => row.id === open.id) ?? null) : null;
   });
 
-  function openThread(commentId: string, at: { x: number; y: number }): void {
+  // A comment being written would be lost with this component.
+  const unsaved = $derived(
+    (composer !== null && composer.text.trim() !== "") ||
+      (editing && threadRow !== null && editText !== threadRow.text),
+  );
+  $effect(() => onDraft(unsaved));
+  $effect(() => () => onDraft(false));
+
+  /** Open a thread at a place of the page that is not in the text. */
+  export function openThread(commentId: string, at: { x: number; y: number }): void {
     thread = { id: commentId, x: at.x, y: at.y };
     editing = false;
     action = null;
@@ -392,6 +475,13 @@
       return;
     }
     const hit = (event.target as Element | null)?.closest("[data-comment-id]");
+    if (page) {
+      // A link under a comment is still a link; the comment's own marker is
+      // not part of it.
+      const marker = hit?.getAttribute("data-testid") === "comment-marker";
+      if (marker) event.preventDefault();
+      else if (followPageLink(event) || (event.target as Element | null)?.closest("a[href]")) return;
+    }
     if (!hit) return;
     const commentId = hit.getAttribute("data-comment-id");
     if (!commentId) return;
@@ -425,7 +515,7 @@
     try {
       await op();
       editing = false;
-      invalidate(`/api/tasks/${id}`);
+      subject.changed();
     } catch (error) {
       onToast(`comment op failed: ${(error as Error).message}`);
     } finally {
@@ -435,12 +525,12 @@
 
   function closeThread(): void {
     if (!threadRow) return;
-    void run(() => commentSetStatus(id, threadRow!.id, "closed"));
+    void run(() => subject.setStatus(threadRow!.id, "closed"));
   }
 
   function reopenThread(): void {
     if (!threadRow) return;
-    void run(() => commentSetStatus(id, threadRow!.id, "open"));
+    void run(() => subject.setStatus(threadRow!.id, "open"));
   }
 
   function startEdit(): void {
@@ -452,14 +542,14 @@
   function saveEdit(): void {
     if (!threadRow || editText.trim().length === 0) return;
     if (!placeholdersConfirmed(editText, threadRow.text)) return;
-    void run(() => commentEdit(id, threadRow!.id, editText));
+    void run(() => subject.edit(threadRow!.id, editText));
   }
 
   function removeThread(): void {
     if (!threadRow) return;
     const row = threadRow;
     void run(async () => {
-      const removed = (await commentDelete(id, row.id)) as CommentView | null;
+      const removed = await subject.remove(row.id);
       // The DELETE data is the removed row (deleted_at set) — the only
       // removed-comment view the API ever serves, kept as the tombstone.
       if (removed && typeof removed === "object" && removed.id) onRemoved(removed);
@@ -525,7 +615,7 @@
   }
 </script>
 
-<section class="cdoc" data-testid="commentable-doc" data-target={target}>
+<section class="cdoc" data-testid="commentable-doc" data-target={subject.target}>
   {#if warnings.length > 0}
     <p class="md-warnings" data-testid="md-warnings">
       {warnings.length} rendering warning(s): {warnings.join("; ")}
@@ -554,7 +644,7 @@
     />
   {/if}
 
-  {#if action && !composer && !thread}
+  {#if action && (!composer || outdated) && !thread}
     <!-- TCK-0099: the themed secondary button (it was an inverted
          text-on-bg chip — a light slab in dark mode). -->
     <button
@@ -569,6 +659,7 @@
   {/if}
 
   {#if composer}
+    {@const composerAssets = composerSurface()}
     <Popover.Root
       open
       onOpenChange={(next) => {
@@ -586,7 +677,7 @@
         customAnchor={panelAnchor(composer.x, composer.y)}
         onInteractOutside={(event) => event.preventDefault()}
         data-testid="comment-composer"
-        data-target={target}
+        data-target={subject.target}
         role="dialog"
         aria-label="new comment"
       >
@@ -605,6 +696,7 @@
         </blockquote>
         <textarea
           bind:this={composerArea}
+          class:alone={!composerAssets}
           data-testid="comment-composer-text"
           placeholder="Comment (markdown)"
           value={composer.text}
@@ -613,8 +705,15 @@
           }}
           {@attach acceptFiles(() => (readonly ? null : composerSurface()))}
         ></textarea>
+        {#if outdated}
+          <p class="cdoc-outdated" role="status" data-testid="comment-composer-outdated">
+            The document changed here. Select the text again: what you wrote is kept.
+          </p>
+        {/if}
         <div class="cdoc-row">
-          <span class="cdoc-asset"><AssetPicker surface={composerSurface()} testid="comment-composer-asset" /></span>
+          {#if composerAssets}
+            <span class="cdoc-asset"><AssetPicker surface={composerAssets} testid="comment-composer-asset" /></span>
+          {/if}
           <button type="button" class="tk-btn tk-btn-secondary" data-testid="comment-composer-cancel" onclick={() => (composer = null)}>
             Cancel
           </button>
@@ -622,7 +721,7 @@
             type="button"
             class="tk-btn tk-btn-primary"
             data-testid="comment-composer-save"
-            disabled={composer.saving || composer.text.trim().length === 0}
+            disabled={composer.saving || outdated || composer.text.trim().length === 0}
             onclick={() => void saveComposer()}
           >
             {composer.saving ? "Saving…" : "Save"}
@@ -661,9 +760,9 @@
         <span
           class="cdoc-meta"
           data-testid="thread-meta"
-          title="{threadRow.id} · {absoluteStamp(threadRow.date)} · {threadRow.target} {threadRow.from}→{threadRow.to}"
+          title="{threadRow.id} · {absoluteStamp(threadRow.date)} · {subject.target} {threadRow.from}→{threadRow.to}"
         >
-          {ageAgo(threadRow.date)} · {DOC_NAMES[threadRow.target]}
+          {ageAgo(threadRow.date)} · {subject.name}
         </span>
         <button
           type="button"
@@ -683,12 +782,15 @@
           >{threadRow.status === "closed" ? "resolved" : threadRow.status}</span
         >
         {#if threadRow.drifted}<span class="chip drift" data-testid="thread-drifted">(drifted)</span>{/if}
+        {#if threadRow.file_missing}<span class="chip drift" data-testid="thread-file-missing">(file missing)</span>{/if}
         {#if threadRow.deleted_at}<span class="chip gone" data-testid="thread-removed">removed</span>{/if}
       </p>
       <blockquote class="cdoc-quote" data-testid="thread-src">{threadRow.src_text}</blockquote>
       {#if editing && !readonly}
+        {@const editAssets = editSurface()}
         <textarea
           bind:this={editArea}
+          class:alone={!editAssets}
           data-testid="thread-edit-text"
           value={editText}
           oninput={(event) => {
@@ -697,7 +799,9 @@
           {@attach acceptFiles(() => (readonly ? null : editSurface()))}
         ></textarea>
         <div class="cdoc-row">
-          <span class="cdoc-asset"><AssetPicker surface={editSurface()} testid="thread-edit-asset" /></span>
+          {#if editAssets}
+            <span class="cdoc-asset"><AssetPicker surface={editAssets} testid="thread-edit-asset" /></span>
+          {/if}
           <button type="button" class="tk-btn tk-btn-secondary" data-testid="thread-edit-cancel" onclick={() => (editing = false)}>
             Cancel
           </button>
@@ -715,6 +819,9 @@
         <div class="cdoc-thread-text" data-testid="thread-text">
           <MarkdownView source={threadRow.text} {assetUrls} {assets} {onOpenAsset} {refs} />
         </div>
+        {#if threadRow.note}
+          <CloseNote row={threadRow} />
+        {/if}
         {#if !threadRow.deleted_at && !readonly}
           <div class="cdoc-row">
             {#if threadRow.status === "open"}
@@ -750,6 +857,18 @@
   .cdoc-host :global(.md-render) {
     line-height: 1.5;
     overflow-wrap: anywhere;
+  }
+  /* TCK-qg4r: a document's source, for one too dense to render. */
+  .cdoc-host :global(.md-source) {
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+    white-space: pre-wrap;
+  }
+  .cdoc-host :global(.md-source > div) {
+    min-height: 1.5em;
   }
   .cdoc-host :global(.md-render pre) {
     background: var(--tk-bg);
@@ -875,7 +994,7 @@
     background: var(--tk-surface-raised);
     box-shadow: var(--tk-shadow-pop);
     position: fixed;
-    z-index: 150;
+    z-index: 161; /* over a composer whose text is selected again */
   }
   /* TCK-0069: the panel div itself is rendered by bits-ui (the class prop
      arrives verbatim — no Svelte scope hash), so its rules are reached
@@ -930,6 +1049,15 @@
     min-height: 5rem;
     padding: var(--tk-space-2);
     resize: vertical;
+  }
+  /* As wide as the asset button beside Save makes it. */
+  .cdoc textarea.alone {
+    min-width: 16rem;
+  }
+  .cdoc-outdated {
+    color: var(--tk-danger);
+    font-size: var(--tk-font-size-sm);
+    margin: 0;
   }
   .cdoc-row {
     display: flex;

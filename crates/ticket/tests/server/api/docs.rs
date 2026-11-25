@@ -81,6 +81,7 @@ fn the_documents_routes_list_describe_and_serve() {
             "stamp": files[1]["stamp"],
             "hash": ticket::hashes::file_hash(b"---\nx: 1\n---\n# Spaced\n"),
             "content": "---\nx: 1\n---\n# Spaced\n",
+            "comments": [],
         })
     );
     // No text for what is not UTF-8 markdown of a readable size.
@@ -110,6 +111,7 @@ fn a_project_without_git_says_why_it_has_no_documents() {
             "reason": "this project is not in a git repository",
             "task_dir": "docs/tasks",
             "files": [],
+            "comments": {},
         })
     );
     let (code, body) = status(
@@ -284,8 +286,12 @@ fn a_slow_git_does_not_hold_up_the_project() {
     let port = server.port;
 
     let slow = std::thread::spawn(move || {
-        ["docs", "docs/file?path=README.md"]
-            .map(|route| http_get(port, &format!("/api/projects/TCK/{route}")).status)
+        [
+            "docs",
+            "docs/file?path=README.md",
+            "docs/comments?path=README.md",
+        ]
+        .map(|route| http_get(port, &format!("/api/projects/TCK/{route}")).status)
     });
     let waited = Instant::now();
     while !asked.exists() {
@@ -297,7 +303,7 @@ fn a_slow_git_does_not_hold_up_the_project() {
     create(port, "While git hangs");
     assert!(!slow.is_finished());
     std::fs::write(&go, "").expect("go");
-    assert_eq!(slow.join().expect("slow"), [200, 200]);
+    assert_eq!(slow.join().expect("slow"), [200, 200, 200]);
 }
 
 #[test]

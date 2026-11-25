@@ -5,6 +5,12 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-qg4r — Comment on a document in the web UI.** Select text in one of the
+  project's markdown files and comment on it, as on a ticket: marks, threads,
+  resolve, reopen, edit, remove. A close from the CLI shows live, with its note.
+  The tree counts the open ones; those of a document that is gone are listed
+  too. A document that changes while you write keeps what you wrote and asks for
+  the place again when that moved.
 - **TCK-2gjd — Comments on documents, for the agent.** `ticket doc comment
   list` prints the open comments on the project's markdown files, each with
   its text, where that is in the checkout you are in, and what it says;

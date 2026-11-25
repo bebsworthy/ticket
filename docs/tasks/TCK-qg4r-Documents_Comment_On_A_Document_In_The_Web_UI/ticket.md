@@ -3,9 +3,9 @@ id: TCK-qg4r
 
 title: 'Documents: comment on a document in the web UI'
 
-status: backlog
-closed:
-status_changed: 2026-11-24T21:40:02Z
+status: done
+closed: 2026-11-25T02:30:55Z
+status_changed: 2026-11-25T02:30:55Z
 
 theme: web-ui
 
@@ -19,7 +19,7 @@ related: []
 
 parent: TCK-z6jt
 
-rank: 7340032
+rank:
 ---
 
 # Description

@@ -36,6 +36,7 @@ const PATHS: &[&str] = &[
     "/api/projects/TCK/docs",
     "/api/projects/TCK/docs/file?path=README.md",
     "/api/projects/TCK/docs/raw?path=README.md",
+    "/api/projects/TCK/docs/comments",
     "/api/questions",
     "/api/lookup?q=x",
     "/api/events",

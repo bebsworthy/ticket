@@ -3,13 +3,14 @@
 //
 // Wire contract (server/events.rs): `text/event-stream` with named events
 // `hello | task | comment | question | theme | link | asset | stream | changes |
-// sync | gap`, each
+// doc_comment | sync | gap`, each
 // `id:`-carrying JSON `data:` of IDENTITY (never content — refetch).
 //
 //   hello {"project","snapshot","fallback":{"poll_ms":10000}}
 //   task/comment/question/theme/link/asset {"type","kind","id"?,"ticket"?,"rev"?}
 //   stream {"type":"stream","kind":"changed"}       // TCK-0138, id-less
 //   changes {"type":"changes","kind":"seen"}        // TCK-sscm, id-less
+//   doc_comment {"type":"doc_comment","kind":"changed"}  // TCK-qg4r, id-less
 //   sync {"type":"sync","summary":{"conflicts","missing","extra"}}
 //   gap  {"type":"gap","missed"?,"reason"?}   // refetch everything visible
 //
@@ -41,7 +42,8 @@
 // sync -> banner + everything visible; gap -> everything visible; stream
 // (TCK-0138) -> /api/streams, which task and link events also refresh (stream
 // states and blockers derive from ticket status and links); task, comment,
-// question and changes -> /api/changes (TCK-sscm). Board
+// question and changes -> /api/changes (TCK-sscm); doc_comment -> /api/docs
+// (TCK-qg4r). Board
 // badges (TCK-0097: open-question counts + blocker counts ride the
 // `GET /api/tasks` ROWS — the per-card `/api/badges/<id>` show fetches
 // are gone) refresh with the lists: question events add a LIST-only edge
@@ -69,7 +71,7 @@ export interface HelloEvent {
 }
 
 export interface ChangeEvent {
-  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "stream" | "changes" | "sync";
+  type: "task" | "comment" | "question" | "theme" | "link" | "asset" | "stream" | "changes" | "doc_comment" | "sync";
   kind?: string;
   id?: string;
   ticket?: string;
@@ -454,6 +456,9 @@ export class ProjectFeed extends EventFeed<SseEvent> {
         break;
       case "stream":
         invalidate("/api/streams");
+        break;
+      case "doc_comment":
+        invalidate("/api/docs");
         break;
       case "sync":
         this.syncNotice = event.summary ?? { conflicts: 0, missing: 0, extra: 0 };

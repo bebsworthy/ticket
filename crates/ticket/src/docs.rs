@@ -523,7 +523,7 @@ fn entry(path: String, place: &Place, shown: &Option<BTreeSet<Vec<u8>>>) -> Opti
 }
 
 /// Modification time in nanoseconds and size.
-fn stamp(meta: &Metadata) -> String {
+pub fn stamp(meta: &Metadata) -> String {
     let nanos = meta
         .modified()
         .ok()

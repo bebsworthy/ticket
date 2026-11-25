@@ -73,6 +73,54 @@ fn cli_subprocess_writes_surface() {
     assert_eq!(frame.data_json()["id"], json!(r("TCK-0002")));
 }
 
+/// TCK-qg4r: the comments on documents are in a file, not in the database:
+/// a CLI write to it and the server's own each announce one `doc_comment`,
+/// and nothing else.
+#[test]
+fn a_moved_document_comment_log_is_announced_once() {
+    if !common::require_git() {
+        return;
+    }
+    let server = Server::spawn(ServeOpts::new("TCK"));
+    common::git(&server.root, &["init", "-q", "-b", "main"]);
+    let text = "# Guide\n";
+    std::fs::write(server.root.join("GUIDE.md"), text).expect("write");
+    let sentinel = server.sentinel();
+    let mut client = SseClient::connect(server.port, &[]);
+    let _ = client.next_frame(EXPECT); // hello
+    settle(&mut client, &server, &sentinel);
+
+    let announced = |client: &mut SseClient| {
+        let frame = client.next_named("doc_comment", EXPECT).expect("event");
+        assert_eq!(
+            frame.data_json(),
+            json!({ "type": "doc_comment", "kind": "changed" })
+        );
+        assert_quiet(client, &server, &sentinel);
+    };
+    let added = api(
+        &server,
+        "POST",
+        "/api/projects/TCK/docs/comments",
+        json!({
+            "path": "GUIDE.md",
+            "hash": ticket::hashes::file_hash(text.as_bytes()),
+            "from": "L1-C3",
+            "to": "L1-C8",
+            "text": "Which?",
+        }),
+    );
+    announced(&mut client);
+    let id = added.json()["data"]["id"].as_str().expect("id").to_string();
+    cli(&server, &["doc", "comment", "close", &id], None);
+    announced(&mut client);
+    cli(&server, &["doc", "comment", "reopen", &id], None);
+    announced(&mut client);
+    // A checkout that takes the log away is a move too.
+    std::fs::remove_file(server.root.join("docs/tasks/_docs/comments.jsonl")).expect("rm");
+    announced(&mut client);
+}
+
 /// TCK-6whs: a heartbeat keeps the revision, so the watcher tells it by the
 /// lease: every one is an `updated`, also right after the claim's own.
 #[test]

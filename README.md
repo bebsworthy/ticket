@@ -181,7 +181,8 @@ with markdown editing, anchored comments on the rendered document, a questions
 inbox for answering agents (per project, and `/q` over all of them), themes,
 a status-history timeline, the streams, and a ⌘K command palette that also
 opens any ticket or question of any project by a pasted or partial id. Docs
-shows the project's markdown, as git sees it, with relative links that work.
+shows the project's markdown, as git sees it, with relative links that work and
+comments on it.
 Every view updates live over SSE, including after CLI writes and `git pull`. The
 same server exposes a JSON API with the CLI's envelope: project routes live
 under `/api/projects/<CODE>/…` (no default project), plus the global

@@ -9,14 +9,14 @@
   // No event tells that a file changed: the list is fetched every few seconds
   // (lib/projectDocs.svelte.ts), and the open document when its stamp did.
   import { untrack } from "svelte";
-  import type { DocEntry } from "../api/projectDocs.ts";
+  import type { DocEntry, DocList } from "../api/projectDocs.ts";
   import { docHref, docIndex, nameOf } from "../lib/docLinks.ts";
   import { noteScroll, scrollToRestore } from "../lib/docScroll.ts";
   import { layout } from "../lib/layout.svelte.ts";
   import { findAnchor } from "../lib/markdown/slugs.ts";
-  import { docTree, folderAt, foldersOf, type DocFolder } from "../lib/projectDocs.ts";
+  import { docTree, folderAt, foldersOf, othersCommented, type DocFolder } from "../lib/projectDocs.ts";
   import { useDocList, watchDocList } from "../lib/projectDocs.svelte.ts";
-  import { isPlainClick, router } from "../lib/router.svelte.ts";
+  import { isPlainClick, parseRoute, router } from "../lib/router.svelte.ts";
   import { steady } from "../lib/steady.ts";
   import { trackMounted } from "../state/queries.svelte.ts";
   import Icon from "../components/Icon.svelte";
@@ -38,7 +38,15 @@
     };
   });
 
-  const data = $derived.by(steady(() => list.data ?? null));
+  /** A comment is being written: its document stays on the page. */
+  let drafting = $state(false);
+  let held: DocList | null = null;
+  const data = $derived.by(
+    steady(() => {
+      if (!drafting || held === null) held = list.data ?? null;
+      return held;
+    }),
+  );
   const files: readonly DocEntry[] = $derived(data?.files ?? []);
   const inTree = $derived(files.filter((file) => !file.excluded));
   // Without the stamps: an edited file changes no link.
@@ -49,6 +57,7 @@
 
   let filter = $state("");
   const narrow = $derived(layout.phone || layout.underRem(60, true));
+  const find = (wanted: string): DocEntry | undefined => list.data?.files.find((file) => file.path === wanted);
   const listed = $derived(files.find((file) => file.path === path));
 
   /** The folder at `path`, with what the tree shows of it, or else with what
@@ -65,6 +74,29 @@
     if (!isPlainClick(event)) return;
     event.preventDefault();
     router.go(href);
+  }
+
+  // --- comments -------------------------------------------------------------------
+
+  /** The open ones per document, also while `data` is held. */
+  const counts = $derived.by(steady(() => list.data?.comments ?? {}));
+  const others = $derived(othersCommented(files, counts));
+
+  $effect(() => {
+    router.setLeaveGuard((to) => {
+      const route = to === null ? null : parseRoute(new URL(to, location.origin).pathname);
+      const stays = route?.name === "docs" && route.code === code && route.path === path;
+      return drafting && !stays ? "This comment is not saved — leave and lose it?" : null;
+    });
+    return () => router.setLeaveGuard(null);
+  });
+
+  let toasts = $state.raw<{ id: number; text: string }[]>([]);
+  let toastSeq = 0;
+  function toast(text: string): void {
+    const id = ++toastSeq;
+    toasts = [...toasts, { id, text }];
+    setTimeout(() => (toasts = toasts.filter((row) => row.id !== id)), 6000);
   }
 
   // --- where to scroll ------------------------------------------------------------
@@ -125,7 +157,12 @@
   }
 </script>
 
-<svelte:window onscroll={onScroll} />
+<svelte:window
+  onscroll={onScroll}
+  onbeforeunload={(event) => {
+    if (drafting) event.preventDefault();
+  }}
+/>
 
 {#snippet head()}
   <div class="head">
@@ -149,11 +186,11 @@
 {#if data?.available}
   <div class="docs" class:narrow>
     {#if !narrow}
-      <aside class="side"><ProjectDocsTree code={project} files={inTree} current={path} bind:filter /></aside>
+      <aside class="side"><ProjectDocsTree code={project} files={inTree} {counts} {others} current={path} bind:filter /></aside>
     {/if}
-    {#if narrow && path === ""}
+    {#if narrow && path === "" && !drafting}
       <div class="page plain">
-        <ProjectDocsTree code={project} files={inTree} current={path} bind:filter big />
+        <ProjectDocsTree code={project} files={inTree} {counts} {others} current={path} bind:filter big />
       </div>
     {:else}
       <div class="page" bind:this={content}>
@@ -163,11 +200,32 @@
           </a>
         {/if}
         {@render head()}
+        {#if list.data?.comments_error}
+          <p class="notice" role="status" data-testid="docs-comments-error">
+            The comments on the documents cannot be read: {list.data.comments_error}
+          </p>
+        {/if}
         {#key path}
           {#if folder}
-            <ProjectDocsFolder code={project} {folder} index={links} onrendered={onRendered} />
+            <ProjectDocsFolder
+              code={project}
+              {folder}
+              {find}
+              index={links}
+              onrendered={onRendered}
+              onDraft={(unsaved) => (drafting = unsaved)}
+              onToast={toast}
+            />
           {:else}
-            <ProjectDocsFile code={project} {path} {listed} index={links} onrendered={onRendered} />
+            <ProjectDocsFile
+              code={project}
+              {path}
+              listed={find(path)}
+              index={links}
+              onrendered={onRendered}
+              onDraft={(unsaved) => (drafting = unsaved)}
+              onToast={toast}
+            />
           {/if}
         {/key}
       </div>
@@ -184,6 +242,12 @@
 {:else}
   <p class="loading">Loading…</p>
 {/if}
+
+<div class="toasts" aria-live="polite">
+  {#each toasts as entry (entry.id)}
+    <div class="toast" data-testid="docs-toast">{entry.text}</div>
+  {/each}
+</div>
 
 <style>
   .docs {
@@ -258,6 +322,42 @@
     gap: 6px;
     padding: 12px 14px;
     text-decoration: none;
+  }
+  /* Inset like the text, in the danger ink of the file's other problems. */
+  .notice {
+    border: 1px solid var(--tk-danger);
+    border-radius: var(--tk-radius);
+    color: var(--tk-danger);
+    font-size: var(--tk-font-size-sm);
+    margin: 14px 32px 0;
+    max-width: calc(46rem - 64px);
+    overflow-wrap: anywhere;
+    padding: 8px 12px;
+  }
+  /* As on a ticket's page. */
+  .toasts {
+    bottom: calc(var(--tk-space-4) + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    gap: var(--tk-space-2);
+    position: fixed;
+    right: calc(var(--tk-space-4) + env(safe-area-inset-right, 0px));
+    z-index: 450;
+  }
+  .toast {
+    background: var(--tk-text);
+    border-radius: var(--tk-radius);
+    color: var(--tk-bg);
+    font-family: var(--tk-font-mono);
+    font-size: var(--tk-font-size-sm);
+    max-width: min(34rem, calc(100vw - 2 * var(--tk-space-4)));
+    overflow-wrap: anywhere;
+    padding: var(--tk-space-2) var(--tk-space-3);
+  }
+  @media (max-width: 48rem) {
+    .notice {
+      margin: 12px 16px 0;
+    }
   }
   .narrow .head {
     border-bottom: 0;

@@ -55,6 +55,14 @@ describe("router.leave", () => {
     push.mockRestore();
   });
 
+  it("the guard is told where a path leads", () => {
+    const guard = vi.fn((_to: string | null) => null);
+    router.setLeaveGuard(guard);
+    router.go("/TCK/docs/a.md#b");
+    router.leave(() => {});
+    expect(guard.mock.calls).toEqual([["/TCK/docs/a.md#b"], [null]]);
+  });
+
   it("`then` runs once there when nothing is asked", () => {
     const then = vi.fn(() => expect(router.route).toEqual({ name: "themes", code: "TCK" }));
     router.go("/TCK/themes", then);

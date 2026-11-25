@@ -63,6 +63,9 @@ export interface LeaveRequest {
   run: () => void;
 }
 
+/** The question before going to `to` (null: elsewhere than a path), if any. */
+export type LeaveGuard = (to: string | null) => string | null;
+
 /** A shortcode-shaped first segment (letters + digits, letter first). */
 const SHORTCODE = /^[A-Za-z][A-Za-z0-9]*$/;
 /** `<CODE>-<suffix>` — a hash id (`TCK-k3v9`, TCK-0128) or a legacy number
@@ -202,7 +205,7 @@ class Router {
   // navigation only (beforeunload covers reload/close). It gives the
   // question to ask, or null when nothing would be lost; popstate/back
   // cannot be cancelled and stays unguarded — LOGGED as a v1 boundary.
-  private leaveGuard: (() => string | null) | null = null;
+  private leaveGuard: LeaveGuard | null = null;
   /** The question being asked (TCK-hr1p), if any. */
   leaving = $state.raw<LeaveRequest | null>(null);
 
@@ -246,16 +249,17 @@ class Router {
 
   /** Install/replace the leave guard (null clears — route teardown: what
    * it was asking is dropped). */
-  setLeaveGuard(guard: (() => string | null) | null): void {
+  setLeaveGuard(guard: LeaveGuard | null): void {
     this.leaveGuard = guard;
     if (guard === null) this.leaving = null;
   }
 
   /** Do `run`, which takes the current view away (TCK-0111: a peek's swap
    * or close too): now when the leave guard has no question, else on the
-   * answer Leave. Never do early what only follows a move that happens. */
-  leave(run: () => void): void {
-    const question = this.leaveGuard?.() ?? null;
+   * answer Leave. Never do early what only follows a move that happens.
+   * `to`: the path it goes to, if that is what it does. */
+  leave(run: () => void, to: string | null = null): void {
+    const question = this.leaveGuard?.(to) ?? null;
     if (question === null) run();
     else this.ask(question, run);
   }
@@ -301,7 +305,7 @@ class Router {
       history.pushState(state, "", path);
       this.set(current());
       then?.();
-    });
+    }, path);
   }
 
   /** Replace without history (the root -> primary redirect). One ticket

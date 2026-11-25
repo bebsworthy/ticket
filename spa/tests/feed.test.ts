@@ -237,6 +237,20 @@ describe("ProjectFeed: events and the invalidation map", () => {
     feed.stop();
   });
 
+  it("doc_comment -> the documents and their list (TCK-qg4r); a ticket's comment leaves them", async () => {
+    const list = probe("TCK|/api/docs");
+    const file = probe("TCK|/api/docs/file?path=a.md");
+    const feed = liveFeed([
+      frame("hello", { type: "hello", fallback: { poll_ms: 10_000 } }, 0),
+      frame("doc_comment", { type: "doc_comment", kind: "changed" }, 1),
+      frame("comment", { type: "comment", ticket: "TCK-0001" }, 2),
+    ]);
+    feed.start("TCK");
+    await vi.advanceTimersByTimeAsync(20);
+    expect([list.calls(), file.calls()]).toEqual([2, 2]);
+    feed.stop();
+  });
+
   it("task, comment, question and a mark -> the changes panel (TCK-sscm), a burst as one refetch", async () => {
     const changes = probe("TCK|/api/changes");
     const feed = liveFeed([
