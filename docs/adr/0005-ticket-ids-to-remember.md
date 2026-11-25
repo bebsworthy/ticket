@@ -3,7 +3,7 @@
 - **Status:** accepted 2026-11-24 (q-hs27jn6, option 2): the recommendation below, **and
   letters-only ids for new tickets** now, without waiting for the self-test (§4 item 4).
   Implementation: TCK-22s1 (skill text), TCK-rzaz (partial ids for reads), TCK-xm9z
-  (letters-only ids). TCK-9hkw and TCK-xm9z are done. §1 to §3 and §5 are kept as written before the decision.
+  (letters-only ids). TCK-9hkw, TCK-xm9z and TCK-22s1 are done. §1 to §3 and §5 are kept as written before the decision.
 - **Date:** 2026-11-24 (facts checked on `main` @ `d8ea2c0`)
 - **Ticket:** TCK-f8z6. Follows TCK-0128 (hash ids), TCK-jvaf, TCK-ag4w, TCK-kzns. Depends
   on TCK-9hkw (partial-id search, backlog).

@@ -304,6 +304,18 @@ fn skill_md_teaches_the_report() {
     assert!(!SKILL_MD.contains("note\nin the spec that the answer may change it"));
 }
 
+/// TCK-22s1: the skill's etiquette asks for a ticket's id and title at its
+/// first mention in a message.
+#[test]
+fn skill_md_teaches_id_and_title_at_first_mention() {
+    let (_, etiquette) = SKILL_MD.split_once("\n## Workflow etiquette\n").unwrap();
+    let (etiquette, _) = etiquette.split_once("\n## ").unwrap();
+    let text = etiquette.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("**Name a ticket by its id and title.**"));
+    assert!(text.contains("first mention in the message, as plain text"));
+    assert!(text.contains("(PRJ-k3v9 Hash ticket ids), and the id alone after that."));
+}
+
 /// TCK-1fxx: an installed v1 block (the JSONL-era text) is replaced by the
 /// current block in place; the bytes around it survive exactly.
 #[test]

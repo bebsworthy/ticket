@@ -1,6 +1,6 @@
 # Ticket — Specification
 
-- **Version:** 0.9.83 (changelog at the end of this file)
+- **Version:** 0.9.84 (changelog at the end of this file)
 - **Date:** 2026-11-25
 - **Status:** Describes the shipped behavior (storage schema 28, markdown format 35). Ticket ids (`TCK-…`) and question ids (`q-…`) in the text record where a rule came from; the tracker holds the detail.
 
@@ -1199,7 +1199,7 @@ The pattern has no slash, so it matches the view in every ticket directory below
 
 ## 9. Skill / agent integration
 
-The shipped skill teaches the agent: the command tree, the markdown-first output convention, the question loop etiquette (ask via `question add`, don't stall waiting; resolve after acting), the question-writing standard (context, option detail, recommended, default, blocking, multiple) and answering a clarify flag, attaching agreed artifacts (an agreed mockup, diagram, schema or sample output goes on the ticket as an asset in the same turn — source over pictures, captioned with what was agreed and when, linked from the description or spec; a superseded version stays attached and the link moves to the new one; `asset replace` is for drafts and corrections), reporting the work (what to decide and report and what to ask before building; a decision's reason, undo cost and source; written while working and tidied before `move done`), the sync/conflict semantics of hand-edited mirrors, the comments on documents (look when work starts and when `changes` shows them; edit, then close with a note), and the `--json` escape hatch for programmatic use.
+The shipped skill teaches the agent: the command tree, the markdown-first output convention, the question loop etiquette (ask via `question add`, don't stall waiting; resolve after acting), the question-writing standard (context, option detail, recommended, default, blocking, multiple) and answering a clarify flag, attaching agreed artifacts (an agreed mockup, diagram, schema or sample output goes on the ticket as an asset in the same turn — source over pictures, captioned with what was agreed and when, linked from the description or spec; a superseded version stays attached and the link moves to the new one; `asset replace` is for drafts and corrections), reporting the work (what to decide and report and what to ask before building; a decision's reason, undo cost and source; written while working and tidied before `move done`), the sync/conflict semantics of hand-edited mirrors, the comments on documents (look when work starts and when `changes` shows them; edit, then close with a note), naming a ticket by its id and title at its first mention in a message to the human (plain text, so its id can be linked; the id alone after that), and the `--json` escape hatch for programmatic use.
 
 ---
 
@@ -1249,6 +1249,7 @@ remain postponed (`cargo dist plan` is dry-run only).
 
 ## Changelog
 
+- **0.9.84 (2026-11-25, TCK-22s1):** §9: the skill tells agents to write a ticket's id and title at its first mention in a message (ADR 0005). Skill text only: the instruction block stays v6; no CLI, storage, API or markdown format change.
 - **0.9.83 (2026-11-25, TCK-xm9z):** New tickets get letters-only ids (ADR 0005). §4.1: a new suffix is drawn from the 22 letters of the alphabet, with the length rule over 22 (4 up to 342 tickets, 5 up to 1605); §10 follows. The id shape, what every parser accepts, existing ids and aliases, and comment, question and asset ids (§4.2 says so) are unchanged; nothing migrates. No CLI, storage, API or markdown format change.
 - **0.9.82 (2026-11-25, TCK-cjwn):** A kept draft of a ticket's document knows the text it was made from. §7 "Ticket editor": new "a kept draft" (stale when that text changed, no save before the text is there, what is typed while a save is under way, Reload sources that cannot read); "Documents", "A document that changes while it is edited": the same rule, by the text instead of the hash. No CLI, storage, API or markdown format change.
 - **0.9.81 (2026-11-25, TCK-xrwq):** Documents are created in the web UI. §7 "Documents": "Creating" (`POST …/docs/file`, the path rule of a document that is not there yet, the `document_exists` refusal) and "A new document" (`?new`); "Request boundary": "What can be written" and `allowed_hosts` name it; "Routes" follows. §1. No CLI, storage or markdown format change.

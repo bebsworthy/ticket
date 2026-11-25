@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-22s1 — Agents write a ticket's id and title at first mention.** The skill
+  asks for both the first time a message to the human names a ticket, and the
+  id alone after that. The AGENTS.md/CLAUDE.md block is unchanged. **Upgrade:**
+  re-run `ticket skill install` for the new skill text.
 - **TCK-xm9z — New tickets get letters-only ids.** `TCK-mapk` instead of
   `TCK-w9zq`: easier to read, say and remember. Four letters up to 342 tickets
   in a project, then five (1,605), then six. Existing ids do not change, the two

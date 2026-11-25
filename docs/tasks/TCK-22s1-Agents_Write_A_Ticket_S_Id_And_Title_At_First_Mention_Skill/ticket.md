@@ -3,9 +3,9 @@ id: TCK-22s1
 
 title: 'Agents write a ticket''s id and title at first mention (skill text)'
 
-status: backlog
-closed:
-status_changed: 2026-11-25T00:19:01Z
+status: done
+closed: 2026-11-25T11:13:51Z
+status_changed: 2026-11-25T11:13:51Z
 
 theme: core
 
@@ -19,7 +19,7 @@ related: [TCK-f8z6]
 
 parent:
 
-rank: 7667712
+rank:
 ---
 
 # Description

@@ -284,6 +284,9 @@ Exit codes:
 11. Removing a ticket: `ticket task <ID> delete` is a soft delete that
     `restore` undoes. Never `--purge` — it destroys the ticket and its
     comments, questions and links for good; leave that to a human.
+12. **Name a ticket by its id and title.** When you write to your human, give
+    both at the ticket's first mention in the message, as plain text, not in
+    backticks (PRJ-k3v9 Hash ticket ids), and the id alone after that.
 
 ## Asking the human
 
