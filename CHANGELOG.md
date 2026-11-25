@@ -5,6 +5,10 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-tgeg — `skill install` adds no second copy of the block.** When
+  `CLAUDE.md` imports `AGENTS.md` (or is a symlink to it), the default for claude
+  is `AGENTS.md`; a file that already has the block is refreshed. Flags and typed
+  answers are followed as before.
 - **TCK-rzaz — The start of a ticket id is enough to read it.** `ticket task map`
   or `ticket task TCK-map brief` is `TCK-mapk`, when no other live ticket's id
   starts so: at least 3 characters, one of them a letter. Several matches are

@@ -24,6 +24,8 @@
 //! `<repo>/AGENTS.md` as the workspace instruction file; Claude Code docs
 //! put project skills in `.claude/skills/` with `CLAUDE.md` at the root;
 //! Cursor docs put project skills in `.cursor/skills/` and read `AGENTS.md`.
+//! A `CLAUDE.md` that imports `AGENTS.md` (or is the same file) leads claude
+//! to the block there (TCK-tgeg, `Instructions::default_for`).
 //! The table needed no adjustment. It lives in [`Agent::skill_path`] /
 //! [`Instructions::files`] precisely so a future convention shift is a
 //! one-place fix.
@@ -205,12 +207,58 @@ pub fn strip_block(text: &str) -> Result<(String, bool), TicketError> {
 /// `CLAUDE.md`. Read failures simply read as "not installed" — a hint must
 /// never fail a command.
 pub fn skill_installed(root: &Path) -> bool {
-    ["AGENTS.md", "CLAUDE.md"].iter().any(|name| {
-        std::fs::read_to_string(root.join(name))
-            .ok()
-            .and_then(|text| find_block(&text).ok().flatten())
-            .is_some()
-    })
+    ["AGENTS.md", "CLAUDE.md"]
+        .iter()
+        .any(|name| has_block(&root.join(name)))
+}
+
+/// Does the file hold the block, of any version? `false` when it cannot tell.
+fn has_block(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| find_block(&text).ok().flatten())
+        .is_some()
+}
+
+/// Are the project's `AGENTS.md` and `CLAUDE.md` one file (a symlink)?
+fn one_file(root: &Path) -> bool {
+    let real = |name: &str| root.join(name).canonicalize().ok();
+    real("CLAUDE.md").is_some_and(|claude| real("AGENTS.md") == Some(claude))
+}
+
+/// Does the text import the project's `AGENTS.md`, as Claude Code does it
+/// (`@AGENTS.md`)? Only a word of its own outside fenced code counts: an
+/// import that is missed costs a second block, one that is imagined the only
+/// one.
+fn imports_agents_md(text: &str) -> bool {
+    let mut fence: Option<&str> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        let mark = ["```", "~~~"]
+            .into_iter()
+            .find(|mark| line.starts_with(mark));
+        match (fence, mark) {
+            (None, Some(_)) => fence = mark,
+            (Some(open), Some(mark)) if open == mark => fence = None,
+            (Some(_), _) => {}
+            (None, None) => {
+                if line
+                    .split_whitespace()
+                    .any(|word| word == "@AGENTS.md" || word == "@./AGENTS.md")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Does Claude Code get `AGENTS.md` by reading `CLAUDE.md`?
+fn claude_reads_agents_md(root: &Path) -> bool {
+    one_file(root)
+        || std::fs::read_to_string(root.join("CLAUDE.md"))
+            .is_ok_and(|text| imports_agents_md(&text))
 }
 
 // --- targets ---------------------------------------------------------------------
@@ -260,18 +308,9 @@ impl Agent {
         }
         .join("SKILL.md")
     }
-
-    /// The instruction file this agent pairs with when `--instructions` is
-    /// omitted.
-    pub fn default_instructions(self) -> Instructions {
-        match self {
-            Agent::Zcode | Agent::Cursor => Instructions::Agents,
-            Agent::Claude => Instructions::Claude,
-        }
-    }
 }
 
-/// `--instructions` choice (also the union default for `--agent all`).
+/// `--instructions` choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instructions {
     Agents,
@@ -303,6 +342,37 @@ impl Instructions {
                      or none"
                 ),
             )),
+        }
+    }
+
+    /// The choice when `--instructions` is omitted (TCK-tgeg): what each
+    /// agent reads, and every file that has the block, so that none stays
+    /// old. Claude reads `CLAUDE.md`, which may be a way to `AGENTS.md`.
+    fn default_for(agents: &[Agent], root: &Path) -> Instructions {
+        let claude_md = root.join("CLAUDE.md");
+        let agents_md = root.join("AGENTS.md");
+        if one_file(root) {
+            // The file itself: a write would replace the link.
+            return if agents_md.is_symlink() && !claude_md.is_symlink() {
+                Instructions::Claude
+            } else {
+                Instructions::Agents
+            };
+        }
+        let mut in_claude = has_block(&claude_md);
+        let mut in_agents = has_block(&agents_md);
+        for agent in agents {
+            match agent {
+                Agent::Zcode | Agent::Cursor => in_agents = true,
+                Agent::Claude if in_claude => {}
+                Agent::Claude if claude_reads_agents_md(root) => in_agents = true,
+                Agent::Claude => in_claude = true,
+            }
+        }
+        match (in_agents, in_claude) {
+            (true, true) => Instructions::Both,
+            (true, false) => Instructions::Agents,
+            (false, _) => Instructions::Claude,
         }
     }
 
@@ -466,12 +536,8 @@ pub fn install_with(
         }
     };
 
-    // Decision 2: instruction files. Flag > prompt > per-agent default
-    // (`all` defaults to `both`, the union of the rows' pairings).
-    let default_instructions = match agents.as_slice() {
-        [only] => only.default_instructions(),
-        _ => Instructions::Both,
-    };
+    // Decision 2: instruction files. Flag > prompt > default.
+    let default_instructions = Instructions::default_for(&agents, root);
     let (instructions, instr_source) = match flag_instructions {
         Some(instructions) => (instructions, ChoiceSource::Flag),
         None => {
@@ -521,6 +587,10 @@ pub fn install_with(
         ));
     }
 
+    let via_agents_md = instructions == Instructions::Agents
+        && agents.contains(&Agent::Claude)
+        && claude_reads_agents_md(root);
+
     // Write the SKILL.md for every selected agent row.
     let mut skill_files = Vec::new();
     for agent in &agents {
@@ -556,6 +626,9 @@ pub fn install_with(
     let instr_detail = match instr_source {
         ChoiceSource::Flag => "flag".to_string(),
         ChoiceSource::Prompt => "prompt".to_string(),
+        ChoiceSource::Default if via_agents_md => {
+            format!("default for {} — CLAUDE.md reads AGENTS.md", data.agent)
+        }
         ChoiceSource::Default => format!("default for {}", data.agent),
     };
     let mut markdown = format!(

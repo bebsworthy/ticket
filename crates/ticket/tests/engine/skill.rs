@@ -397,6 +397,141 @@ fn non_tty_defaults_follow_the_heuristic_table_without_prompting() {
     assert!(!exists(&project.path().join("CLAUDE.md")));
 }
 
+/// TCK-tgeg: the default is what the agent reads and what has the block.
+#[test]
+fn the_default_instruction_file_is_the_one_that_serves_the_agent() {
+    let old = "<!-- ticket:skill:begin (v5) -->\nold\n<!-- ticket:skill:end -->\n";
+    let import = "@AGENTS.md\n";
+    // (agent, AGENTS.md, CLAUDE.md, the default); OLD stands for a block.
+    let cases: &[(&str, Option<&str>, Option<&str>, &str)] = &[
+        ("claude", None, None, "claude"),
+        ("claude", Some("# Rules\n"), None, "claude"),
+        ("claude", Some("# Rules\n"), Some("# Notes\n"), "claude"),
+        // The import leads to the block, there or to come.
+        ("claude", Some("OLD"), Some(import), "agents"),
+        ("claude", Some("# Rules\n"), Some(import), "agents"),
+        ("claude", None, Some("- @./AGENTS.md\n"), "agents"),
+        ("claude", None, Some("See @AGENTS.md first\n"), "agents"),
+        // A copy in CLAUDE.md is refreshed, none is added beside it.
+        (
+            "claude",
+            Some("# Rules\n"),
+            Some("@AGENTS.md\n\nOLD"),
+            "claude",
+        ),
+        ("claude", Some("OLD"), Some("@AGENTS.md\n\nOLD"), "both"),
+        // Without an import claude does not see the block in AGENTS.md.
+        ("claude", Some("OLD"), None, "both"),
+        // No import: fenced, in a word, another file.
+        ("claude", None, Some("```\n@AGENTS.md\n```\n"), "claude"),
+        (
+            "claude",
+            None,
+            Some("~~~\n```\n~~~\n@AGENTS.md\n"),
+            "agents",
+        ),
+        (
+            "claude",
+            None,
+            Some("me@AGENTS.md `@AGENTS.md`\n"),
+            "claude",
+        ),
+        ("claude", None, Some("@docs/AGENTS.md\n"), "claude"),
+        ("cursor", None, None, "agents"),
+        ("cursor", None, Some(import), "agents"),
+        ("zcode", None, Some("OLD"), "both"),
+        ("all", None, None, "both"),
+        ("all", Some("OLD"), Some(import), "agents"),
+    ];
+    for (agent, agents_md, claude_md, want) in cases {
+        let case = format!("{agent} {agents_md:?} {claude_md:?}");
+        let (home, project) = cli_sandbox();
+        for (name, text) in [("AGENTS.md", agents_md), ("CLAUDE.md", claude_md)] {
+            if let Some(text) = text {
+                fs::write(project.path().join(name), text.replace("OLD", old)).unwrap();
+            }
+        }
+        let files = || {
+            ["AGENTS.md", "CLAUDE.md"]
+                .map(|name| fs::read_to_string(project.path().join(name)).ok())
+        };
+        let before = files();
+        // What the prompt offers is what a run without one takes.
+        let mut offered = String::new();
+        let mut prompt = |choice: &PromptChoice| -> String {
+            offered = choice.default.clone();
+            "none".to_string()
+        };
+        let asked = opts(Some(agent), None, false);
+        install_with(project.path(), home.path(), &asked, true, &mut prompt).unwrap();
+        assert_eq!(&offered, want, "{case}");
+        assert_eq!(files(), before, "{case}");
+        let install = || {
+            let never = &mut never_prompt();
+            install_with(project.path(), home.path(), &asked, false, never).unwrap()
+        };
+        assert_eq!(install().data["instructions"], *want, "{case}");
+        // The chosen files have the current block, the others have none.
+        let chosen = [*want != "claude", *want != "agents"];
+        for (text, chosen) in files().iter().zip(chosen) {
+            let text = text.as_deref().unwrap_or_default();
+            let blocks = text.matches("ticket:skill:begin").count();
+            assert_eq!(blocks, usize::from(chosen), "{case}");
+            assert_eq!(text.contains(BLOCK_BEGIN), chosen, "{case}");
+        }
+        let after = files();
+        assert_eq!(install().data["instructions"], *want, "{case}: again");
+        assert_eq!(files(), after, "{case}: again");
+    }
+}
+
+#[test]
+fn the_default_says_that_claude_md_reads_agents_md_and_a_flag_wins() {
+    let (home, project) = cli_sandbox();
+    fs::write(project.path().join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
+    let install = |instructions| {
+        let opts = opts(Some("claude"), instructions, true);
+        let never = &mut never_prompt();
+        install_with(project.path(), home.path(), &opts, true, never)
+            .unwrap()
+            .markdown
+    };
+    let report = install(None);
+    assert!(
+        report.contains("instructions: agents (default for claude — CLAUDE.md reads AGENTS.md)"),
+        "{report}"
+    );
+    assert_eq!(read(&project.path().join("CLAUDE.md")), "@AGENTS.md\n");
+    let report = install(Some("claude"));
+    assert!(report.contains("instructions: claude (flag)"), "{report}");
+    assert!(read(&project.path().join("CLAUDE.md")).contains(BLOCK_BEGIN));
+}
+
+#[cfg(unix)]
+#[test]
+fn one_instruction_file_under_two_names_is_written_where_it_is() {
+    for (file, link, want) in [
+        ("AGENTS.md", "CLAUDE.md", "agents"),
+        ("CLAUDE.md", "AGENTS.md", "claude"),
+    ] {
+        for agent in ["claude", "cursor", "all"] {
+            let (home, project) = cli_sandbox();
+            fs::write(project.path().join(file), "# Rules\n").unwrap();
+            std::os::unix::fs::symlink(file, project.path().join(link)).unwrap();
+            for action in ["appended", "unchanged"] {
+                let opts = opts(Some(agent), None, true);
+                let never = &mut never_prompt();
+                let out = install_with(project.path(), home.path(), &opts, false, never).unwrap();
+                assert_eq!(out.data["instructions"], want, "{agent} {file}");
+                assert_eq!(out.data["instruction_files"][0]["action"], action);
+                assert!(project.path().join(link).is_symlink(), "{agent} {file}");
+            }
+            let text = read(&project.path().join(link));
+            assert_eq!(text.matches(BLOCK_BEGIN).count(), 1, "{agent} {file}");
+        }
+    }
+}
+
 #[test]
 fn detect_agent_directly() {
     let (_, project) = cli_sandbox();
