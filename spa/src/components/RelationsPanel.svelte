@@ -58,7 +58,7 @@
   import { lastLane } from "../lib/lastView.ts";
   import { isPlainClick, router } from "../lib/router.svelte.ts";
   import { consumeParentPicker, relationsCommands } from "../lib/relationsCommands.svelte.ts";
-  import { hintsOf, isClosedStatus, suggestedStatus } from "../lib/parents.ts";
+  import { hintsOf, isClosedStatus, openChildrenFirst, suggestedStatus } from "../lib/parents.ts";
   import { blockersOf, blockerText, blockingQuestionsOf, questionsText, waitingOn } from "../lib/readiness.ts";
   import { statusColor } from "../lib/statusColor.ts";
   import {
@@ -184,7 +184,9 @@
   let mismatch = $derived(
     children.length > 0 && suggestion !== null && status !== null && status !== suggestion,
   );
-  let shownChildren = $derived(expandedLists.children ? children : children.slice(0, CAP));
+  // TCK-zshp: open children lead, closed ones follow (each in wire order).
+  let orderedChildren = $derived(openChildrenFirst(children));
+  let shownChildren = $derived(expandedLists.children ? orderedChildren : orderedChildren.slice(0, CAP));
 
   let linkCount = $derived(
     links.blocks.length + links.blocked_by.length + links.related.length + children.length + (parent ? 1 : 0),

@@ -13,6 +13,7 @@ import {
   hintsOf,
   hintTexts,
   isMismatch,
+  openChildrenFirst,
   reconcileHint,
   stripRecipe,
   suggestedStatus,
@@ -54,6 +55,26 @@ describe("suggestedStatus (§4.4)", () => {
   it("with no open child: done when any child is done, else canceled", () => {
     expect(suggestedStatus(["canceled", "done"])).toBe("done");
     expect(suggestedStatus(["canceled", "canceled"])).toBe("canceled");
+  });
+});
+
+describe("openChildrenFirst (TCK-zshp)", () => {
+  it("puts open children before closed ones, each part in wire order", () => {
+    const rows = [
+      { id: "A", status: "done" },
+      { id: "B", status: "todo" },
+      { id: "C", status: "canceled" },
+      { id: "D", status: "idea" },
+      { id: "E", status: "doing" },
+    ];
+    expect(openChildrenFirst(rows).map((row) => row.id)).toEqual(["B", "D", "E", "A", "C"]);
+    expect(rows.map((row) => row.id)).toEqual(["A", "B", "C", "D", "E"]);
+  });
+
+  it("leaves an all-open or empty list as it is", () => {
+    expect(openChildrenFirst([])).toEqual([]);
+    const open = [{ id: "A", status: "backlog" }, { id: "B", status: "todo" }];
+    expect(openChildrenFirst(open)).toEqual(open);
   });
 });
 

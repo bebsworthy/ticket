@@ -5,6 +5,9 @@ lives in `docs/SPEC.md`; this file tracks the product.
 
 ## Unreleased — v1 complete (GATE-4 PASS, 2026-08-27; all four milestones, 31/31 tickets)
 
+- **TCK-zshp — Open children first.** A parent's Children list shows the
+  open children before the finished ones, so the fold after five shows the
+  work still to do.
 - **TCK-yj16 — A query language.** `ticket query 'is:ready status:todo
   modified:7d'` keeps the tickets that match every `key:value` term: fields,
   states, what a ticket has, dates, and links (`under:`, `blocks:`,

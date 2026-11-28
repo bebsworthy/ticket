@@ -49,6 +49,16 @@ export function isClosedStatus(status: string): boolean {
   return status === "done" || status === "canceled";
 }
 
+/** TCK-zshp: the panel's Children order — open children first, then the
+ * closed ones; each part keeps the wire's `(created_at, id)` order. So the
+ * work still to do leads, and the fold after five hides finished work. */
+export function openChildrenFirst<T extends { status: string }>(children: readonly T[]): T[] {
+  return [
+    ...children.filter((child) => !isClosedStatus(child.status)),
+    ...children.filter((child) => isClosedStatus(child.status)),
+  ];
+}
+
 /** §4.4: `null` without children; otherwise the most advanced OPEN child
  * status (idea < backlog < todo < doing); with no open child, `done` when
  * any child is done, else `canceled`. A status outside the six never
