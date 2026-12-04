@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticket — a task tracker for LLM coding agents</title>
+<meta name="description" content="One binary, one SQLite database per project, a git-friendly markdown mirror and a live web UI. Agents drive it from the CLI; humans answer in the browser.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root {
+  --bg: #ffffff; --bg-soft: #f6f8fa; --fg: #1f2328; --muted: #59636e;
+  --line: #d1d9e0; --accent: #0969da; --accent-fg: #ffffff; --code-bg: #f6f8fa;
+  --max: 1080px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --bg-soft: #151b23; --fg: #e6edf3; --muted: #9198a1;
+    --line: #30363d; --accent: #539bf5; --accent-fg: #0d1117; --code-bg: #151b23;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 0.875em; }
+:not(pre) > code { background: var(--code-bg); border: 1px solid var(--line); border-radius: 4px; padding: 0.05em 0.35em; }
+pre {
+  background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+  padding: 16px 18px; overflow-x: auto; line-height: 1.5; margin: 0;
+}
+pre .c { color: var(--muted); }
+.wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+
+header.top { border-bottom: 1px solid var(--line); }
+header.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 18px; color: var(--fg); }
+.brand:hover { text-decoration: none; }
+.brand svg { width: 26px; height: 26px; }
+.brand svg path { fill: var(--accent); }
+nav.links { display: flex; gap: 22px; font-size: 15px; }
+nav.links a { color: var(--muted); }
+nav.links a:hover { color: var(--fg); text-decoration: none; }
+
+.hero { padding: 72px 0 40px; text-align: center; }
+.hero h1 { font-size: clamp(34px, 5vw, 52px); line-height: 1.1; margin: 0 0 18px; letter-spacing: -0.02em; }
+.hero p.lede { font-size: 19px; color: var(--muted); max-width: 680px; margin: 0 auto 30px; }
+.cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.btn {
+  display: inline-block; padding: 10px 20px; border-radius: 6px; font-weight: 600; font-size: 15px;
+  border: 1px solid var(--line); color: var(--fg); background: var(--bg-soft);
+}
+.btn:hover { text-decoration: none; border-color: var(--muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+
+.shot { margin: 40px auto 0; max-width: var(--max); }
+.shot img { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,0.08); }
+
+section { padding: 64px 0; border-top: 1px solid var(--line); }
+section h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.01em; }
+section p.sub { color: var(--muted); margin: 0 0 32px; max-width: 720px; }
+
+.three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 22px; background: var(--bg-soft); }
+.card h3 { margin: 0 0 8px; font-size: 17px; }
+.card p { margin: 0; color: var(--muted); font-size: 15px; }
+
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+.split h3 { margin: 0 0 8px; font-size: 18px; }
+.split p { margin: 0 0 16px; color: var(--muted); }
+
+ul.features { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 32px; }
+ul.features li { padding-left: 22px; position: relative; color: var(--muted); font-size: 15px; }
+ul.features li::before { content: ""; position: absolute; left: 4px; top: 0.6em; width: 7px; height: 7px; border-radius: 2px; background: var(--accent); }
+ul.features li b { color: var(--fg); font-weight: 600; }
+
+.gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.gallery figure { margin: 0; }
+.gallery img { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 8px; }
+.gallery figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; }
+
+.note { border-left: 3px solid var(--accent); padding: 4px 0 4px 16px; color: var(--muted); font-size: 15px; }
+
+footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
+footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+
+@media (max-width: 820px) {
+  .three, .split, ul.features, .gallery { grid-template-columns: 1fr; }
+  nav.links a.hide-sm { display: none; }
+  .hero { padding-top: 48px; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./">
+      <svg viewBox="0 0 18 18" aria-hidden="true"><path fill-rule="evenodd" d="M2.5 4H15.5A1.5 1.5 0 0 1 17 5.5V7.2A1.8 1.8 0 0 0 17 10.8V12.5A1.5 1.5 0 0 1 15.5 14H2.5A1.5 1.5 0 0 1 1 12.5V10.8A1.8 1.8 0 0 0 1 7.2V5.5A1.5 1.5 0 0 1 2.5 4ZM5.3 6.2a.6 .6 0 0 1 1.2 0v.4a.6 .6 0 0 1-1.2 0zM5.3 8.8a.6 .6 0 0 1 1.2 0v.4a.6 .6 0 0 1-1.2 0zM5.3 11.4a.6 .6 0 0 1 1.2 0v.4a.6 .6 0 0 1-1.2 0z"/></svg>
+      Ticket
+    </a>
+    <nav class="links">
+      <a href="#how" class="hide-sm">How it works</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/bebsworthy/ticket/blob/main/docs/SPEC.md" class="hide-sm">Spec</a>
+      <a href="https://github.com/bebsworthy/ticket">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <h1>The task tracker your coding agents use</h1>
+    <p class="lede">One binary, one SQLite database per project, a git-friendly markdown mirror and a live web UI. Agents plan, claim and report from the CLI; you review and answer their questions in the browser.</p>
+    <div class="cta">
+      <a class="btn primary" href="#install">Install from source</a>
+      <a class="btn" href="https://github.com/bebsworthy/ticket">View on GitHub</a>
+    </div>
+    <div class="shot">
+      <img src="img/board.png" alt="The Ticket web UI: a board of tickets in backlog, todo, doing and done columns" width="1440" height="900">
+    </div>
+  </div>
+
+  <section id="how">
+    <div class="wrap">
+      <h2>Three parties, one source of truth</h2>
+      <p class="sub">Ticket is deliberately simple: a personal tracker built to be the primary interface between you and the agents working in your repository.</p>
+      <div class="three">
+        <div class="card">
+          <h3>Agents drive the CLI</h3>
+          <p>Markdown output by default, <code>--json</code> on every command, bulky payloads on stdin. Every write prints the updated ticket, so an agent verifies its work from the output alone.</p>
+        </div>
+        <div class="card">
+          <h3>Humans answer in the browser</h3>
+          <p><code>ticket serve</code> opens a board, ticket pages, a questions inbox and anchored comments. Every view updates live, including after CLI writes and <code>git pull</code>.</p>
+        </div>
+        <div class="card">
+          <h3>Git carries the state</h3>
+          <p>Each ticket is a directory of plain files under <code>docs/tasks/</code>, with merge rules and a field-level merge driver so clones and branches merge cleanly.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="loop">
+    <div class="wrap split">
+      <div>
+        <h3>The agent loop</h3>
+        <p>An agent claims the next ready ticket, reads a paste-ready brief, asks you a question when it needs a decision, and writes a report when it is done.</p>
+        <p>Questions are markdown with options. You pick one in the web UI; the agent sees the answer, acts on it and closes the loop.</p>
+        <p class="note">Ticket ids are short and random (<code>PRJ-mapk</code>), so clones and branches never collide.</p>
+      </div>
+<pre><span class="c"># first ready todo → yours, doing</span>
+ticket next --claim
+
+<span class="c"># meta, documents, questions, links</span>
+ticket task PRJ-mapk brief
+
+<span class="c"># ask the human, markdown on stdin</span>
+ticket task PRJ-mapk question add &lt;&lt;'EOF'
+# Cache per write, or debounce 500 ms?
+
+## Debounce (recommended)
+Sync back to 2.1 s; search can be ≤ 500 ms stale.
+
+## Per write
+Always fresh; sync stays slow.
+EOF
+
+<span class="c"># the human answered in the UI</span>
+ticket task PRJ-mapk question list --status answered
+
+<span class="c"># result, decisions, left out, checked</span>
+ticket task PRJ-mapk report template
+ticket task PRJ-mapk move done</pre>
+    </div>
+  </section>
+
+  <section id="ui">
+    <div class="wrap">
+      <h2>A web UI built for review</h2>
+      <p class="sub">Served from the same binary. Inside a project it opens that board; elsewhere, a picker of every registered project.</p>
+      <div class="gallery">
+        <figure>
+          <img src="img/ticket.png" alt="A ticket page with its description, spec, links and history" width="1440" height="900" loading="lazy">
+          <figcaption>Ticket pages: markdown editing, spec, report, links, assets and comments anchored to the text.</figcaption>
+        </figure>
+        <figure>
+          <img src="img/questions.png" alt="The questions inbox listing the questions agents have asked" width="1440" height="900" loading="lazy">
+          <figcaption>The questions inbox: every decision your agents are waiting on, per project or across all of them.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+      <h2>What's in the box</h2>
+      <p class="sub">The full surface is in <code>ticket --help</code> and every subcommand's <code>--help</code>.</p>
+      <ul class="features">
+        <li><b>Board order is priority.</b> Drag or use the keyboard; <code>ticket order</code> from the CLI.</li>
+        <li><b>Links.</b> blocks, blocked-by, related and parent; <code>ticket ready --explain</code> says why something can't start.</li>
+        <li><b>Query language.</b> <code>ticket query 'is:ready status:todo modified:7d'</code>, in the CLI and the UI's find field.</li>
+        <li><b>Claims with a TTL.</b> Heartbeat and reclaim, so work held by a dead agent can be taken over.</li>
+        <li><b>Streams.</b> Ordered lists of tickets for several parallel implementers.</li>
+        <li><b>Templates.</b> Description and spec skeletons for bugs, features and spikes.</li>
+        <li><b>Documents.</b> Browse, comment on and edit the project's markdown, with relative links that work.</li>
+        <li><b>Catching up.</b> <code>ticket changes --since HEAD~5</code> and a live activity feed.</li>
+        <li><b>Hand edits are never lost.</b> <code>ticket sync</code> imports them, or names the conflict and how to resolve it.</li>
+        <li><b>Similarity search.</b> Optional local embeddings: find tickets by meaning, nothing downloaded until you ask.</li>
+        <li><b>Agent skill.</b> <code>ticket skill install</code> sets up Claude Code, Cursor and others.</li>
+        <li><b>macOS menubar app.</b> Keeps the server running and shows how many questions wait for you.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap split">
+      <div>
+        <h2>Install</h2>
+        <p>Requires current stable Rust. Node 24 is needed to build the embedded web UI; a plain <code>cargo install</code> gives the full CLI and the JSON API, with a placeholder page in place of the UI.</p>
+        <p><code>just install</code> builds the UI first, embeds it, and turns on similarity search.</p>
+        <p>Then, in a project:</p>
+<pre>cd my-project
+ticket init PRJ          <span class="c"># config, database, docs/tasks/, merge rules</span>
+ticket skill install     <span class="c"># agent skill + AGENTS.md / CLAUDE.md block</span>
+ticket serve             <span class="c"># http://127.0.0.1:7878</span></pre>
+      </div>
+<pre>git clone https://github.com/bebsworthy/ticket
+cd ticket
+
+<span class="c"># CLI and JSON API</span>
+cargo install --path crates/ticket --locked
+
+<span class="c"># or: web UI embedded + embeddings</span>
+just install</pre>
+    </div>
+  </section>
+
+  <section id="security">
+    <div class="wrap">
+      <h2>Local by design</h2>
+      <p class="sub" style="margin-bottom:0">The server binds to loopback and has no login. To reach it from a phone, list a host name you control (Tailscale works well) and keep it private: anyone who can reach the server can read and change every registered project. The <a href="https://github.com/bebsworthy/ticket#from-a-phone">README</a> explains the setup and the risks.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Ticket · built largely by LLM coding agents, as an experiment in long-horizon development. <a href="https://github.com/bebsworthy/ticket/blob/main/docs/HISTORY.md">Read the history</a>.</span>
+    <span><a href="https://github.com/bebsworthy/ticket/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/bebsworthy/ticket/blob/main/docs/ARCHITECTURE.md">Architecture</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
