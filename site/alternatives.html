@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alternatives — task trackers for coding agents · Ticket</title>
+<meta name="description" content="An honest list of open-source task trackers, boards and planning tools for LLM coding agents, and who each one suits best.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./">
+      <svg viewBox="0 0 18 18" aria-hidden="true"><path fill-rule="evenodd" d="M2.5 4H15.5A1.5 1.5 0 0 1 17 5.5V7.2A1.8 1.8 0 0 0 17 10.8V12.5A1.5 1.5 0 0 1 15.5 14H2.5A1.5 1.5 0 0 1 1 12.5V10.8A1.8 1.8 0 0 0 1 7.2V5.5A1.5 1.5 0 0 1 2.5 4ZM5.3 6.2a.6 .6 0 0 1 1.2 0v.4a.6 .6 0 0 1-1.2 0zM5.3 8.8a.6 .6 0 0 1 1.2 0v.4a.6 .6 0 0 1-1.2 0zM5.3 11.4a.6 .6 0 0 1 1.2 0v.4a.6 .6 0 0 1-1.2 0z"/></svg>
+      Ticket
+    </a>
+    <nav class="links">
+      <a href="./" class="hide-sm">Home</a>
+      <a href="./#install">Install</a>
+      <a href="alternatives.html">Alternatives</a>
+      <a href="https://github.com/bebsworthy/ticket">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <h1>Alternatives</h1>
+    <p>Ticket is one answer to "where do my coding agents keep track of work?" It isn't the only good one, and for many setups another tool on this page fits better. This is a short guide to the field, written to help you choose rather than to sell Ticket.</p>
+    <p>Every project below is open source unless marked otherwise. Stars and activity were checked on the GitHub API on <b>5 December 2026</b>. Stars are only a rough signal; read the README before you adopt anything. Spotted a mistake or a missing project? <a href="https://github.com/bebsworthy/ticket/issues">Open an issue</a>.</p>
+    <ul class="toc">
+      <li><a href="#choose">Is Ticket right for you?</a></li>
+      <li><a href="#files">Markdown in your repo</a></li>
+      <li><a href="#local">Local database + UI</a></li>
+      <li><a href="#runners">Boards that run agents</a></li>
+      <li><a href="#specs">Plan and spec first</a></li>
+      <li><a href="#teams">Team trackers</a></li>
+      <li><a href="#classic">Classic tools</a></li>
+    </ul>
+  </div>
+
+  <section id="choose">
+    <div class="wrap">
+      <h2>Is Ticket right for you?</h2>
+      <p class="sub">What Ticket is: one Rust binary, a SQLite database per project, every ticket mirrored as plain files in <code>docs/tasks/</code> so git carries it, and a local web UI where you answer the questions your agents ask. It is built for one person steering agents on their own machine.</p>
+      <div class="pick">
+        <div class="card">
+          <h3>It probably fits if you</h3>
+          <ul>
+            <li>work alone, or with a few people sharing a git repo</li>
+            <li>want agents to ask you structured questions and wait for your decision</li>
+            <li>want tickets reviewable in pull requests, and a browser UI to read them</li>
+            <li>are happy to build from source (there are no packaged releases yet)</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Look elsewhere if you want</h3>
+          <ul>
+            <li>a board that <em>launches</em> agents in worktrees: see <a href="#runners">boards that run agents</a></li>
+            <li>a hosted, multi-user tracker with logins: see <a href="#teams">team trackers</a></li>
+            <li>no database at all, just files: see <a href="#files">markdown in your repo</a></li>
+            <li>an MCP-first tool: Ticket is CLI-first and ships no MCP server</li>
+            <li>a mature project with a large community: Beads and Backlog.md have one</li>
+          </ul>
+        </div>
+      </div>
+      <p class="note" style="margin-top:24px">Not the same project: <a href="https://github.com/wedow/ticket">wedow/ticket</a> (<code>tk</code>) is an unrelated, older tracker that is also called "ticket". It's listed below on its own merits.</p>
+    </div>
+  </section>
+
+  <section id="files">
+    <div class="wrap">
+      <h2>Markdown in your repo</h2>
+      <p class="sub">Each task is a plain file next to your code. No database to sync: you read, diff and review tasks like any other file.</p>
+      <div class="alts">
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/MrLesk/Backlog.md">Backlog.md</a></h3><span class="stars">~7.6k ★</span></div>
+          <div class="tags"><span>CLI</span><span>TUI</span><span>web UI</span><span>MCP</span><span>MIT</span></div>
+          <p>A git-native task manager and kanban board: one Markdown file per task under <code>backlog/</code>, with acceptance criteria, plans and dependencies. No AI inside, so no API keys. Very actively developed, with releases every few weeks.</p>
+          <p class="fit"><b>Good fit if</b> you want the most mature files-in-repo tracker, with a board, an MCP server and a review-the-plan-first workflow.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/wedow/ticket">ticket (<code>tk</code>)</a></h3><span class="stars">~940 ★</span></div>
+          <div class="tags"><span>CLI</span><span>bash</span><span>MIT</span></div>
+          <p>Git-native ticket tracking in a single bash script, written as a lighter replacement for Beads. Markdown with YAML front matter in <code>.tickets/</code>, dependency graphs and priorities. Can migrate from Beads.</p>
+          <p class="fit"><b>Good fit if</b> you want close to zero dependencies: one script you can read in an afternoon.</p>
+          <p class="status">Last release February 2026; the script is small and stable.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/antopolskiy/kanban-md">kanban-md</a></h3><span class="stars">~230 ★</span></div>
+          <div class="tags"><span>CLI</span><span>TUI</span><span>Go</span><span>MIT</span></div>
+          <p>A file-based kanban board for autonomous agent loops: one Markdown file per task, a CLI agents use to claim work, and a TUI for the human to watch. Ships agent skills. Releases very frequently.</p>
+          <p class="fit"><b>Good fit if</b> several agents take tasks from the same plain files while you watch in the terminal.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/jlevy/tbd">tbd</a></h3><span class="stars">~100 ★</span></div>
+          <div class="tags"><span>CLI</span><span>web viewer</span><span>MIT</span></div>
+          <p>A Beads-compatible tracker that stores issues as Markdown on a dedicated git branch, with no daemon or database. Bundles Claude Code and Codex skills, spec-driven workflows and on-demand engineering guidelines.</p>
+          <p class="fit"><b>Good fit if</b> you like the Beads workflow but want plain files and no Dolt.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/QiYueran-source/waymark">Waymark</a></h3><span class="stars">~110 ★</span></div>
+          <div class="tags"><span>CLI</span><span>Rust</span><span>Apache-2.0</span></div>
+          <p>"No database, no daemon": work items are Markdown files in your repo, read through an in-memory view rebuilt from them. Every answer reports how complete and fresh its data is. New in November 2026.</p>
+          <p class="fit"><b>Good fit if</b> you care most about agents knowing exactly how trustworthy what they read is.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/hmans/beans">Beans</a></h3><span class="stars">~970 ★</span></div>
+          <div class="tags"><span>CLI</span><span>TUI</span><span>web UI</span><span>Apache-2.0</span></div>
+          <p>A flat-file issue tracker "for humans and robots": Markdown with front matter in <code>.beans/</code>, one Go binary with a CLI, a TUI and a web UI.</p>
+          <p class="fit"><b>Good fit if</b> you want a minimal tracker with three interfaces and a clean design.</p>
+          <p class="status">No commits since April 2026.</p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section id="local">
+    <div class="wrap">
+      <h2>Local database, CLI and UI</h2>
+      <p class="sub">The same family as Ticket: a real database on your machine, a CLI for agents, and a TUI or browser UI for you. They differ in where the data lives and how it is shared.</p>
+      <div class="alts">
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/gastownhall/beads">Beads</a> (<code>bd</code>)</h3><span class="stars">~29.4k ★</span></div>
+          <div class="tags"><span>CLI</span><span>MCP</span><span>Go</span><span>MIT</span></div>
+          <p>The project that made this category popular. A dependency-aware graph of issues in a version-controlled SQL database (Dolt) inside your repo, with hash IDs so agents and branches never collide. Huge community, very active.</p>
+          <p class="fit"><b>Good fit if</b> you run many agents, on several machines, and want them to pull ready work from a dependency graph.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/kenn-io/kata">kata</a></h3><span class="stars">~550 ★</span></div>
+          <div class="tags"><span>CLI</span><span>TUI</span><span>web UI</span><span>MCP</span><span>MIT</span></div>
+          <p>"The issue tracker built for coding agents and the humans steering them." A local daemon keeps state in SQLite outside the repo; agents claim and close issues with evidence; humans watch in a TUI or browser. Postgres or federation for sharing, and a Beads importer.</p>
+          <p class="fit"><b>Good fit if</b> you want tracker data kept out of git, with a clear path to a shared server later. The closest tool to Ticket in spirit.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/PerpetualSoftware/pad">Pad</a></h3><span class="stars">~210 ★</span></div>
+          <div class="tags"><span>CLI</span><span>web UI</span><span>Go</span><span>Apache-2.0</span></div>
+          <p>"Project management for the agent era": one binary with a CLI, a web UI and an agent skill over local SQLite. Goes wider than a tracker: docs, plans, playbooks and co-editing, with an optional hosted version.</p>
+          <p class="fit"><b>Good fit if</b> you want a fuller project-management suite on your machine, not only tickets.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/emanuele-em/kanzo">Kanzo</a></h3><span class="stars">~1.45k ★</span></div>
+          <div class="tags"><span>web board</span><span>MCP</span><span>Rust</span><span>AGPL-3.0</span></div>
+          <p>A kanban board in the browser and an MCP server in one ~5 MB binary. One board for all your projects; humans use the board, agents use MCP, and you never edit a file. Boards can be shared.</p>
+          <p class="fit"><b>Good fit if</b> your agents speak MCP and you want the lightest possible shared board.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/VoidNullable/lific">Lific</a></h3><span class="stars">~110 ★</span></div>
+          <div class="tags"><span>web UI</span><span>MCP</span><span>Rust</span><span>Apache-2.0</span></div>
+          <p>"One binary. One SQLite file. MCP built in." Runs as a background service with a web UI, writes the MCP config for many clients, and gives agents a briefing of what changed since they last looked.</p>
+          <p class="fit"><b>Good fit if</b> you want an MCP-native tracker with a small token footprint.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/dollspace-gay/chainlink">Chainlink</a></h3><span class="stars">~370 ★</span></div>
+          <div class="tags"><span>CLI</span><span>MIT</span></div>
+          <p>A CLI issue tracker for AI agents over a local SQLite file in <code>.chainlink/</code>, with customizable rule files for agent behavior.</p>
+          <p class="fit"><b>Good fit if</b> you want a small, local, CLI-only tracker that never syncs anywhere.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/obsfx/trekker">Trekker</a></h3><span class="stars">~90 ★</span></div>
+          <div class="tags"><span>CLI</span><span>web board</span><span>Bun</span><span>MIT</span></div>
+          <p>A simple, opinionated issue tracker for AI agents: SQLite with full-text search, epics and dependencies, a compact token-saving output format, and a Claude Code plugin.</p>
+          <p class="fit"><b>Good fit if</b> you're on Bun and want something small with a Claude Code plugin ready.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/Agent-Field/plandb">PlanDB</a></h3><span class="stars">~110 ★</span></div>
+          <div class="tags"><span>CLI</span><span>MCP</span><span>HTTP API</span><span>Rust</span><span>Apache-2.0</span></div>
+          <p>A compound task graph for agents in one binary over SQLite: tasks split into subtasks, and results flow along dependencies to the work that needs them.</p>
+          <p class="fit"><b>Good fit if</b> your agents decompose large goals into nested work with data passed between steps.</p>
+          <p class="status">Early (v0.2); quiet since September 2026.</p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section id="runners">
+    <div class="wrap">
+      <h2>Boards that run agents</h2>
+      <p class="sub">A different job from Ticket's: here each card <em>is</em> an agent session, started in its own git worktree, with its diff to review. Many people use one of these alongside a tracker.</p>
+      <div class="alts">
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/BloopAI/vibe-kanban">Vibe Kanban</a></h3><span class="stars">~28.9k ★</span></div>
+          <div class="tags"><span>web UI</span><span>MCP</span><span>Apache-2.0</span></div>
+          <p>Runs Claude Code, Codex, Gemini and other agents in parallel worktrees, streams their sessions, and lets you comment on the live diff and open a PR.</p>
+          <p class="fit"><b>Good fit if</b> your bottleneck is running and reviewing many agent sessions at once.</p>
+          <p class="status">Its company shut down in April 2026; the project continues as community-maintained open source, focused on workspaces rather than the board.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/kdlbs/kandev">Kandev</a></h3><span class="stars">~1.2k ★</span></div>
+          <div class="tags"><span>web UI</span><span>desktop</span><span>MCP</span><span>AGPL-3.0</span></div>
+          <p>An AI kanban and development environment: orchestrate several agents, review their changes and open PRs, from a web UI or desktop app. Releases several times a week.</p>
+          <p class="fit"><b>Good fit if</b> you want an actively developed, self-hosted environment for running agents from cards.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/cline/kanban">Cline Kanban</a></h3><span class="stars">~1.4k ★</span></div>
+          <div class="tags"><span>web UI</span><span>npx</span><span>Apache-2.0</span></div>
+          <p><code>npx kanban</code> in any repo opens a board where each card runs a CLI agent in its own worktree and terminal. Linked cards start each other, and finished work can auto-commit or open a PR.</p>
+          <p class="fit"><b>Good fit if</b> you want zero install and chains of agent tasks that run themselves.</p>
+          <p class="status">Labelled a research preview; no release since July 2026.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/dualface/kander">Kander</a></h3><span class="stars">~345 ★</span></div>
+          <div class="tags"><span>TUI</span><span>Go</span><span>MIT</span></div>
+          <p>A terminal kanban that coordinates several agents in isolated worktrees and tmux, with two independent review gates before work is accepted and scheduling that avoids file conflicts.</p>
+          <p class="fit"><b>Good fit if</b> you live in the terminal and want strict review of what agents hand back.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/leodavinci1/kanbots">KanBots</a></h3><span class="stars">~630 ★</span></div>
+          <div class="tags"><span>desktop</span><span>Electron</span><span>MIT</span></div>
+          <p>Drop a folder, get a board: a desktop app where each card can be sent to one of many agent CLIs in its own worktree, with autopilot modes.</p>
+          <p class="fit"><b>Good fit if</b> you prefer a desktop app to a browser tab or terminal.</p>
+          <p class="status">No commits since May 2026.</p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section id="specs">
+    <div class="wrap">
+      <h2>Plan and spec first</h2>
+      <p class="sub">These start from a written spec or PRD and derive the tasks from it. Tasks are often a checklist inside the spec rather than separate tickets.</p>
+      <div class="alts">
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/github/spec-kit">Spec Kit</a></h3><span class="stars">~154k ★</span></div>
+          <div class="tags"><span>CLI</span><span>agent commands</span><span>MIT</span></div>
+          <p>GitHub's toolkit for spec-driven development: commands that take an idea through specification, plan and tasks, with presets and extensions for other processes.</p>
+          <p class="fit"><b>Good fit if</b> you want a disciplined spec → plan → tasks process with wide agent support.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/Fission-AI/OpenSpec">OpenSpec</a></h3><span class="stars">~76k ★</span></div>
+          <div class="tags"><span>CLI</span><span>agent commands</span><span>MIT</span></div>
+          <p>Spec-driven development for coding assistants: each change is a folder with a proposal, specs, a design and a task list, archived when the change ships.</p>
+          <p class="fit"><b>Good fit if</b> you think in changes and want each one documented before code is written.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/eyaltoledano/claude-task-master">Taskmaster</a></h3><span class="stars">~28.6k ★</span></div>
+          <div class="tags"><span>MCP</span><span>CLI</span><span>MIT + Commons Clause</span></div>
+          <p>Parses a PRD into tasks and subtasks with an LLM, then serves them to Cursor, Claude Code and others over MCP. Tasks live as JSON in the repo.</p>
+          <p class="fit"><b>Good fit if</b> you want the tool itself to break a PRD down for you.</p>
+          <p class="status">Not OSI open source (Commons Clause). No tagged release since March 2026.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/automazeio/ccpm">CCPM</a></h3><span class="stars">~8.5k ★</span></div>
+          <div class="tags"><span>Claude Code skills</span><span>GitHub Issues</span><span>MIT</span></div>
+          <p>A project-management skill system: PRD → epics → GitHub Issues, worked in parallel git worktrees by agents.</p>
+          <p class="fit"><b>Good fit if</b> your team already lives in GitHub Issues and wants agents working through them.</p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section id="teams">
+    <div class="wrap">
+      <h2>Team trackers with agent support</h2>
+      <p class="sub">When several people need logins, permissions and a shared server, a full tracker with an MCP server is usually the better choice.</p>
+      <div class="alts">
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/croffasia/itsaplan">It's a Plan</a></h3><span class="stars">~2.9k ★</span></div>
+          <div class="tags"><span>self-hosted</span><span>web</span><span>MCP</span><span>AGPL-3.0</span></div>
+          <p>A self-hosted Linear/Plane alternative where agents are project members that take issues like teammates, running on the server or on your own machine with your agent subscription.</p>
+          <p class="fit"><b>Good fit if</b> a team wants a complete self-hosted tracker with agents built in.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/makeplane/plane">Plane</a> + <a href="https://github.com/makeplane/plane-mcp-server">MCP</a></h3><span class="stars">~64k ★</span></div>
+          <div class="tags"><span>self-hosted / cloud</span><span>MCP</span><span>AGPL-3.0</span></div>
+          <p>A mature open-source alternative to Jira and Linear, with an official MCP server for agents.</p>
+          <p class="fit"><b>Good fit if</b> you need a proven team tracker you can host yourself.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://cli.github.com/">GitHub Issues</a> + <code>gh</code></h3><span class="stars">cloud</span></div>
+          <div class="tags"><span>CLI</span><span>MCP</span><span>hosted</span></div>
+          <p>Agents already know <code>gh</code> well, and the <a href="https://github.com/github/github-mcp-server">GitHub MCP server</a> covers issues and PRs. Nothing new to install or learn.</p>
+          <p class="fit"><b>Good fit if</b> your work is already on GitHub and you don't need anything offline.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://linear.app/docs/mcp">Linear</a></h3><span class="stars">proprietary</span></div>
+          <div class="tags"><span>hosted</span><span>MCP</span><span>paid</span></div>
+          <p>Not open source, but the reference point for fast, keyboard-first issue tracking, now with a hosted MCP server and built-in agent features.</p>
+          <p class="fit"><b>Good fit if</b> your team already pays for Linear.</p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section id="classic">
+    <div class="wrap">
+      <h2>Classic tools that still work</h2>
+      <p class="sub">Not built for agents, but simple and well documented, so agents use them well.</p>
+      <div class="alts">
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/git-bug/git-bug">git-bug</a></h3><span class="stars">~10.9k ★</span></div>
+          <div class="tags"><span>CLI</span><span>TUI</span><span>web UI</span><span>GPL-3.0</span></div>
+          <p>A distributed, offline-first bug tracker stored as git objects, with bridges to GitHub and GitLab.</p>
+          <p class="fit"><b>Good fit if</b> you want issues that travel with the repo and sync with a forge.</p>
+        </div>
+
+        <div class="alt">
+          <div class="row"><h3><a href="https://github.com/GothenburgBitFactory/taskwarrior">Taskwarrior</a> · <a href="https://github.com/todotxt/todo.txt-cli">todo.txt</a></h3><span class="stars">~6k ★ each</span></div>
+          <div class="tags"><span>CLI</span><span>MIT / GPL-3.0</span></div>
+          <p>Long-lived personal task tools. Taskwarrior keeps a local database outside the repo; todo.txt is one plain text file an agent can edit directly.</p>
+          <p class="fit"><b>Good fit if</b> you want personal tasks, not project tickets, in a format that will outlive any of the tools above.</p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>How this list is made</h2>
+      <p class="sub" style="margin-bottom:0">Projects come from Ticket's own research notes (written while designing it, and kept in the repo under <a href="https://github.com/bebsworthy/ticket/tree/main/research/reports"><code>research/reports/</code></a>) and from a fresh search in December 2026. Left out: projects with very few users and no recent activity, and agent frameworks that aren't trackers. Descriptions come from each project's own README; status notes come from its commit and release history. Corrections and additions are welcome as <a href="https://github.com/bebsworthy/ticket/issues">issues</a> or pull requests against <code>site/alternatives.html</code>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Ticket · built largely by LLM coding agents, as an experiment in long-horizon development. <a href="https://github.com/bebsworthy/ticket/blob/main/docs/HISTORY.md">Read the history</a>.</span>
+    <span><a href="./">Home</a> · <a href="https://github.com/bebsworthy/ticket/blob/main/CHANGELOG.md">Changelog</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
